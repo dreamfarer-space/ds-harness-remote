@@ -21,6 +21,16 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { useTheme, type ThemeColors } from './theme-context'
 import { useThemedStyles } from './use-themed-styles'
 import { strings as zhCN } from '../locales/i18n'
+import {
+  GlassBackdropScaffold,
+  GlassEdgeFeather,
+  GlassGroup,
+  GlassSurface,
+  resolveOverflowProgress,
+  shouldSampleBackdrop,
+  useGlass,
+  useGlassBackdropScope,
+} from './glass'
 
 export function Screen({ children, scroll = true, refreshing = false, onRefresh, scrollRef, fill = false }: {
   children: ReactNode
@@ -66,6 +76,7 @@ export function Screen({ children, scroll = true, refreshing = false, onRefresh,
 
 const HeaderBlurTargetContext = createContext<RefObject<View | null> | undefined>(undefined)
 const HeaderInsetContext = createContext(0)
+const FooterInsetContext = createContext(0)
 /** Set inside the TopBar's floating chips so icon buttons size themselves to the chip. */
 const FloatingChipContext = createContext(false)
 
@@ -74,36 +85,141 @@ export function useHeaderInset(): number {
   return useContext(HeaderInsetContext)
 }
 
+/** Height of the overlaid floating footer that scrollable content must pad its bottom by; 0 when no footer is mounted. */
+export function useFooterInset(): number {
+  return useContext(FooterInsetContext)
+}
+
 /**
- * Overlays `header` (normally a `TopBar`) on `children`, which scroll beneath
- * it and show through frosted. Scrollable children pad their content by
- * `useHeaderInset()` (or the render-prop argument); with `inset`, fixed
- * content is pushed below the header instead.
+ * Overlays `header` (normally a `TopBar`) and optional floating `footer` on
+ * `children`, which scroll beneath them and show through frosted. Scrollable
+ * children pad their content by `useHeaderInset()` / `useFooterInset()` (or
+ * the render-prop arguments); with `inset`, fixed content is pushed below the
+ * header instead.
  */
-export function BlurHeaderFrame({ header, children, inset = false }: {
+export function BlurHeaderFrame({
+  header,
+  footer,
+  children,
+  inset = false,
+  topOverflow = 0,
+  bottomOverflow = 0,
+}: {
   header: ReactNode
-  children: ReactNode | ((headerHeight: number) => ReactNode)
+  footer?: ReactNode
+  children: ReactNode | ((headerHeight: number, footerHeight: number) => ReactNode)
   inset?: boolean
+  topOverflow?: number
+  bottomOverflow?: number
 }) {
   const insets = useSafeAreaInsets()
+  const { colors } = useTheme()
   const styles = useThemedStyles(createStyles)
+  const glass = useGlass()
   const blurTarget = useRef<View>(null)
   // Seeded with the single-line TopBar minimum until the header measures.
   const [height, setHeight] = useState(56 + insets.top)
+  const [footerHeight, setFooterHeight] = useState(footer !== undefined ? 68 : 0)
   const contentInset = inset ? 0 : height
+  const effectiveFooterInset = footer !== undefined ? footerHeight : 0
+
+  const topFeatherProgress = resolveOverflowProgress(topOverflow, 36)
+  const bottomFeatherProgress = resolveOverflowProgress(bottomOverflow, 44)
+
+  const innerContent = (
+    <View style={[styles.screen, inset && { paddingTop: height }]}>
+      <HeaderInsetContext.Provider value={contentInset}>
+        <FooterInsetContext.Provider value={effectiveFooterInset}>
+          {typeof children === 'function' ? children(contentInset, effectiveFooterInset) : children}
+        </FooterInsetContext.Provider>
+      </HeaderInsetContext.Provider>
+    </View>
+  )
+
+  const headerOverlay = (
+    <View
+      pointerEvents="box-none"
+      style={styles.frameHeader}
+      onLayout={event => {
+        const next = Math.round(event.nativeEvent.layout.height)
+        if (next > 0 && Math.abs(next - height) > 1) setHeight(next)
+      }}
+    >
+      {topFeatherProgress > 0 && (
+        <>
+          <View
+            pointerEvents="none"
+            style={[
+              styles.frameTopFeather,
+              {
+                height: Math.max(24, Math.round(height * 0.72)),
+                backgroundColor: colors.background,
+                opacity: topFeatherProgress * 0.88,
+              },
+            ]}
+          />
+          <GlassEdgeFeather
+            edge="top"
+            height={Math.max(40, height + 36)}
+            overflowProgress={topFeatherProgress}
+            maxOpacity={0.96}
+            style={styles.frameTopFeather}
+          />
+        </>
+      )}
+      <HeaderBlurTargetContext.Provider value={blurTarget}>{header}</HeaderBlurTargetContext.Provider>
+    </View>
+  )
+
+  const footerOverlay = footer !== undefined ? (
+    <View pointerEvents="box-none" style={styles.frameFooter}>
+      {bottomFeatherProgress > 0 && (
+        <GlassEdgeFeather
+          edge="bottom"
+          height={Math.max(44, effectiveFooterInset + 36)}
+          overflowProgress={bottomFeatherProgress}
+          maxOpacity={0.94}
+          style={styles.frameBottomFeather}
+        />
+      )}
+      <View
+        pointerEvents="box-none"
+        onLayout={event => {
+          const next = Math.round(event.nativeEvent.layout.height)
+          if (next >= 0 && Math.abs(next - footerHeight) > 1) setFooterHeight(next)
+        }}
+      >
+        {footer}
+      </View>
+    </View>
+  ) : null
+
+  if (glass.isAndroidGlassActive && (glass.tier === 'tier1' || glass.tier === 'tier2')) {
+    return (
+      <GlassBackdropScaffold
+        topOverflow={topOverflow}
+        bottomOverflow={bottomOverflow}
+        style={styles.screen}
+        overlay={
+          <>
+            {headerOverlay}
+            {footerOverlay}
+          </>
+        }
+      >
+        {innerContent}
+      </GlassBackdropScaffold>
+    )
+  }
+
   return (
     <View style={styles.screen}>
       <BlurTargetView ref={blurTarget} style={styles.frameContent}>
         {/* The blur records the target's inner native view, so the opaque background must live inside it. */}
-        <View style={[styles.screen, inset && { paddingTop: height }]}>
-          <HeaderInsetContext.Provider value={contentInset}>
-            {typeof children === 'function' ? children(contentInset) : children}
-          </HeaderInsetContext.Provider>
-        </View>
+        {innerContent}
       </BlurTargetView>
-      <View style={styles.frameHeader} onLayout={event => setHeight(event.nativeEvent.layout.height)}>
-        <HeaderBlurTargetContext.Provider value={blurTarget}>{header}</HeaderBlurTargetContext.Provider>
-      </View>
+      {headerOverlay}
+      {footerOverlay}
     </View>
   )
 }
@@ -142,9 +258,13 @@ export function TopBar({
 }) {
   const insets = useSafeAreaInsets()
   const { colors, scheme } = useTheme()
+  const glass = useGlass()
+  const backdropScope = useGlassBackdropScope()
   // Inside a BlurHeaderFrame the bar frosts the content beneath it instead of painting a surface.
   const blurTarget = useContext(HeaderBlurTargetContext)
   const styles = useThemedStyles(createStyles)
+  const useAndroidLiquidGlass = glass.isAndroidGlassActive && (glass.tier === 'tier1' || glass.tier === 'tier2')
+  const chipBackdropActive = shouldSampleBackdrop(glass.tier, backdropScope.topOverflow)
   const hasSubtitle = subtitle !== undefined && subtitle.length > 0
   const leftAligned = titleAlign === 'left'
   const betweenAligned = titleAlign === 'between'
@@ -155,7 +275,8 @@ export function TopBar({
   const titleRowHitSlop = compactHeader && hasSubtitle ? { top: 10, bottom: 2, left: 6, right: 6 } : 4
   const subtitleRowHitSlop = compactHeader ? { top: 2, bottom: 10, left: 6, right: 6 } : 4
   return (
-    <View
+    <GlassGroup
+      mergeRadius={14}
       style={[
         styles.topBar,
         { paddingTop: insets.top + spacing.xs, minHeight: 56 + insets.top },
@@ -163,7 +284,7 @@ export function TopBar({
         blurTarget !== undefined && styles.topBarBlurred,
       ]}
     >
-      {blurTarget !== undefined && (
+      {blurTarget !== undefined && !useAndroidLiquidGlass && glass.tier !== 'off' && (
         <BlurView
           blurTarget={blurTarget}
           blurMethod="dimezisBlurViewSdk31Plus"
@@ -174,11 +295,11 @@ export function TopBar({
         />
       )}
       {/* Frosted translucent backdrop (~60% opacity) matching modern iOS/assistant styling */}
-      {blurTarget !== undefined && (
+      {blurTarget !== undefined && !useAndroidLiquidGlass && (
         <View
           style={[
             StyleSheet.absoluteFill,
-            { backgroundColor: scheme === 'dark' ? 'rgba(11, 13, 17, 0.72)' : 'rgba(248, 248, 248, 0.85)' }
+            { backgroundColor: scheme === 'dark' ? 'rgba(11, 13, 17, 0.72)' : 'rgba(248, 248, 248, 0.85)' },
           ]}
           pointerEvents="none"
         />
@@ -186,11 +307,17 @@ export function TopBar({
       {showLeadingSide && (
         <View style={[styles.topBarSide, !compactHeader && !!centered && { width: typeof centered === 'number' ? centered : 48 }]}>
           {onBack !== undefined && (
-            <View style={styles.floatingChip}>
+            <GlassSurface
+              role="chip"
+              cornerRadius={22}
+              backdropActive={chipBackdropActive}
+              interactive
+              style={styles.floatingChip}
+            >
               <FloatingChipContext.Provider value>
                 <IconButton label={backLabel ?? zhCN.common.back} icon={backIcon ?? (Platform.OS === 'ios' ? ChevronLeft : ArrowLeft)} onPress={onBack} hitSlop={8} />
               </FloatingChipContext.Provider>
-            </View>
+            </GlassSurface>
           )}
         </View>
       )}
@@ -246,13 +373,19 @@ export function TopBar({
       {showTrailingSide && (
         <View style={[styles.topBarSide, styles.topBarTrailing, !compactHeader && !!centered && { width: typeof centered === 'number' ? centered : 48 }]}>
           {action !== undefined && action !== null && (
-            <View style={[styles.floatingChip, styles.topBarActions]}>
+            <GlassSurface
+              role="chip"
+              cornerRadius={22}
+              backdropActive={chipBackdropActive}
+              interactive
+              style={[styles.floatingChip, styles.topBarActions]}
+            >
               <FloatingChipContext.Provider value>{action}</FloatingChipContext.Provider>
-            </View>
+            </GlassSurface>
           )}
         </View>
       )}
-    </View>
+    </GlassGroup>
   )
 }
 
@@ -280,15 +413,17 @@ export function IconButton({ label, icon: Icon, onPress, disabled = false, tint,
   filled?: boolean
 }) {
   const { colors } = useTheme()
+  const glass = useGlass()
   const styles = useThemedStyles(createStyles)
   const inChip = useContext(FloatingChipContext)
+  const suppressGlassRipple = inChip && glass.isAndroidGlassActive && (glass.tier === 'tier1' || glass.tier === 'tier2')
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
       disabled={disabled}
       hitSlop={hitSlop ?? (dense ? 4 : 8)}
-      android_ripple={androidRipple(colors, true)}
+      android_ripple={suppressGlassRipple ? undefined : androidRipple(colors, true)}
       onPress={onPress}
       style={({ pressed }) => [
         styles.iconButton,
@@ -296,7 +431,7 @@ export function IconButton({ label, icon: Icon, onPress, disabled = false, tint,
         inChip && styles.iconButtonInChip,
         large && styles.iconButtonLarge,
         filled && styles.iconButtonFilled,
-        pressed && (filled ? styles.iconButtonFilledPressed : styles.iconButtonPressed),
+        pressed && !suppressGlassRipple && (filled ? styles.iconButtonFilledPressed : styles.iconButtonPressed),
         disabled && styles.disabled,
       ]}
     >
@@ -603,6 +738,9 @@ function createStyles(colors: ThemeColors) {
     topBar: { minHeight: 60, paddingHorizontal: spacing.md, paddingVertical: spacing.xs, flexDirection: 'row', alignItems: 'center', backgroundColor: colors.background },
     frameContent: { flex: 1 },
     frameHeader: { position: 'absolute', top: 0, left: 0, right: 0, zIndex: 10 },
+    frameFooter: { position: 'absolute', bottom: 0, left: 0, right: 0, zIndex: 15 },
+    frameTopFeather: { position: 'absolute', top: 0, left: 0, right: 0 },
+    frameBottomFeather: { position: 'absolute', left: 0, right: 0, bottom: 0 },
     topBarBlurred: { backgroundColor: 'transparent', borderBottomWidth: 0 },
     topBarWithSubtitle: { minHeight: 68, paddingVertical: spacing.sm },
     topBarSide: { minWidth: 44, flexDirection: 'row', alignItems: 'center' },

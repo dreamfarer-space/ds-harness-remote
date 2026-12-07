@@ -47,6 +47,7 @@ import type {
 import { AnimatedEllipsis } from '../ui/animated-ellipsis'
 import { ChatImageProvider } from '../ui/chat-image'
 import { BlurHeaderFrame, IconButton, TopBar } from '../ui/components'
+import { GlassGroup, GlassSurface } from '../ui/glass'
 import { KeyboardInset } from '../ui/keyboard-inset'
 import { decodeSessionMentionUri, markdownFilePath, MarkdownLinkProvider, openSafeExternalUrl } from '../ui/markdown'
 import { NavigationFocusProvider, useNavigationFocused } from '../ui/mention-popover'
@@ -931,12 +932,17 @@ const ChatConversationPane = memo(function ChatConversationPane({
   const panelOpen = composerExpanded || plusMenuOpen || modelPickerOpen || modePickerOpen || permissionPickerOpen
     || workspacePickerOpen || toolPickerOpen || toolsMode !== undefined || previewFilePath !== undefined || trajectory || mentionType !== null
     || promptsPickerOpen || promptsManagerOpen || promptEditing !== null || sessionInfoOpen
+  const [scrollOverflow, setScrollOverflow] = useState({ top: 0, bottom: 0 })
+  const handleScrollOverflowChange = useCallback((top: number, bottom: number) => {
+    setScrollOverflow(prev => (prev.top === top && prev.bottom === bottom ? prev : { top, bottom }))
+  }, [])
   const { listRef, displaySections, maintainVisibleContentPosition, viewability, awayFromLatest, newContent, jumpToLatest, beginSendScroll,
     onListLayout, onListContentSizeChange, onListScroll, onListDragEnd, onListMomentumEnd,
     onScrollBeginDrag, onMomentumScrollBegin } = useChatScroll({
     session, messages, visibleMessages, visibleSections: chunkedSections, memoryScope, memoryKey,
     panelOpen, historyLoadingOlder, busy, setTrajectory,
     drawerOpenRef, cancelScrollRef, onDrawerClosedRef,
+    onOverflowChange: handleScrollOverflowChange,
   })
 
   const { colors } = useTheme()
@@ -1321,21 +1327,27 @@ const ChatConversationPane = memo(function ChatConversationPane({
     // state and a retry affordance — no Alert and no draft restore.
   }
 
-  const openPlusMenu = () => {
-    // When the IME is currently open, measuring composerAnchorRef before the
-    // keyboard settles yields a mid-screen y coordinate that would launch the
-    // bottom sheet from an elevated anchor.
+  const openPlusMenu = (buttonAnchor?: Rect) => {
+    // When the IME is currently open, measuring before the keyboard settles yields
+    // a mid-screen y coordinate that would launch the menu from an elevated anchor.
     const imeOpen = typeof Keyboard.isVisible === 'function' && Keyboard.isVisible()
     Keyboard.dismiss()
-    const node = composerAnchorRef.current
-    if (node === null || imeOpen) {
+    if (imeOpen) {
       setSheetAnchor(undefined)
       setPlusMenuOpen(true)
       return
     }
-    // One frame of measurement so the sheet can grow out of the composer
-    // instead of the screen edge; a missing measurement falls back to a
-    // bottom rise inside SheetModal.
+    if (buttonAnchor !== undefined && buttonAnchor.width > 0 && buttonAnchor.height > 0) {
+      setSheetAnchor(buttonAnchor)
+      setPlusMenuOpen(true)
+      return
+    }
+    const node = composerAnchorRef.current
+    if (node === null) {
+      setSheetAnchor(undefined)
+      setPlusMenuOpen(true)
+      return
+    }
     node.measureInWindow((x, y, width, height) => {
       setSheetAnchor(width > 0 && height > 0 ? { x, y, width, height } : undefined)
       setPlusMenuOpen(true)
@@ -1802,12 +1814,75 @@ const ChatConversationPane = memo(function ChatConversationPane({
       )}
     </>
   const showSyncBanner = connected && busy === `session:${session.sessionId}`
+  const bottomBackdropActive = scrollOverflow.bottom > 0.5
+  const floatingFooter = (
+    <View ref={composerAnchorRef} collapsable={false} style={styles.composerWrap}>
+      <GlassGroup mergeRadius={14} style={[styles.composerInner, readableColumn]}>
+        {awayFromLatest && !trajectory && (
+          <View pointerEvents="box-none" style={styles.latestTurnColumn}>
+            <GlassSurface
+              role="button"
+              cornerRadius={20}
+              backdropActive={bottomBackdropActive}
+              interactive
+              accentTint
+              shadowPad={8}
+              style={styles.latestTurnButton}
+            >
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={newContent ? strings.comfort.newContent : strings.chat.jumpToLatest}
+                onPress={jumpToLatest}
+                hitSlop={6}
+                style={({ pressed }) => [styles.latestTurnPressFill, pressed && styles.latestTurnButtonPressed]}
+              >
+                <ArrowDown size={20} color={colors.primary} strokeWidth={2.4} />
+              </Pressable>
+            </GlassSurface>
+          </View>
+        )}
+        {connected && (session.backend === undefined || session.backend === 'harness' || Boolean(session.projections?.values?.todos) || Boolean(session.projections?.values?.goal) || childSessions.length > 0 || (teamState !== undefined && teamState.members.length > 0)) && (
+          <SessionActivityDock
+            session={session}
+            connectionGeneration={chatImageConnectionGeneration()}
+            childSessions={childSessions}
+            teamState={teamState}
+            sessions={sessions}
+            onOpenSession={targetSession => void openSession(targetSession)}
+          />
+        )}
+        {queueItems.length > 0 && <QueueDock items={queueItems} />}
+        <ComposerFocusGate disabled={composerExpanded}>
+          <ChatComposer
+            backend={session.backend} draft={draft} input={mentionInput}
+            quotes={quotes} onRemoveQuote={index => setQuotes(current => current.filter((_, i) => i !== index))}
+            headerSlot={composerHeaderSlot}
+            replyActive={replyActive} stopping={stopping} commandRunning={commandRunning}
+            hasComposerContent={hasComposerContent} connected={connected} editable={inputEditable}
+            composerDisabled={composerDisabled} sendDisabled={sendDisabled}
+            compactComposer={compactComposer} composerInputMaxHeight={composerInputMaxHeight}
+            backdropActive={bottomBackdropActive}
+            onOpenExpand={() => setComposerExpanded(true)}
+            onOpenActions={openPlusMenu}
+            onOpenPrompts={openPromptsPicker}
+            onSubmit={() => void submit()} onStop={stopOrCancel}
+          />
+        </ComposerFocusGate>
+      </GlassGroup>
+    </View>
+  )
   return (
     <ChatImageProvider value={imageLoader}>
       <MarkdownLinkProvider onLinkPress={onOpenLink} onFilePress={openWorkspaceFile} canStatFiles={connected}>
       <View style={styles.splitMain} {...swipeRightTouchProps}>
-        {/* Messages scroll beneath the frosted header; the trajectory view keeps its own fixed search bar below it. */}
-        <BlurHeaderFrame header={header} inset={trajectory}>{headerHeight => <ChatErrorBoundary resetKey={session.sessionId}><Animated.View style={[{ flex: 1 }, { opacity: trajectoryMotion, transform: [{ translateY: trajectoryMotion.interpolate({ inputRange: [0, 1], outputRange: [resolveMotion('fullscreen', reduceMotion).translate, 0] }) }] }]}>{trajectory ? <ChatTrajectory key={session.sessionId} items={messages} renderImages={images => <ChatImages images={images} />} hasMore={historyHasMore} loading={historyLoadingOlder} loadOlder={() => void loadOlderHistory()} renderItem={item => <ChatItemView item={item} compact={false} busyAction={busy} onApproval={respondApproval} onQuestion={respondQuestion} />} /> : <>
+        {/* Messages scroll beneath the frosted glass header and floating composer with dynamic edge feathering. */}
+        <BlurHeaderFrame
+          header={header}
+          footer={floatingFooter}
+          inset={trajectory}
+          topOverflow={trajectory ? 0 : scrollOverflow.top}
+          bottomOverflow={trajectory ? 0 : scrollOverflow.bottom}
+        >{(headerHeight, footerHeight) => <ChatErrorBoundary resetKey={session.sessionId}><Animated.View style={[{ flex: 1 }, { opacity: trajectoryMotion, transform: [{ translateY: trajectoryMotion.interpolate({ inputRange: [0, 1], outputRange: [resolveMotion('fullscreen', reduceMotion).translate, 0] }) }] }]}>{trajectory ? <ChatTrajectory key={session.sessionId} items={messages} renderImages={images => <ChatImages images={images} />} hasMore={historyHasMore} loading={historyLoadingOlder} loadOlder={() => void loadOlderHistory()} renderItem={item => <ChatItemView item={item} compact={false} busyAction={busy} onApproval={respondApproval} onQuestion={respondQuestion} />} /> : <>
         {showSyncBanner && (
           <View pointerEvents="none" style={[styles.syncBanner, { position: 'absolute', top: headerHeight, left: 0, right: 0, zIndex: 5 }]} accessibilityRole="summary">
             <ActivityIndicator size="small" color={colors.primary} style={{ transform: [{ scale: 0.7 }] }} />
@@ -1819,7 +1894,11 @@ const ChatConversationPane = memo(function ChatConversationPane({
         <FlatList
           ref={listRef}
           style={[styles.list, readableColumn]}
-          contentContainerStyle={[styles.listContent, { paddingTop: headerHeight + spacing.xl }, visibleMessages.length === 0 ? styles.emptyList : styles.shortConversation]}
+          contentContainerStyle={[
+            styles.listContent,
+            visibleMessages.length === 0 ? styles.emptyList : styles.shortConversation,
+            { paddingTop: headerHeight + spacing.xl, paddingBottom: footerHeight + spacing.md },
+          ]}
           data={displaySections}
           keyExtractor={item => item.key}
           renderItem={renderChatItem}
@@ -1868,63 +1947,15 @@ const ChatConversationPane = memo(function ChatConversationPane({
             </Pressable>
           ) : undefined}
         />
-        {/* Floats over the last row only while an older turn owns the viewport. */}
-        {awayFromLatest && (
-          <View pointerEvents="box-none" style={styles.latestTurnLayer}>
-            <View pointerEvents="box-none" style={[readableColumn, styles.latestTurnColumn]}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={newContent ? strings.comfort.newContent : strings.chat.jumpToLatest}
-                onPress={jumpToLatest}
-                hitSlop={6}
-                style={({ pressed }) => [styles.latestTurnButton, pressed && styles.latestTurnButtonPressed]}
-              >
-                <ArrowDown size={20} color={colors.primary} strokeWidth={2.4} />
-              </Pressable>
-            </View>
-          </View>
+        {mentionType !== null && (
+          <Pressable
+            style={styles.mentionBackdrop}
+            onPress={() => { closeMention(); Keyboard.dismiss() }}
+            accessibilityRole="button"
+            accessibilityLabel={strings.common.close}
+          />
         )}
       </>}</Animated.View></ChatErrorBoundary>}</BlurHeaderFrame>
-
-
-      {mentionType !== null && (
-        <Pressable
-          style={styles.mentionBackdrop}
-          onPress={() => { closeMention(); Keyboard.dismiss() }}
-          accessibilityRole="button"
-          accessibilityLabel={strings.common.close}
-        />
-      )}
-      <View ref={composerAnchorRef} collapsable={false} style={styles.composerWrap}>
-        <View style={[styles.composerInner, readableColumn]}>
-        {connected && (session.backend === undefined || session.backend === 'harness' || Boolean(session.projections?.values?.todos) || Boolean(session.projections?.values?.goal) || childSessions.length > 0 || (teamState !== undefined && teamState.members.length > 0)) && (
-          <SessionActivityDock
-            session={session}
-            connectionGeneration={chatImageConnectionGeneration()}
-            childSessions={childSessions}
-            teamState={teamState}
-            sessions={sessions}
-            onOpenSession={targetSession => void openSession(targetSession)}
-          />
-        )}
-        {queueItems.length > 0 && <QueueDock items={queueItems} />}
-        <ComposerFocusGate disabled={composerExpanded}>
-          <ChatComposer
-            backend={session.backend} draft={draft} input={mentionInput}
-            quotes={quotes} onRemoveQuote={index => setQuotes(current => current.filter((_, i) => i !== index))}
-            headerSlot={composerHeaderSlot}
-            replyActive={replyActive} stopping={stopping} commandRunning={commandRunning}
-            hasComposerContent={hasComposerContent} connected={connected} editable={inputEditable}
-            composerDisabled={composerDisabled} sendDisabled={sendDisabled}
-            compactComposer={compactComposer} composerInputMaxHeight={composerInputMaxHeight}
-            onOpenExpand={() => setComposerExpanded(true)}
-            onOpenActions={openPlusMenu}
-            onOpenPrompts={openPromptsPicker}
-            onSubmit={() => void submit()} onStop={stopOrCancel}
-          />
-        </ComposerFocusGate>
-        </View>
-      </View>
       <ExpandedComposer
         visible={composerExpanded}
         onClose={() => setComposerExpanded(false)}

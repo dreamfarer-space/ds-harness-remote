@@ -1,8 +1,10 @@
 import { ArrowUp, CircleStop, Plus, X, Zap } from 'lucide-react-native'
-import { useMemo, useState, type ReactNode, type RefObject } from 'react'
+import { useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { ActivityIndicator, Pressable, Text, TextInput, View } from 'react-native'
 import { strings } from '../../locales/i18n'
 import type { RemoteSession } from '../../types'
+import { GlassSurface } from '../../ui/glass'
+import type { Rect } from '../../ui/motion'
 import { MentionPopover, splitDraftSegments, type MentionGroup } from '../../ui/mention-popover'
 import { formatQuoteDraftSnippet } from '../../ui/quote-helpers'
 import { QuoteMarkIcon } from '../../ui/quote-preview'
@@ -68,8 +70,10 @@ type Props = {
   sendDisabled: boolean
   compactComposer: boolean
   composerInputMaxHeight: number
+  /** True when scrolled content passes underneath the floating glass composer. */
+  backdropActive?: boolean
   onOpenExpand?: () => void
-  onOpenActions: () => void
+  onOpenActions: (anchor?: Rect) => void
   onOpenPrompts?: () => void
   onSubmit: () => void
   onStop: () => void
@@ -78,9 +82,10 @@ type Props = {
 export function ChatComposer({ backend, draft, quotes, onRemoveQuote, headerSlot, input, accessibilityLabel, placeholder,
   highlightMentionTokens = true, replyActive, stopping, sending = false, commandRunning,
   hasComposerContent, connected, editable, composerDisabled, sendDisabled, compactComposer,
-  composerInputMaxHeight, onOpenExpand, onOpenActions, onOpenPrompts, onSubmit, onStop }: Props) {
+  composerInputMaxHeight, backdropActive = false, onOpenExpand, onOpenActions, onOpenPrompts, onSubmit, onStop }: Props) {
   const { colors } = useTheme()
   const styles = useThemedStyles(createStyles)
+  const plusButtonRef = useRef<View>(null)
   const { composerInputRef, mentionType, mentionGroups, selection, closeMention, onChangeText, onSelectionChange } = input
   const draftSegments = useMemo(() => (highlightMentionTokens ? splitDraftSegments(draft) : []), [draft, highlightMentionTokens])
   const hasTokens = useMemo(
@@ -127,7 +132,14 @@ export function ChatComposer({ backend, draft, quotes, onRemoveQuote, headerSlot
       {mentionType !== null && (
         <MentionPopover groups={mentionGroups} onDismiss={closeMention} emptyText={strings.mention.noMatches} />
       )}
-      <View style={[styles.composerCard, (hasQuotes || hasHeaderSlot) && styles.composerCardWithQuotes]}>
+      <GlassSurface
+        role="composer"
+        cornerRadius={(hasQuotes || hasHeaderSlot) ? 22 : 26}
+        backdropActive={backdropActive}
+        accentTint
+        shadowPad={10}
+        style={[styles.composerCard, (hasQuotes || hasHeaderSlot) && styles.composerCardWithQuotes]}
+      >
         {(hasHeaderSlot || hasQuotes) && (
           <View style={styles.composerTray}>
             {headerSlot}
@@ -198,20 +210,29 @@ export function ChatComposer({ backend, draft, quotes, onRemoveQuote, headerSlot
             />
           </View>
           <View pointerEvents="box-none" style={isStacked ? styles.composerActionsRow : styles.composerActionsOverlay}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={strings.chat.moreActions}
-              accessibilityState={{ disabled: composerDisabled }}
-              disabled={composerDisabled}
-              onPress={() => {
-                triggerLightHaptic()
-                onOpenActions()
-              }}
-              hitSlop={6}
-              style={({ pressed }) => [styles.plusButton, pressed && styles.plusPressed, composerDisabled && styles.plusDisabled]}
-            >
-              <Plus size={20} color={!composerDisabled ? colors.ink : colors.disabled} />
-            </Pressable>
+            <View ref={plusButtonRef} collapsable={false}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={strings.chat.moreActions}
+                accessibilityState={{ disabled: composerDisabled }}
+                disabled={composerDisabled}
+                onPress={() => {
+                  triggerLightHaptic()
+                  const node = plusButtonRef.current
+                  if (node !== null && typeof node.measureInWindow === 'function') {
+                    node.measureInWindow((x, y, width, height) => {
+                      onOpenActions(width > 0 && height > 0 ? { x, y, width, height } : undefined)
+                    })
+                  } else {
+                    onOpenActions()
+                  }
+                }}
+                hitSlop={6}
+                style={({ pressed }) => [styles.plusButton, pressed && styles.plusPressed, composerDisabled && styles.plusDisabled]}
+              >
+                <Plus size={20} color={!composerDisabled ? colors.ink : colors.disabled} />
+              </Pressable>
+            </View>
             <View style={styles.composerTrailing}>
               {showPromptsButton && (
                 <Pressable
@@ -297,7 +318,7 @@ export function ChatComposer({ backend, draft, quotes, onRemoveQuote, headerSlot
             </Pressable>
           )}
         </View>
-      </View>
+      </GlassSurface>
     </View>
     {draft.length > LONG_DRAFT_HINT && (
       <Text style={styles.composerHint}>{strings.chat.draftLong(draft.length)}</Text>

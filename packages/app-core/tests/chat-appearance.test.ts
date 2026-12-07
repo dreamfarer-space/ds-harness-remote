@@ -25,6 +25,7 @@ describe('chat appearance normalization, metrics and syntax highlighting', () =>
       accent: 'emerald',
       bubbleStyle: 'solid',
       codeTheme: 'dark',
+      liquidGlassMode: DEFAULT_CHAT_APPEARANCE.liquidGlassMode,
     })
   })
 

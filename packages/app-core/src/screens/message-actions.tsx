@@ -6,6 +6,8 @@ import type { ChatItemBase, ChatMessage, RemoteSession } from '../types'
 import { useAppStore } from '../state/store'
 import { strings } from '../locales/i18n'
 import { useTheme } from '../ui/theme-context'
+import { GlassMorphMenu, useGlass } from '../ui/glass'
+import type { Rect } from '../ui/motion'
 import { formatTokens } from '../ui/quote-helpers'
 import { resolveUncachedInputTokens } from './chat-process'
 import {
@@ -38,15 +40,19 @@ export function TurnUsageModal({
   onClose,
   item,
   session,
+  anchor,
 }: {
   visible: boolean
   onClose: () => void
   item: ChatMessage
   session?: RemoteSession
+  anchor?: Rect
 }) {
   const { colors } = useTheme()
+  const glass = useGlass()
   const u = item.usage
-  if (!visible || !u) return null
+  if (!u) return null
+  if (!visible && (!glass.isAndroidGlassActive || anchor === undefined)) return null
 
   const totalTokens = u.totalTokens
   const cacheReadTokens = u.cacheReadTokens ?? 0
@@ -65,6 +71,91 @@ export function TurnUsageModal({
     ?? currentModelStr
     ?? 'deepseek-v4.1-flash'
 
+  const cardBody = (
+    <View style={styles.usageCardInner}>
+      {/* Header row */}
+      <View style={styles.usageTitleRow}>
+        <View style={styles.usageTitleLeft}>
+          <IconDatabaseOutline size={15} color={colors.ink} />
+          <Text style={[styles.usageTitleText, { color: colors.ink }]}>{strings.messageActions.turnUsageTitle ?? '本轮用量'}</Text>
+        </View>
+        {totalTokens !== undefined && (
+          <Text style={[styles.usageTotalText, { color: colors.ink }]}>
+            {totalTokens.toLocaleString()} tok
+          </Text>
+        )}
+      </View>
+
+      {/* Divider */}
+      <View style={[styles.usageDivider, { backgroundColor: colors.separator }]} />
+
+      {/* Details */}
+      <View style={styles.usageGrid}>
+        {modelName !== undefined && (
+          <View style={styles.usageRow}>
+            <Text style={[styles.usageLabel, { color: colors.muted }]}>{strings.messageActions.providerModel ?? '提供方 / 模型'}</Text>
+            <Text style={[styles.usageValue, { color: colors.ink }]} numberOfLines={1}>
+              {modelName}
+            </Text>
+          </View>
+        )}
+        <View style={styles.usageRow}>
+          <Text style={[styles.usageLabel, { color: colors.muted }]}>{strings.messageActions.uncachedInput ?? '未缓存输入'}</Text>
+          <Text style={[styles.usageValue, { color: colors.ink }]}>
+            {uncachedInput.toLocaleString()} tok
+          </Text>
+        </View>
+        {cacheReadTokens > 0 && (
+          <View style={styles.usageRow}>
+            <Text style={[styles.usageLabel, { color: colors.muted }]}>{strings.messageActions.cacheRead ?? '缓存读取'}</Text>
+            <Text style={[styles.usageValue, { color: colors.ink }]}>
+              {cacheReadTokens.toLocaleString()} tok
+            </Text>
+          </View>
+        )}
+        {cacheWriteTokens > 0 && (
+          <View style={styles.usageRow}>
+            <Text style={[styles.usageLabel, { color: colors.muted }]}>{strings.messageActions.cacheWrite ?? '缓存写入'}</Text>
+            <Text style={[styles.usageValue, { color: colors.ink }]}>
+              {cacheWriteTokens.toLocaleString()} tok
+            </Text>
+          </View>
+        )}
+        <View style={styles.usageRow}>
+          <Text style={[styles.usageLabel, { color: colors.muted }]}>{strings.messageActions.output ?? '输出'}</Text>
+          <Text style={[styles.usageValue, { color: colors.ink }]}>
+            {outputTokens.toLocaleString()} tok
+          </Text>
+        </View>
+        {reasoningTokens > 0 && (
+          <View style={styles.usageRow}>
+            <Text style={[styles.usageLabel, { color: colors.muted }]}>{strings.messageActions.reasoning ?? '推理'}</Text>
+            <Text style={[styles.usageValue, { color: colors.ink }]}>
+              {reasoningTokens.toLocaleString()} tok
+            </Text>
+          </View>
+        )}
+      </View>
+    </View>
+  )
+
+  if (anchor !== undefined && glass.isAndroidGlassActive && (glass.tier === 'tier1' || glass.tier === 'tier2')) {
+    return (
+      <GlassMorphMenu
+        visible={visible}
+        onClose={onClose}
+        anchor={anchor}
+        fallback="popover"
+        preferredWidth={308}
+        preferredHeight={224}
+        anchorRadius={13}
+        targetRadius={18}
+      >
+        {cardBody}
+      </GlassMorphMenu>
+    )
+  }
+
   return (
     <Modal
       visible={visible}
@@ -75,69 +166,7 @@ export function TurnUsageModal({
     >
       <Pressable style={[styles.modalOverlay, { backgroundColor: colors.scrim }]} onPress={onClose}>
         <View style={[styles.usageCard, { backgroundColor: colors.surface, borderColor: colors.border, shadowColor: colors.shadow }]} onStartShouldSetResponder={() => true}>
-          {/* Header row */}
-          <View style={styles.usageTitleRow}>
-            <View style={styles.usageTitleLeft}>
-              <IconDatabaseOutline size={15} color={colors.ink} />
-              <Text style={[styles.usageTitleText, { color: colors.ink }]}>{strings.messageActions.turnUsageTitle ?? '本轮用量'}</Text>
-            </View>
-            {totalTokens !== undefined && (
-              <Text style={[styles.usageTotalText, { color: colors.ink }]}>
-                {totalTokens.toLocaleString()} tok
-              </Text>
-            )}
-          </View>
-
-          {/* Divider */}
-          <View style={[styles.usageDivider, { backgroundColor: colors.separator }]} />
-
-          {/* Details */}
-          <View style={styles.usageGrid}>
-            {modelName !== undefined && (
-              <View style={styles.usageRow}>
-                <Text style={[styles.usageLabel, { color: colors.muted }]}>{strings.messageActions.providerModel ?? '提供方 / 模型'}</Text>
-                <Text style={[styles.usageValue, { color: colors.ink }]} numberOfLines={1}>
-                  {modelName}
-                </Text>
-              </View>
-            )}
-            <View style={styles.usageRow}>
-              <Text style={[styles.usageLabel, { color: colors.muted }]}>{strings.messageActions.uncachedInput ?? '未缓存输入'}</Text>
-              <Text style={[styles.usageValue, { color: colors.ink }]}>
-                {uncachedInput.toLocaleString()} tok
-              </Text>
-            </View>
-            {cacheReadTokens > 0 && (
-              <View style={styles.usageRow}>
-                <Text style={[styles.usageLabel, { color: colors.muted }]}>{strings.messageActions.cacheRead ?? '缓存读取'}</Text>
-                <Text style={[styles.usageValue, { color: colors.ink }]}>
-                  {cacheReadTokens.toLocaleString()} tok
-                </Text>
-              </View>
-            )}
-            {cacheWriteTokens > 0 && (
-              <View style={styles.usageRow}>
-                <Text style={[styles.usageLabel, { color: colors.muted }]}>{strings.messageActions.cacheWrite ?? '缓存写入'}</Text>
-                <Text style={[styles.usageValue, { color: colors.ink }]}>
-                  {cacheWriteTokens.toLocaleString()} tok
-                </Text>
-              </View>
-            )}
-            <View style={styles.usageRow}>
-              <Text style={[styles.usageLabel, { color: colors.muted }]}>{strings.messageActions.output ?? '输出'}</Text>
-              <Text style={[styles.usageValue, { color: colors.ink }]}>
-                {outputTokens.toLocaleString()} tok
-              </Text>
-            </View>
-            {reasoningTokens > 0 && (
-              <View style={styles.usageRow}>
-                <Text style={[styles.usageLabel, { color: colors.muted }]}>{strings.messageActions.reasoning ?? '推理'}</Text>
-                <Text style={[styles.usageValue, { color: colors.ink }]}>
-                  {reasoningTokens.toLocaleString()} tok
-                </Text>
-              </View>
-            )}
-          </View>
+          {cardBody}
         </View>
       </Pressable>
     </Modal>
@@ -168,6 +197,8 @@ export const MessageActions = memo(function MessageActions({ item, hideTime }: {
   const time = messageTime(item)
   const [copied, setCopied] = useState(false)
   const [usageOpen, setUsageOpen] = useState(false)
+  const [usageAnchor, setUsageAnchor] = useState<Rect | undefined>(undefined)
+  const usageAnchorRef = useRef<View>(null)
   const copyOpacity = useRef(new Animated.Value(1)).current
   const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -275,18 +306,31 @@ export const MessageActions = memo(function MessageActions({ item, hideTime }: {
           </Pressable>
         )}
         {!botConversation && !pending && item.usage !== undefined && (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={strings.messageActions.usage}
-            hitSlop={8}
-            style={styles.usageBtn}
-            onPress={() => setUsageOpen(true)}
-          >
-            <IconDatabaseOutline size={14} color={colors.muted} />
-            <Text numberOfLines={1} style={[styles.usageText, { color: colors.muted }]}>
-              {usageLabel}
-            </Text>
-          </Pressable>
+          <View ref={usageAnchorRef} collapsable={false}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={strings.messageActions.usage}
+              hitSlop={8}
+              style={styles.usageBtn}
+              onPress={() => {
+                const node = usageAnchorRef.current
+                if (node !== null && typeof node.measureInWindow === 'function') {
+                  node.measureInWindow((x, y, width, height) => {
+                    setUsageAnchor(width > 0 && height > 0 ? { x, y, width, height } : undefined)
+                    setUsageOpen(true)
+                  })
+                } else {
+                  setUsageAnchor(undefined)
+                  setUsageOpen(true)
+                }
+              }}
+            >
+              <IconDatabaseOutline size={14} color={colors.muted} />
+              <Text numberOfLines={1} style={[styles.usageText, { color: colors.muted }]}>
+                {usageLabel}
+              </Text>
+            </Pressable>
+          </View>
         )}
         {time !== undefined && (
           <Text style={[styles.timeText, { color: colors.subtle }]}>
@@ -295,12 +339,13 @@ export const MessageActions = memo(function MessageActions({ item, hideTime }: {
         )}
       </View>
 
-      {usageOpen && item.usage !== undefined && (
+      {item.usage !== undefined && (usageOpen || usageAnchor !== undefined) && (
         <TurnUsageModal
           visible={usageOpen}
           onClose={() => setUsageOpen(false)}
           item={item}
           session={usageSession}
+          anchor={usageAnchor}
         />
       )}
     </>
@@ -352,11 +397,13 @@ const styles = StyleSheet.create({
     maxWidth: 340,
     borderRadius: 16,
     borderWidth: StyleSheet.hairlineWidth,
-    padding: 16,
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.12,
     shadowRadius: 16,
     elevation: 8,
+  },
+  usageCardInner: {
+    padding: 16,
   },
   usageTitleRow: {
     flexDirection: 'row',

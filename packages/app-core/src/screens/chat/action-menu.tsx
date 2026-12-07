@@ -2,11 +2,11 @@ import { Camera, ChevronRight, FileText, Folder, Images, Layers, MessageSquare, 
 import { ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-native'
 import { strings } from '../../locales/i18n'
 import { GroupCard, IconButton } from '../../ui/components'
+import { GlassMorphMenu } from '../../ui/glass'
 import { androidRipple } from '../../ui/platform-style'
 import { useTheme } from '../../ui/theme-context'
 import { useThemedStyles } from '../../ui/use-themed-styles'
 import { usePickerListMaxHeight } from './modal'
-import { SheetModal } from '../../ui/sheet'
 import type { Rect } from '../../ui/motion'
 import { createStyles } from './styles'
 
@@ -115,90 +115,104 @@ export function ChatActionMenu({ visible, onClose, anchor, attachmentPicking,
     })
   }
   const ripple = androidRipple(colors)
+  const estimatedHeight = Math.min(440, 172 + menuRows.length * 58)
   return (
-    // `sheet` keeps one form on wide windows: `anchor` is deliberately cleared
-    // while the IME settles (chat-screen.tsx), and an adaptive promotion would
-    // make this menu jump between a full-width sheet and a centered card.
-    <SheetModal visible={visible} onClose={onClose} onDismiss={onDismiss} anchor={anchor} presentation="sheet">
-      <View style={styles.modalHeader}><Text style={styles.modalTitle}>{strings.chat.moreActions}</Text><IconButton label={strings.common.close} icon={X} dense onPress={onClose} /></View>
-      <ScrollView
-        style={{ maxHeight: plusMenuListMaxHeight }}
-        keyboardShouldPersistTaps="handled"
-        nestedScrollEnabled
-      >
-        <View style={styles.plusCardRow}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={strings.chat.takePhoto}
-            accessibilityState={{ disabled: attachmentPicking }}
-            disabled={attachmentPicking}
-            android_ripple={ripple}
-            onPress={() => runAction(() => { void takePhoto() })}
-            style={({ pressed }) => [styles.plusCard, pressed && styles.plusMenuOptionPressed, attachmentPicking && styles.plusMenuOptionDisabled]}
-          >
-            <Camera size={22} color={colors.ink} strokeWidth={1.8} />
-            <Text style={styles.plusCardText}>{strings.chat.takePhoto}</Text>
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={strings.chat.photos}
-            accessibilityState={{ disabled: attachmentPicking }}
-            disabled={attachmentPicking}
-            android_ripple={ripple}
-            onPress={() => runAction(() => { void pickImages() })}
-            style={({ pressed }) => [styles.plusCard, pressed && styles.plusMenuOptionPressed, attachmentPicking && styles.plusMenuOptionDisabled]}
-          >
-            <Images size={22} color={colors.ink} strokeWidth={1.8} />
-            <Text style={styles.plusCardText}>{strings.chat.photos}</Text>
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={strings.chat.files}
-            accessibilityState={{ disabled: attachmentPicking }}
-            disabled={attachmentPicking}
-            android_ripple={ripple}
-            onPress={() => runAction(() => { void pickFiles() })}
-            style={({ pressed }) => [styles.plusCard, pressed && styles.plusMenuOptionPressed, attachmentPicking && styles.plusMenuOptionDisabled]}
-          >
-            <FileText size={22} color={colors.ink} strokeWidth={1.8} />
-            <Text style={styles.plusCardText}>{strings.chat.files}</Text>
-          </Pressable>
-        </View>
-        <GroupCard>
-          {menuRows.map((row, index) => {
-            const Icon = row.icon
-            return (
-              <Pressable
-                key={row.key}
-                accessibilityRole="button"
-                accessibilityLabel={row.accessibilityLabel}
-                accessibilityState={row.disabled ? { disabled: true } : undefined}
-                disabled={row.disabled}
-                android_ripple={ripple}
-                onPress={row.onPress}
-                style={({ pressed }) => [
-                  styles.plusMenuOption,
-                  pressed && styles.plusMenuOptionPressed,
-                  row.disabled && styles.plusMenuOptionDisabled,
-                ]}
-              >
-                <View style={styles.plusMenuOptionIcon}>
-                  <Icon size={19} color={colors.ink} strokeWidth={1.8} />
-                </View>
-                <View style={[styles.plusMenuOptionBody, index > 0 && styles.plusMenuOptionDivider]}>
-                  <Text style={styles.plusMenuOptionText}>{row.label}</Text>
-                  <View style={styles.plusMenuOptionValue}>
-                    {row.loading
-                      ? <ActivityIndicator size="small" color={colors.muted} />
-                      : row.value !== undefined && <Text style={styles.plusMenuOptionValueText} numberOfLines={1}>{row.value}</Text>}
-                    <ChevronRight size={16} color={colors.subtle} />
+    // Morphs smoothly out of the "+" button pill on Tier 1/2 Android when the
+    // anchor is valid and the IME is closed; deterministically falls back to
+    // SheetModal(presentation="sheet") on IME transition, compact height, Reduced Motion, or iOS/Tier 3.
+    <GlassMorphMenu
+      visible={visible}
+      onClose={onClose}
+      onDismiss={onDismiss}
+      anchor={anchor}
+      fallback="sheet"
+      sheetPresentation="sheet"
+      preferredWidth={316}
+      preferredHeight={estimatedHeight}
+      anchorRadius={18}
+      targetRadius={22}
+    >
+      <View style={styles.plusMenuContent}>
+        <View style={styles.modalHeader}><Text style={styles.modalTitle}>{strings.chat.moreActions}</Text><IconButton label={strings.common.close} icon={X} dense onPress={onClose} /></View>
+        <ScrollView
+          style={{ maxHeight: plusMenuListMaxHeight }}
+          keyboardShouldPersistTaps="handled"
+          nestedScrollEnabled
+        >
+          <View style={styles.plusCardRow}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={strings.chat.takePhoto}
+              accessibilityState={{ disabled: attachmentPicking }}
+              disabled={attachmentPicking}
+              android_ripple={ripple}
+              onPress={() => runAction(() => { void takePhoto() })}
+              style={({ pressed }) => [styles.plusCard, pressed && styles.plusMenuOptionPressed, attachmentPicking && styles.plusMenuOptionDisabled]}
+            >
+              <Camera size={22} color={colors.ink} strokeWidth={1.8} />
+              <Text style={styles.plusCardText}>{strings.chat.takePhoto}</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={strings.chat.photos}
+              accessibilityState={{ disabled: attachmentPicking }}
+              disabled={attachmentPicking}
+              android_ripple={ripple}
+              onPress={() => runAction(() => { void pickImages() })}
+              style={({ pressed }) => [styles.plusCard, pressed && styles.plusMenuOptionPressed, attachmentPicking && styles.plusMenuOptionDisabled]}
+            >
+              <Images size={22} color={colors.ink} strokeWidth={1.8} />
+              <Text style={styles.plusCardText}>{strings.chat.photos}</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={strings.chat.files}
+              accessibilityState={{ disabled: attachmentPicking }}
+              disabled={attachmentPicking}
+              android_ripple={ripple}
+              onPress={() => runAction(() => { void pickFiles() })}
+              style={({ pressed }) => [styles.plusCard, pressed && styles.plusMenuOptionPressed, attachmentPicking && styles.plusMenuOptionDisabled]}
+            >
+              <FileText size={22} color={colors.ink} strokeWidth={1.8} />
+              <Text style={styles.plusCardText}>{strings.chat.files}</Text>
+            </Pressable>
+          </View>
+          <GroupCard>
+            {menuRows.map((row, index) => {
+              const Icon = row.icon
+              return (
+                <Pressable
+                  key={row.key}
+                  accessibilityRole="button"
+                  accessibilityLabel={row.accessibilityLabel}
+                  accessibilityState={row.disabled ? { disabled: true } : undefined}
+                  disabled={row.disabled}
+                  android_ripple={ripple}
+                  onPress={row.onPress}
+                  style={({ pressed }) => [
+                    styles.plusMenuOption,
+                    pressed && styles.plusMenuOptionPressed,
+                    row.disabled && styles.plusMenuOptionDisabled,
+                  ]}
+                >
+                  <View style={styles.plusMenuOptionIcon}>
+                    <Icon size={19} color={colors.ink} strokeWidth={1.8} />
                   </View>
-                </View>
-              </Pressable>
-            )
-          })}
-        </GroupCard>
-      </ScrollView>
-    </SheetModal>
+                  <View style={[styles.plusMenuOptionBody, index > 0 && styles.plusMenuOptionDivider]}>
+                    <Text style={styles.plusMenuOptionText}>{row.label}</Text>
+                    <View style={styles.plusMenuOptionValue}>
+                      {row.loading
+                        ? <ActivityIndicator size="small" color={colors.muted} />
+                        : row.value !== undefined && <Text style={styles.plusMenuOptionValueText} numberOfLines={1}>{row.value}</Text>}
+                      <ChevronRight size={16} color={colors.subtle} />
+                    </View>
+                  </View>
+                </Pressable>
+              )
+            })}
+          </GroupCard>
+        </ScrollView>
+      </View>
+    </GlassMorphMenu>
   )
 }

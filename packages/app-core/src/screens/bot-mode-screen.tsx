@@ -24,7 +24,9 @@ import { canDeleteBot, objects, resolveBotTargetSessionId, text, type BotRemoteC
 import { getConnectionGeneration, requireBotClient, useAppStore } from '../state/store'
 import { useBotTeamStore } from '../state/bot-store'
 import { BlurHeaderFrame, Button, EmptyState, IconButton, TopBar } from '../ui/components'
+import { GlassGroup, GlassSurface, shouldSampleBackdrop, useGlass } from '../ui/glass'
 import { KeyboardInset } from '../ui/keyboard-inset'
+import type { Rect } from '../ui/motion'
 import { useTheme } from '../ui/theme-context'
 import { useThemedStyles } from '../ui/use-themed-styles'
 import { BotAgentBadge, engineOfModel } from './bot/agent-badge'
@@ -61,7 +63,11 @@ export function BotModeScreen({
 }) {
   const styles = useThemedStyles(createBotStyles)
   const { colors } = useTheme()
+  const glass = useGlass()
   const [expandedComposerProps, setExpandedComposerProps] = useState<ExpandedComposerProps | null>(null)
+  const [botTopOverflow, setBotTopOverflow] = useState(0)
+  const [moreMenuAnchor, setMoreMenuAnchor] = useState<Rect | undefined>(undefined)
+  const moreChipRef = useRef<View>(null)
   const device = useAppStore(store => store.selectedDevice)
   const connectionPhase = useAppStore(store => store.connection.phase)
   const hostScope = useAppStore(browseScope)
@@ -318,60 +324,98 @@ export function BotModeScreen({
     }
   }
 
+  const botHeaderBackdropActive = shouldSampleBackdrop(glass.tier, botTopOverflow)
+  const openChatMoreMenu = () => {
+    const node = moreChipRef.current
+    if (node !== null && typeof node.measureInWindow === 'function') {
+      node.measureInWindow((x, y, width, height) => {
+        setMoreMenuAnchor(width > 0 && height > 0 ? { x, y, width, height } : undefined)
+        setChatMoreOpen(true)
+      })
+    } else {
+      setMoreMenuAnchor(undefined)
+      setChatMoreOpen(true)
+    }
+  }
+
   const header = selectedId && (bot || room) ? (
-    <View style={[styles.headerBar, { paddingTop: insets.top + 8, minHeight: 54 + insets.top }]}>
+    <GlassGroup mergeRadius={14} style={[styles.headerBar, { paddingTop: insets.top + 8, minHeight: 54 + insets.top }]}>
       <View style={styles.headerSide}>
         {navBack !== undefined && (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={onOpenDrawer ? s.chat.openHostSessions : s.common.back}
-            onPress={navBack}
-            hitSlop={8}
-            style={({ pressed }) => [styles.headerSideChip, pressed && { opacity: 0.72 }]}
+          <GlassSurface
+            role="chip"
+            cornerRadius={21}
+            backdropActive={botHeaderBackdropActive}
+            interactive
+            style={styles.headerSideChip}
           >
-            <ChevronLeft size={22} color={colors.ink} strokeWidth={2.1} />
-          </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={onOpenDrawer ? s.chat.openHostSessions : s.common.back}
+              onPress={navBack}
+              hitSlop={8}
+              style={({ pressed }) => [{ width: '100%', height: '100%', alignItems: 'center', justifyContent: 'center' }, pressed && { opacity: 0.72 }]}
+            >
+              <ChevronLeft size={22} color={colors.ink} strokeWidth={2.1} />
+            </Pressable>
+          </GlassSurface>
         )}
       </View>
 
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={bot?.name ?? room?.name ?? s.bots.title}
-        onPress={() => setDetailsOpen(true)}
-        style={({ pressed }) => [styles.headerPill, pressed && { opacity: 0.82, transform: [{ scale: 0.98 }] }]}
+      <GlassSurface
+        role="chip"
+        cornerRadius={21}
+        backdropActive={botHeaderBackdropActive}
+        interactive
+        style={styles.headerPill}
       >
-        {bot ? (
-          <BotAvatar bot={bot} size={26} />
-        ) : room && room.members.length > 0 ? (
-          <RoomAvatar members={room.members} bots={state?.bots ?? []} size={26} />
-        ) : roomLeadBot ? (
-          <BotAvatar bot={roomLeadBot} size={26} />
-        ) : (
-          <Users size={18} color={colors.primary} />
-        )}
-        <Text numberOfLines={1} style={styles.headerPillName}>
-          {goalTitle || (bot?.name ?? room?.name ?? s.bots.title)}
-        </Text>
-        {bot && <BotAgentBadge engine={bot.engine ?? engineOfModel(bot.model || bot.appliedModel)} size={14} />}
-        {room?.goal !== undefined && goalSteps.length > 0 && (
-          <Text style={styles.headerPillGoalCount}>
-            {goalDoneCount}/{goalSteps.length}
-          </Text>
-        )}
-      </Pressable>
-
-      <View style={styles.headerSide}>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={s.sessions.moreActions}
-          onPress={() => setChatMoreOpen(true)}
-          hitSlop={8}
-          style={({ pressed }) => [styles.headerSideChip, pressed && { opacity: 0.72 }]}
+          accessibilityLabel={bot?.name ?? room?.name ?? s.bots.title}
+          onPress={() => setDetailsOpen(true)}
+          style={({ pressed }) => [{ flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1 }, pressed && { opacity: 0.82 }]}
         >
-          <MoreHorizontal size={20} color={colors.ink} strokeWidth={2} />
+          {bot ? (
+            <BotAvatar bot={bot} size={26} />
+          ) : room && room.members.length > 0 ? (
+            <RoomAvatar members={room.members} bots={state?.bots ?? []} size={26} />
+          ) : roomLeadBot ? (
+            <BotAvatar bot={roomLeadBot} size={26} />
+          ) : (
+            <Users size={18} color={colors.primary} />
+          )}
+          <Text numberOfLines={1} style={styles.headerPillName}>
+            {goalTitle || (bot?.name ?? room?.name ?? s.bots.title)}
+          </Text>
+          {bot && <BotAgentBadge engine={bot.engine ?? engineOfModel(bot.model || bot.appliedModel)} size={14} />}
+          {room?.goal !== undefined && goalSteps.length > 0 && (
+            <Text style={styles.headerPillGoalCount}>
+              {goalDoneCount}/{goalSteps.length}
+            </Text>
+          )}
         </Pressable>
+      </GlassSurface>
+
+      <View ref={moreChipRef} collapsable={false} style={styles.headerSide}>
+        <GlassSurface
+          role="chip"
+          cornerRadius={21}
+          backdropActive={botHeaderBackdropActive}
+          interactive
+          style={styles.headerSideChip}
+        >
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={s.sessions.moreActions}
+            onPress={openChatMoreMenu}
+            hitSlop={8}
+            style={({ pressed }) => [{ width: '100%', height: '100%', alignItems: 'center', justifyContent: 'center' }, pressed && { opacity: 0.72 }]}
+          >
+            <MoreHorizontal size={20} color={colors.ink} strokeWidth={2} />
+          </Pressable>
+        </GlassSurface>
       </View>
-    </View>
+    </GlassGroup>
   ) : (
     <TopBar
       title={device?.name ?? s.bots.title}
@@ -404,8 +448,8 @@ export function BotModeScreen({
   return (
     <KeyboardInset>
       <View style={styles.flex}>
-        <BlurHeaderFrame header={header} inset>
-          {selectedId === undefined ? (
+        <BlurHeaderFrame header={header} inset={selectedId === undefined} topOverflow={selectedId !== undefined ? botTopOverflow : 0}>
+          {headerHeight => selectedId === undefined ? (
             <BotSidebarSection
               searchQuery={rosterSearch}
               onSearchChange={setRosterSearch}
@@ -414,7 +458,7 @@ export function BotModeScreen({
           ) : (
             <Animated.View style={[styles.flex, { opacity: fadeOpacity, transform: [{ translateX: slideX }] }]}>
               {visibleError !== undefined && (
-                <View style={{ paddingHorizontal: 16, paddingTop: 8, gap: 6 }}>
+                <View style={{ paddingHorizontal: 16, paddingTop: headerHeight + 8, gap: 6 }}>
                   <Text accessibilityRole="alert" style={styles.error}>{visibleError}</Text>
                   <Button label={s.bots.retry} onPress={retry} />
                 </View>
@@ -430,6 +474,8 @@ export function BotModeScreen({
                   busy={busy}
                   active={active}
                   perform={perform}
+                  headerInset={headerHeight}
+                  onTopOverflowChange={setBotTopOverflow}
                   onSelectBot={id => handleSelect(id)}
                   onExpandedComposerChange={setExpandedComposerProps}
                 />
@@ -445,7 +491,7 @@ export function BotModeScreen({
                   action={<Button label={s.bots.back} onPress={() => handleSelect(undefined)} />}
                 />
               ) : state === undefined ? (
-                <ScrollView contentContainerStyle={{ padding: 16 }}>
+                <ScrollView contentContainerStyle={{ padding: 16, paddingTop: headerHeight + 16 }}>
                   <DsBotInstallCard error={visibleError} loading={loading} onRetry={retry} />
                 </ScrollView>
               ) : state.bots.length === 0 ? (
@@ -477,6 +523,7 @@ export function BotModeScreen({
           actions={headerMoreActions}
           onClose={() => setChatMoreOpen(false)}
           anchor="top-right"
+          anchorRect={moreMenuAnchor}
         />
         {conversationReady && expandedComposerProps !== null && (
           <ExpandedComposer {...expandedComposerProps} />

@@ -165,6 +165,7 @@ export type ChatLetterSpacing = 'normal' | 'wide' | 'wider'
 export type ChatAccentPreset = 'deepseek' | 'emerald' | 'violet' | 'amber' | 'graphite'
 export type ChatBubbleStyle = 'soft' | 'tinted' | 'solid' | 'minimal'
 export type ChatCodeTheme = 'auto' | 'dark' | 'light'
+export type LiquidGlassMode = 'auto' | 'on' | 'off'
 
 export interface ChatAppearance {
   fontScale: ChatFontScale
@@ -173,6 +174,7 @@ export interface ChatAppearance {
   accent: ChatAccentPreset
   bubbleStyle: ChatBubbleStyle
   codeTheme: ChatCodeTheme
+  liquidGlassMode: LiquidGlassMode
 }
 
 export const DEFAULT_CHAT_APPEARANCE: ChatAppearance = {
@@ -182,6 +184,7 @@ export const DEFAULT_CHAT_APPEARANCE: ChatAppearance = {
   accent: 'deepseek',
   bubbleStyle: 'soft',
   codeTheme: 'auto',
+  liquidGlassMode: 'auto',
 }
 
 export function isChatFontScale(value: unknown): value is ChatFontScale {
@@ -208,6 +211,10 @@ export function isChatCodeTheme(value: unknown): value is ChatCodeTheme {
   return value === 'auto' || value === 'dark' || value === 'light'
 }
 
+export function isLiquidGlassMode(value: unknown): value is LiquidGlassMode {
+  return value === 'auto' || value === 'on' || value === 'off'
+}
+
 export function normalizeChatAppearance(raw: unknown): ChatAppearance {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
     return { ...DEFAULT_CHAT_APPEARANCE }
@@ -220,6 +227,7 @@ export function normalizeChatAppearance(raw: unknown): ChatAppearance {
     accent: isChatAccentPreset(obj.accent) ? obj.accent : DEFAULT_CHAT_APPEARANCE.accent,
     bubbleStyle: isChatBubbleStyle(obj.bubbleStyle) ? obj.bubbleStyle : DEFAULT_CHAT_APPEARANCE.bubbleStyle,
     codeTheme: isChatCodeTheme(obj.codeTheme) ? obj.codeTheme : DEFAULT_CHAT_APPEARANCE.codeTheme,
+    liquidGlassMode: isLiquidGlassMode(obj.liquidGlassMode) ? obj.liquidGlassMode : DEFAULT_CHAT_APPEARANCE.liquidGlassMode,
   }
 }
 

@@ -32,7 +32,7 @@ export function createStyles(
     latestTurnLayer: { position: 'absolute', left: 0, right: 0, bottom: spacing.sm, alignItems: 'center', paddingHorizontal: spacing.lg },
     // Touch slop never exceeds the parent bounds, so the padding keeps the
     // 44 dp circle reachable as the 48 dp target the design system asks for.
-    latestTurnColumn: { alignItems: 'flex-end', paddingVertical: 2 },
+    latestTurnColumn: { alignItems: 'flex-end', paddingBottom: 8 },
     latestTurnButton: {
       width: 40,
       height: 40,
@@ -43,6 +43,12 @@ export function createStyles(
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: colors.separator,
       ...floatingShadow(colors, 'low'),
+    },
+    latestTurnPressFill: {
+      width: '100%',
+      height: '100%',
+      alignItems: 'center',
+      justifyContent: 'center',
     },
     latestTurnButtonPressed: { opacity: 0.7 },
     modalBackdrop: { flex: 1, backgroundColor: colors.modalBackdrop, justifyContent: 'flex-end' },
@@ -477,6 +483,7 @@ export function createStyles(
     },
     plusPressed: { opacity: 0.65, transform: [{ scale: 0.94 }] },
     plusDisabled: { opacity: 0.45 },
+    plusMenuContent: { padding: spacing.xs },
     plusMenuOption: { flexDirection: 'row', alignItems: 'center', paddingLeft: spacing.md, minHeight: 58 },
     plusMenuOptionIcon: { width: 24, marginRight: spacing.sm, alignItems: 'center', justifyContent: 'center' },
     plusMenuOptionBody: { flex: 1, minWidth: 0, minHeight: 58, paddingRight: spacing.md, paddingVertical: spacing.sm, flexDirection: 'row', alignItems: 'center', gap: spacing.xs },

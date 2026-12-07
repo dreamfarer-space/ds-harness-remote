@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useMemo, type ReactNode } from 'r
 import { useColorScheme } from 'react-native'
 import * as SystemUI from 'expo-system-ui'
 import { useAppStore } from '../state/store'
+import { GlassProvider } from './glass/context'
 import {
   DEFAULT_CHAT_APPEARANCE,
   resolveColorScheme,
@@ -40,7 +41,11 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     }
   }, [value.colors.background])
 
-  return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>
+  return (
+    <ThemeContext.Provider value={value}>
+      <GlassProvider mode={appearance.liquidGlassMode}>{children}</GlassProvider>
+    </ThemeContext.Provider>
+  )
 }
 
 export function useTheme(): Theme {

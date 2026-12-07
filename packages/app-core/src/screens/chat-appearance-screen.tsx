@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { BackHandler, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
-import { AlignJustify, Check, Code2, MessageSquare, MoveHorizontal, Palette, RotateCcw, Type as TypeIcon, X } from 'lucide-react-native'
+import { AlignJustify, Check, Code2, Droplets, MessageSquare, MoveHorizontal, Palette, RotateCcw, Type as TypeIcon, X } from 'lucide-react-native'
 import { strings as zhCN } from '../locales/i18n'
 import { useAppStore } from '../state/store'
 import { BlurHeaderFrame, GroupCard, GroupRow, IconButton, TopBar } from '../ui/components'
+import { useGlass } from '../ui/glass'
 import { NativeMarkdown } from '../ui/markdown'
 import { androidRipple, continuousRadius } from '../ui/platform-style'
 import { useResponsiveLayout } from '../ui/responsive'
@@ -22,15 +23,17 @@ import {
   type ChatFontScale,
   type ChatLetterSpacing,
   type ChatSpacingScale,
+  type LiquidGlassMode,
 } from '../ui/theme'
 import { useTheme, type ThemeColors } from '../ui/theme-context'
 import { useThemedStyles } from '../ui/use-themed-styles'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
-type AppearancePickerKey = 'accent' | 'bubble' | 'codeTheme' | 'fontSize' | 'lineSpacing' | 'letterSpacing'
+type AppearancePickerKey = 'accent' | 'bubble' | 'codeTheme' | 'liquidGlass' | 'fontSize' | 'lineSpacing' | 'letterSpacing'
 
 export function ChatAppearanceScreen({ active = true, onBack }: { active?: boolean; onBack: () => void }) {
   const { colors, scheme, appearance } = useTheme()
+  const glass = useGlass()
   const setChatAppearance = useAppStore(state => state.setChatAppearance)
   const resetChatAppearance = useAppStore(state => state.resetChatAppearance)
   const styles = useThemedStyles(createStyles)
@@ -62,6 +65,7 @@ export function ChatAppearanceScreen({ active = true, onBack }: { active?: boole
     && appearance.accent === DEFAULT_CHAT_APPEARANCE.accent
     && appearance.bubbleStyle === DEFAULT_CHAT_APPEARANCE.bubbleStyle
     && appearance.codeTheme === DEFAULT_CHAT_APPEARANCE.codeTheme
+    && appearance.liquidGlassMode === DEFAULT_CHAT_APPEARANCE.liquidGlassMode
 
   const metrics = resolveChatMetrics(appearance)
   const solidText = colors.onPrimary ?? colors.white
@@ -118,10 +122,29 @@ export function ChatAppearanceScreen({ active = true, onBack }: { active?: boole
     { value: 'light', label: zhCN.settings.codeThemeLight },
   ]
 
+  const liquidGlassOptions: { value: LiquidGlassMode; label: string }[] = [
+    { value: 'auto', label: zhCN.settings.liquidGlassAuto },
+    { value: 'on', label: zhCN.settings.liquidGlassOn },
+    { value: 'off', label: zhCN.settings.liquidGlassOff },
+  ]
+
+  const showLiquidGlassSetting = glass.capabilities.platform === 'android'
+  const liquidGlassDetail =
+    appearance.liquidGlassMode === 'off'
+      ? zhCN.settings.liquidGlassStatusOff
+      : glass.reduceMotion
+        ? zhCN.settings.liquidGlassStatusReducedMotion
+        : glass.tier === 'tier1'
+          ? zhCN.settings.liquidGlassStatusTier1
+          : glass.tier === 'tier2'
+            ? zhCN.settings.liquidGlassStatusTier2
+            : zhCN.settings.liquidGlassStatusTier3
+
   const activeAccentSwatch = CHAT_ACCENT_SWATCHES[appearance.accent][scheme]
   const activeAccentLabel = accentOptions.find(o => o.value === appearance.accent)?.label ?? zhCN.settings.accentDeepseek
   const activeBubbleLabel = bubbleOptions.find(o => o.value === appearance.bubbleStyle)?.label ?? zhCN.settings.bubbleSoft
   const activeCodeThemeLabel = codeThemeOptions.find(o => o.value === appearance.codeTheme)?.label ?? zhCN.settings.codeThemeAuto
+  const activeLiquidGlassLabel = liquidGlassOptions.find(o => o.value === appearance.liquidGlassMode)?.label ?? zhCN.settings.liquidGlassAuto
   const activeFontSizeLabel = fontSizeOptions.find(o => o.value === appearance.fontScale)?.label ?? zhCN.settings.fontSizeMd
   const activeLineSpacingLabel = lineSpacingOptions.find(o => o.value === appearance.spacingScale)?.label ?? zhCN.settings.lineSpacingBalanced
   const activeLetterSpacingLabel = letterSpacingOptions.find(o => o.value === appearance.letterSpacing)?.label ?? zhCN.settings.letterSpacingNormal
@@ -136,10 +159,11 @@ export function ChatAppearanceScreen({ active = true, onBack }: { active?: boole
     activePicker === 'accent' ? zhCN.settings.accentColor
       : activePicker === 'bubble' ? zhCN.settings.bubbleStyle
         : activePicker === 'codeTheme' ? zhCN.settings.codeTheme
-          : activePicker === 'fontSize' ? zhCN.settings.fontSize
-            : activePicker === 'lineSpacing' ? zhCN.settings.lineSpacing
-              : activePicker === 'letterSpacing' ? zhCN.settings.letterSpacing
-                : ''
+          : activePicker === 'liquidGlass' ? zhCN.settings.liquidGlass
+            : activePicker === 'fontSize' ? zhCN.settings.fontSize
+              : activePicker === 'lineSpacing' ? zhCN.settings.lineSpacing
+                : activePicker === 'letterSpacing' ? zhCN.settings.letterSpacing
+                  : ''
 
   const pickerListOptions: readonly { value: string; label: string; chosen: boolean; onSelect: () => void }[] =
     activePicker === 'bubble'
@@ -162,7 +186,17 @@ export function ChatAppearanceScreen({ active = true, onBack }: { active?: boole
               update({ codeTheme: o.value })
             },
           }))
-        : activePicker === 'fontSize'
+        : activePicker === 'liquidGlass'
+          ? liquidGlassOptions.map(o => ({
+              value: o.value,
+              label: o.label,
+              chosen: o.value === appearance.liquidGlassMode,
+              onSelect: () => {
+                closePicker()
+                update({ liquidGlassMode: o.value })
+              },
+            }))
+          : activePicker === 'fontSize'
           ? fontSizeOptions.map(o => ({
               value: o.value,
               label: o.label,
@@ -287,6 +321,16 @@ export function ChatAppearanceScreen({ active = true, onBack }: { active?: boole
                 chevron
                 onPress={() => setActivePicker('codeTheme')}
               />
+              {showLiquidGlassSetting && (
+                <GroupRow
+                  icon={Droplets}
+                  label={zhCN.settings.liquidGlass}
+                  detail={liquidGlassDetail}
+                  value={activeLiquidGlassLabel}
+                  chevron
+                  onPress={() => setActivePicker('liquidGlass')}
+                />
+              )}
             </GroupCard>
 
             <Text style={styles.sectionLabel}>{zhCN.bots.layoutLabel}</Text>

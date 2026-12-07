@@ -19,6 +19,8 @@ type Options = {
   drawerOpenRef?: RefObject<boolean>
   cancelScrollRef?: MutableRefObject<(() => void) | undefined>
   onDrawerClosedRef?: MutableRefObject<(() => void) | undefined>
+  /** Quantized top/bottom scroll overflow reporter for floating glass edge feathering. */
+  onOverflowChange?: (topOverflow: number, bottomOverflow: number) => void
 }
 
 const MAINTAIN_VISIBLE_POSITION = { minIndexForVisible: 0 } as const
@@ -71,6 +73,7 @@ export function useChatScroll({
   drawerOpenRef,
   cancelScrollRef,
   onDrawerClosedRef,
+  onOverflowChange,
 }: Options) {
   const sessionId = session?.sessionId
   const sessionIdRef = useRef(sessionId)
@@ -157,6 +160,19 @@ export function useChatScroll({
   /** Mirrors the floating jump button so scroll events only re-render on a crossing. */
   const awayFromLatestRef = useRef(false)
   const [awayFromLatest, setAwayFromLatest] = useState(false)
+  const onOverflowChangeRef = useRef(onOverflowChange)
+  onOverflowChangeRef.current = onOverflowChange
+  const reportedOverflowRef = useRef({ top: 0, bottom: 0 })
+  const reportOverflow = useCallback((rawTop: number, rawBottom: number) => {
+    const cb = onOverflowChangeRef.current
+    if (cb === undefined) return
+    const nextTop = !Number.isFinite(rawTop) || rawTop <= 0.5 ? 0 : Math.min(64, Math.round(rawTop / 4) * 4)
+    const nextBottom = !Number.isFinite(rawBottom) || rawBottom <= 0.5 ? 0 : Math.min(64, Math.round(rawBottom / 4) * 4)
+    const prev = reportedOverflowRef.current
+    if (prev.top === nextTop && prev.bottom === nextBottom) return
+    reportedOverflowRef.current = { top: nextTop, bottom: nextBottom }
+    cb(nextTop, nextBottom)
+  }, [])
   /** Only re-pin on drawer close if content or session actually changed while the drawer covered the list. */
   const dirtyWhileDrawerOpenRef = useRef(false)
   const baseAutoScrollAllowedRef = useRef(false)
@@ -482,22 +498,26 @@ export function useChatScroll({
     if (drawerOpenRef?.current) dirtyWhileDrawerOpenRef.current = true
     // The viewport can change while the content stays put (keyboard, rotation,
     // tablet split), which is exactly when the newest turn may leave the screen.
-    syncLatestTurnIndicator(listContentRef.current.height - height - listOffsetRef.current)
+    const distanceFromEnd = listContentRef.current.height - height - listOffsetRef.current
+    syncLatestTurnIndicator(distanceFromEnd)
+    reportOverflow(listOffsetRef.current, distanceFromEnd)
     scheduleShortTailFill()
     if (!isAutoScrollAllowed() || (!pinToBottomRef.current && !initialPinRef.current)) return
     scheduleScrollToBottom()
-  }, [drawerOpenRef, isAutoScrollAllowed, scheduleScrollToBottom, scheduleShortTailFill, syncLatestTurnIndicator])
+  }, [drawerOpenRef, isAutoScrollAllowed, reportOverflow, scheduleScrollToBottom, scheduleShortTailFill, syncLatestTurnIndicator])
 
   const onListContentSizeChange = useCallback((width: number, height: number) => {
     const previous = listContentRef.current
     if (previous.width === width && previous.height === height) return
     listContentRef.current = { width, height }
     if (drawerOpenRef?.current) dirtyWhileDrawerOpenRef.current = true
-    syncLatestTurnIndicator(height - listViewportRef.current.height - listOffsetRef.current)
+    const distanceFromEnd = height - listViewportRef.current.height - listOffsetRef.current
+    syncLatestTurnIndicator(distanceFromEnd)
+    reportOverflow(listOffsetRef.current, distanceFromEnd)
     scheduleShortTailFill()
     if (!isAutoScrollAllowed() || (!pinToBottomRef.current && !initialPinRef.current)) return
     scheduleScrollToBottom()
-  }, [drawerOpenRef, isAutoScrollAllowed, scheduleScrollToBottom, scheduleShortTailFill, syncLatestTurnIndicator])
+  }, [drawerOpenRef, isAutoScrollAllowed, reportOverflow, scheduleScrollToBottom, scheduleShortTailFill, syncLatestTurnIndicator])
 
   // Re-check short-tail fill after each progressive tail step: because
   // `shortConversation` uses `flexGrow: 1`, prepending a small chunk while
@@ -564,6 +584,7 @@ export function useChatScroll({
     const prevOffset = listOffsetRef.current
     listOffsetRef.current = contentOffset.y
     const distanceFromEnd = contentSize.height - layoutMeasurement.height - contentOffset.y
+    reportOverflow(contentOffset.y, distanceFromEnd)
     // Content growth and IME resizing can also emit scroll events. Only a
     // user's drag/fling or an explicit upward offset decrease away from the
     // bottom (mouse wheel, trackpad, keyboard, TalkBack/VoiceOver) changes the
@@ -614,7 +635,7 @@ export function useChatScroll({
         ...(effectiveAtBottom ? { seenAt: session.updatedAt } : {}),
       })
     }
-  }, [drawerOpenRef, expandTailWindow, memoryScope, session?.sessionId, session?.updatedAt, syncLatestTurnIndicator])
+  }, [drawerOpenRef, expandTailWindow, memoryScope, reportOverflow, session?.sessionId, session?.updatedAt, syncLatestTurnIndicator])
   useEffect(() => {
     if (contentBefore.current.key === memoryKey && contentBefore.current.version !== undefined
       && contentBefore.current.version !== lastContentVersion && !pinToBottomRef.current) setNewContent(true)

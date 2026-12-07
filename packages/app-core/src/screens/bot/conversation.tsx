@@ -10,6 +10,7 @@ import { useBotTeamStore } from '../../state/bot-store'
 import type { ChatItem, RemoteSession } from '../../types'
 import { Alert } from '../../ui/alert'
 import { Button } from '../../ui/components'
+import { GlassEdgeFeather, resolveOverflowProgress } from '../../ui/glass'
 import { decodeSessionMentionUri, markdownFilePath, MarkdownLinkProvider, NativeMarkdown, openSafeExternalUrl } from '../../ui/markdown'
 import { detectMention, type MentionGroup } from '../../ui/mention-popover'
 import { useResponsiveLayout } from '../../ui/responsive'
@@ -50,9 +51,11 @@ type BotChatRow =
   | { kind: 'ui'; key: string; artifact: UiArtifact }
   | { kind: 'ui-pointer'; key: string; artifact: UiArtifact }
   | { kind: 'ui-unavailable'; key: string; item: ToolActivity }
-export function BotConversation({ bot, room, state, client, session, busy, active, perform, onSelectBot, onExpandedComposerChange }: {
+export function BotConversation({ bot, room, state, client, session, busy, active, perform, headerInset = 0, onTopOverflowChange, onSelectBot, onExpandedComposerChange }: {
   bot?: BotEntry; room?: BotRoom; state: BotState; client?: BotRemoteClient; session: RemoteSession
-  busy: boolean; active: boolean; perform: BotPerform; onSelectBot: (id: string) => void
+  busy: boolean; active: boolean; perform: BotPerform; headerInset?: number
+  onTopOverflowChange?: (topOverflow: number) => void
+  onSelectBot: (id: string) => void
   onExpandedComposerChange?: (props: ExpandedComposerProps | null) => void
 }) {
   const transformText = useCallback((value: string) => linkBotMentions(value, state.bots, bot?.id), [state.bots, bot?.id])
@@ -89,6 +92,22 @@ export function BotConversation({ bot, room, state, client, session, busy, activ
   const atSpanStartRef = useRef(0)
   const [plusMenuOpen, setPlusMenuOpen] = useState(false)
   const [composerExpanded, setComposerExpanded] = useState(false)
+  const [footerHeight, setFooterHeight] = useState(72)
+  const [bottomOverflow, setBottomOverflow] = useState(0)
+  const botOverflowRef = useRef({ top: 0, bottom: 0 })
+  const onTopOverflowChangeRef = useRef(onTopOverflowChange)
+  onTopOverflowChangeRef.current = onTopOverflowChange
+  const reportBotOverflow = useCallback((contentOffsetY: number, contentHeight: number, viewportHeight: number) => {
+    const rawTop = contentOffsetY
+    const rawBottom = contentHeight - viewportHeight - contentOffsetY
+    const nextTop = !Number.isFinite(rawTop) || rawTop <= 0.5 ? 0 : Math.min(64, Math.round(rawTop / 4) * 4)
+    const nextBottom = !Number.isFinite(rawBottom) || rawBottom <= 0.5 ? 0 : Math.min(64, Math.round(rawBottom / 4) * 4)
+    const prev = botOverflowRef.current
+    if (prev.top === nextTop && prev.bottom === nextBottom) return
+    botOverflowRef.current = { top: nextTop, bottom: nextBottom }
+    if (prev.top !== nextTop) onTopOverflowChangeRef.current?.(nextTop)
+    if (prev.bottom !== nextBottom) setBottomOverflow(nextBottom)
+  }, [])
   const expandedActivatedRef = useRef(false)
   const [referenceChatOpen, setReferenceChatOpen] = useState(false)
   const [stagedReferences, setStagedReferences] = useState<ReferenceChatCandidate[]>([])
@@ -772,19 +791,35 @@ export function BotConversation({ bot, room, state, client, session, busy, activ
         )}
       </View>
     )}
-      contentContainerStyle={styles.conversation} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
+      contentContainerStyle={[
+        styles.conversation,
+        headerInset > 0 && { paddingTop: headerInset + 12 },
+        { paddingBottom: footerHeight + 16 },
+      ]} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
       onLayout={followEnd}
       onScrollBeginDrag={() => { scrolling.current = true; cancelFollowEnd() }}
       onScrollEndDrag={event => {
-        updateAtEnd(event.nativeEvent)
-        if (Math.abs(event.nativeEvent.velocity?.y ?? 0) <= 0.05) {
+        const ne = event.nativeEvent
+        updateAtEnd(ne)
+        reportBotOverflow(ne.contentOffset.y, ne.contentSize.height, ne.layoutMeasurement.height)
+        if (Math.abs(ne.velocity?.y ?? 0) <= 0.05) {
           scrolling.current = false
         }
       }}
       onMomentumScrollBegin={() => { scrolling.current = true; cancelFollowEnd() }}
-      onMomentumScrollEnd={event => { scrolling.current = false; updateAtEnd(event.nativeEvent) }}
-      onScroll={event => { if (!scrolling.current) return; updateAtEnd(event.nativeEvent) }}
-      scrollEventThrottle={32} onContentSizeChange={followEnd}
+      onMomentumScrollEnd={event => {
+        const ne = event.nativeEvent
+        scrolling.current = false
+        updateAtEnd(ne)
+        reportBotOverflow(ne.contentOffset.y, ne.contentSize.height, ne.layoutMeasurement.height)
+      }}
+      onScroll={event => {
+        const ne = event.nativeEvent
+        reportBotOverflow(ne.contentOffset.y, ne.contentSize.height, ne.layoutMeasurement.height)
+        if (!scrolling.current) return
+        updateAtEnd(ne)
+      }}
+      scrollEventThrottle={16} onContentSizeChange={followEnd}
       ListEmptyComponent={null}
       ListHeaderComponent={<View style={styles.section}>
         {showLoadOlder && (
@@ -816,48 +851,66 @@ export function BotConversation({ bot, room, state, client, session, busy, activ
         {text(view.id) !== '' && <BotViewCard key={text(view.id)} pending={view} busy={disabled} reply={(action, values) => void perform('view-reply', { sessionId: session.sessionId, viewId: view.id, action, values })} />}
         {hasDesktopPendingRequest && <View style={styles.card}><Text style={styles.muted}>{s.bots.desktopActionRequired}</Text></View>}
       </View>} />
-    {error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
-    {queueItems.length > 0 && (
-      <View style={{ paddingHorizontal: 14, paddingBottom: 4 }}>
-        <QueueDock items={queueItems} />
-      </View>
-    )}
-    <View style={chatStyles.composerWrap}>
-      <View style={[chatStyles.composerInner, readableColumn]}>
-        <ReferencedChatPills
-          items={stagedReferences}
-          onRemove={sid => setStagedReferences(current => current.filter(item => item.sessionId !== sid))}
-        />
-        <ChatComposer
-          draft={draft}
-          input={composerInputBridge}
-          accessibilityLabel={composerLabel}
-          placeholder={composerLabel}
-          highlightMentionTokens={false}
-          replyActive={replyActive}
-          stopping={stopping}
-          sending={busy}
-          hasComposerContent={hasComposerContent}
-          connected={connected}
-          editable={!inputDisabled}
-          composerDisabled={disabled}
-          sendDisabled={composerSendDisabled}
-          compactComposer={compactComposer}
-          composerInputMaxHeight={composerInputMaxHeight}
-          onOpenExpand={() => setComposerExpanded(true)}
-          onOpenActions={() => {
-            Keyboard.dismiss()
-            setAtQuery(null)
-            setPlusMenuOpen(true)
-          }}
-          onOpenPrompts={() => {
-            Keyboard.dismiss()
-            setAtQuery(null)
-            setPromptsPickerOpen(true)
-          }}
-          onSubmit={() => void send()}
-          onStop={() => void stopSession()}
-        />
+    <View pointerEvents="box-none" style={{ position: 'absolute', left: 0, right: 0, bottom: 0, zIndex: 15 }}>
+      <GlassEdgeFeather
+        edge="bottom"
+        height={Math.max(44, footerHeight + 36)}
+        overflowProgress={resolveOverflowProgress(bottomOverflow, 44)}
+        maxOpacity={0.94}
+        style={{ position: 'absolute', left: 0, right: 0, bottom: 0 }}
+      />
+      <View
+        pointerEvents="box-none"
+        onLayout={event => {
+          const next = Math.round(event.nativeEvent.layout.height)
+          if (next >= 0 && Math.abs(next - footerHeight) > 1) setFooterHeight(next)
+        }}
+      >
+        {error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
+        {queueItems.length > 0 && (
+          <View style={{ paddingHorizontal: 14, paddingBottom: 4 }}>
+            <QueueDock items={queueItems} />
+          </View>
+        )}
+        <View style={chatStyles.composerWrap}>
+          <View style={[chatStyles.composerInner, readableColumn]}>
+            <ReferencedChatPills
+              items={stagedReferences}
+              onRemove={sid => setStagedReferences(current => current.filter(item => item.sessionId !== sid))}
+            />
+            <ChatComposer
+              draft={draft}
+              input={composerInputBridge}
+              accessibilityLabel={composerLabel}
+              placeholder={composerLabel}
+              highlightMentionTokens={false}
+              replyActive={replyActive}
+              stopping={stopping}
+              sending={busy}
+              hasComposerContent={hasComposerContent}
+              connected={connected}
+              editable={!inputDisabled}
+              composerDisabled={disabled}
+              sendDisabled={composerSendDisabled}
+              compactComposer={compactComposer}
+              composerInputMaxHeight={composerInputMaxHeight}
+              backdropActive={bottomOverflow > 0.5}
+              onOpenExpand={() => setComposerExpanded(true)}
+              onOpenActions={() => {
+                Keyboard.dismiss()
+                setAtQuery(null)
+                setPlusMenuOpen(true)
+              }}
+              onOpenPrompts={() => {
+                Keyboard.dismiss()
+                setAtQuery(null)
+                setPromptsPickerOpen(true)
+              }}
+              onSubmit={() => void send()}
+              onStop={() => void stopSession()}
+            />
+          </View>
+        </View>
       </View>
     </View>
     <BotPlusMenuModal
