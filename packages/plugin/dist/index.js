@@ -86081,6 +86081,7 @@ var ClientConnection = class {
     let progressRunId = options.background ? -1 : this.context.connectionProgressRun + 1;
     let currentPhase = "checking-host";
     let currentActiveTransports;
+    let probing = false;
     let stopProgressTimer = () => void 0;
     const publishProgress = (phase, activeTransports) => {
       currentPhase = phase;
@@ -86091,20 +86092,33 @@ var ClientConnection = class {
       this.context.connectionProgressRun = progressRunId;
       this.context.connectionProgress = { runId: progressRunId, targetDeviceId, phase: "checking-host" };
     }
-    const unbindProgress = this.context.bindDialProgress?.(targetDeviceId, signal, (runId) => {
-      if (progressRunId >= 0) return;
-      progressRunId = runId;
-      this.context.connectionProgress = {
-        runId,
-        targetDeviceId,
-        phase: currentPhase,
-        ...currentActiveTransports === void 0 ? {} : { activeTransports: [...currentActiveTransports] }
-      };
-      if (currentPhase === "probing" && currentActiveTransports?.[0] === "lan") {
+    const unbindProgress = this.context.bindDialProgress?.(
+      targetDeviceId,
+      signal,
+      (runId) => {
+        if (runId === void 0) {
+          stopProgressTimer();
+          stopProgressTimer = () => void 0;
+          if (progressRunId >= 0) this.clearConnectionProgress(progressRunId);
+          progressRunId = -1;
+          return;
+        }
+        if (progressRunId === runId) return;
         stopProgressTimer();
-        stopProgressTimer = this.beginAttemptProgress(progressRunId, "direct");
-      }
-    });
+        stopProgressTimer = () => void 0;
+        progressRunId = runId;
+        this.context.connectionProgress = {
+          runId,
+          targetDeviceId,
+          phase: currentPhase,
+          ...currentActiveTransports === void 0 ? {} : { activeTransports: [...currentActiveTransports] }
+        };
+        if (probing && currentPhase === "probing" && currentActiveTransports?.[0] === "lan") {
+          stopProgressTimer = this.beginAttemptProgress(progressRunId, "direct");
+        }
+      },
+      progressRunId >= 0 ? progressRunId : void 0
+    );
     const identity3 = this.context.requireIdentity();
     let client;
     let closed = false;
@@ -86177,6 +86191,7 @@ var ClientConnection = class {
       );
       currentPhase = "probing";
       currentActiveTransports = ["lan"];
+      probing = true;
       stopProgressTimer = progressRunId < 0 ? () => void 0 : this.beginAttemptProgress(progressRunId, "direct");
       let transport;
       try {
@@ -86197,6 +86212,7 @@ var ClientConnection = class {
         await client.connect();
         signal?.throwIfAborted();
       } finally {
+        probing = false;
         stopProgressTimer();
         stopProgressTimer = () => void 0;
       }
@@ -94631,7 +94647,7 @@ var ClientModeRuntime = class {
       },
       beforeGatewayConnect: (gatewayBaseUrl, targetDeviceId, signal, options) => owner.beforeGatewayConnect(gatewayBaseUrl, targetDeviceId, signal, options),
       onGatewayParallelConnections: (gatewayBaseUrl, supported) => owner.onGatewayParallelConnections(gatewayBaseUrl, supported),
-      bindDialProgress: (targetDeviceId, signal, attach) => owner.bindDialProgress(targetDeviceId, signal, attach)
+      bindDialProgress: (targetDeviceId, signal, attach, initialRunId) => owner.bindDialProgress(targetDeviceId, signal, attach, initialRunId)
     });
     this.control = new ClientControl({
       detailedStatus: (...args) => owner.detailedStatus(...args),
@@ -95755,7 +95771,9 @@ Attached workspace file: ${JSON.stringify(uploaded.path)}
     const recover = this.recoverable === remote;
     this.recoverable = void 0;
     this.connected = void 0;
-    this.connectionProgress = void 0;
+    if (this.connectionProgress?.targetDeviceId === remote.target.deviceId) {
+      this.connectionProgress = void 0;
+    }
     this.pendingWorkspaceSelection = void 0;
     this.gatewaySwitch.disconnectRemote();
     const cleanup = Promise.allSettled([
@@ -95880,6 +95898,9 @@ Attached workspace file: ${JSON.stringify(uploaded.path)}
     }
   }
   joinDial(dial, signal, options) {
+    if (signal.aborted) {
+      return Promise.reject(new ClientModeError("CANCELLED", "The Remote connection request was superseded or closed."));
+    }
     if (options.foreground && !dial.foreground) {
       dial.foreground = true;
       const runId = ++this.connectionProgressRun;
@@ -95903,17 +95924,28 @@ Attached workspace file: ${JSON.stringify(uploaded.path)}
         waiter.cleanup();
         if (dial.waiters.size === 0) {
           dial.aborted = true;
+          dial.foreground = false;
           dial.controller.abort(new ClientModeError("CANCELLED", "The Remote connection request was superseded or closed."));
-          if (dial.progressRunId !== void 0) this.connection.clearConnectionProgress(dial.progressRunId);
+          if (dial.attachProgress !== void 0) {
+            dial.attachProgress(void 0);
+          } else if (dial.progressRunId !== void 0) {
+            this.connection.clearConnectionProgress(dial.progressRunId);
+          }
+          dial.progressRunId = void 0;
         } else if (waiter.foreground && ![...dial.waiters].some((item) => item.foreground)) {
-          if (dial.progressRunId !== void 0) this.connection.clearConnectionProgress(dial.progressRunId);
+          dial.foreground = false;
+          if (dial.attachProgress !== void 0) {
+            dial.attachProgress(void 0);
+          } else if (dial.progressRunId !== void 0) {
+            this.connection.clearConnectionProgress(dial.progressRunId);
+          }
+          dial.progressRunId = void 0;
+          const slot = this.peerSlots.get(dial.targetDeviceId);
+          const gw = slot?.gatewayBaseUrl === void 0 ? void 0 : this.gatewayStates.get(slot.gatewayBaseUrl);
+          if (gw !== void 0) this.wakeLegacyWaiters(gw);
         }
         reject(new ClientModeError("CANCELLED", "The Remote connection request was superseded or closed."));
       };
-      if (signal.aborted) {
-        reject(new ClientModeError("CANCELLED", "The Remote connection request was superseded or closed."));
-        return;
-      }
       dial.waiters.add(waiter);
       signal.addEventListener("abort", onAbort, { once: true });
     });
@@ -96010,12 +96042,22 @@ Attached workspace file: ${JSON.stringify(uploaded.path)}
     })();
     return promise2;
   }
-  bindDialProgress(targetDeviceId, signal, attach) {
+  bindDialProgress(targetDeviceId, signal, attach, initialRunId) {
     const slot = this.peerSlots.get(targetDeviceId);
     const dial = slot?.dial;
     if (dial === void 0 || dial.controller.signal !== signal) return () => void 0;
     dial.attachProgress = attach;
-    if (dial.progressRunId !== void 0) attach(dial.progressRunId);
+    if (initialRunId !== void 0 && dial.progressRunId === void 0) {
+      dial.progressRunId = initialRunId;
+    }
+    if (!dial.foreground) {
+      if (initialRunId !== void 0) {
+        dial.progressRunId = void 0;
+        attach(void 0);
+      }
+    } else if (dial.progressRunId !== void 0) {
+      attach(dial.progressRunId);
+    }
     return () => {
       if (dial.attachProgress === attach) dial.attachProgress = void 0;
     };
@@ -96030,6 +96072,11 @@ Attached workspace file: ${JSON.stringify(uploaded.path)}
     }
     const slot = this.peerSlots.get(remote.target.deviceId);
     if (slot?.remote === remote) this.clearSlotIdleTimer(slot);
+    const gatewayBaseUrl = remote.gatewayBaseUrl ?? slot?.gatewayBaseUrl;
+    if (gatewayBaseUrl !== void 0) {
+      const gw = this.gatewayStates.get(gatewayBaseUrl);
+      if (gw !== void 0) this.wakeLegacyWaiters(gw);
+    }
   }
   async unpinUiRemote(remote, closeIfIdle) {
     const leases = this.remoteLeases.get(remote);
@@ -96050,10 +96097,16 @@ Attached workspace file: ${JSON.stringify(uploaded.path)}
     const leases = this.remoteLeases.get(remote);
     if (leases === void 0) return;
     leases.tools = Math.max(0, leases.tools - 1);
-    if (leases.ui || leases.tools > 0) return;
     const slot = this.peerSlots.get(remote.target.deviceId);
     const gatewayBaseUrl = remote.gatewayBaseUrl ?? slot?.gatewayBaseUrl;
     const gw = gatewayBaseUrl === void 0 ? void 0 : this.gatewayStates.get(gatewayBaseUrl);
+    if (leases.tools > 0) return;
+    if (leases.ui) {
+      if (gw?.parallelConnections === false && gw.legacyWaiters.size > 0) {
+        this.wakeLegacyWaiters(gw);
+      }
+      return;
+    }
     if (closeIfUnused || slot?.remote !== remote || this.closed || this.sessionLifetime.signal.aborted) {
       void this.closePooledRemote(remote);
       return;
@@ -96170,6 +96223,10 @@ Attached workspace file: ${JSON.stringify(uploaded.path)}
       const remoteGw = remote.gatewayBaseUrl ?? slot?.gatewayBaseUrl;
       if (remoteGw === gatewayBaseUrl) return true;
     }
+    for (const [hostId, slot] of this.peerSlots) {
+      if (hostId === excludeHostId || slot.gatewayBaseUrl !== gatewayBaseUrl) continue;
+      if (slot.dial !== void 0 && !slot.dial.aborted && slot.dial.foreground) return true;
+    }
     return false;
   }
   hasOtherActiveHostOnGateway(gatewayBaseUrl, excludeHostId) {
@@ -96241,10 +96298,16 @@ Attached workspace file: ${JSON.stringify(uploaded.path)}
         signal?.throwIfAborted();
       }
       if (gw.legacyActiveHostId !== void 0 && gw.legacyActiveHostId !== targetDeviceId || this.hasOtherActiveHostOnGateway(gatewayBaseUrl, targetDeviceId)) {
+        let wake;
         const waitPromise = new Promise((resolve12) => {
-          gw.legacyWaiters.add(resolve12);
+          wake = resolve12;
+          gw.legacyWaiters.add(wake);
         });
-        await waitCancellable(waitPromise, signal);
+        try {
+          await waitCancellable(waitPromise, signal);
+        } finally {
+          gw.legacyWaiters.delete(wake);
+        }
         continue;
       }
       await this.closeIdleHostsOnGateway(gatewayBaseUrl, targetDeviceId, false);

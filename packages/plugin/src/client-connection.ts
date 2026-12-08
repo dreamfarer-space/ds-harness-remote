@@ -49,7 +49,8 @@ export interface ClientConnectionContext {
   readonly bindDialProgress?: (
     targetDeviceId: string,
     signal: AbortSignal | undefined,
-    attach: (runId: number) => void,
+    attach: (runId: number | undefined) => void,
+    initialRunId?: number,
   ) => () => void
 }
 
@@ -61,6 +62,7 @@ export class ClientConnection {
     let progressRunId = options.background ? -1 : this.context.connectionProgressRun + 1
     let currentPhase: ConnectionProgressState['phase'] = 'checking-host'
     let currentActiveTransports: ConnectionProgressState['activeTransports']
+    let probing = false
     let stopProgressTimer: () => void = () => undefined
     const publishProgress = (
       phase: ConnectionProgressState['phase'],
@@ -74,20 +76,33 @@ export class ClientConnection {
       this.context.connectionProgressRun = progressRunId
       this.context.connectionProgress = { runId: progressRunId, targetDeviceId, phase: 'checking-host' }
     }
-    const unbindProgress = this.context.bindDialProgress?.(targetDeviceId, signal, runId => {
-      if (progressRunId >= 0) return
-      progressRunId = runId
-      this.context.connectionProgress = {
-        runId,
-        targetDeviceId,
-        phase: currentPhase,
-        ...(currentActiveTransports === undefined ? {} : { activeTransports: [...currentActiveTransports] }),
-      }
-      if (currentPhase === 'probing' && currentActiveTransports?.[0] === 'lan') {
+    const unbindProgress = this.context.bindDialProgress?.(
+      targetDeviceId,
+      signal,
+      runId => {
+        if (runId === undefined) {
+          stopProgressTimer()
+          stopProgressTimer = () => undefined
+          if (progressRunId >= 0) this.clearConnectionProgress(progressRunId)
+          progressRunId = -1
+          return
+        }
+        if (progressRunId === runId) return
         stopProgressTimer()
-        stopProgressTimer = this.beginAttemptProgress(progressRunId, 'direct')
-      }
-    })
+        stopProgressTimer = () => undefined
+        progressRunId = runId
+        this.context.connectionProgress = {
+          runId,
+          targetDeviceId,
+          phase: currentPhase,
+          ...(currentActiveTransports === undefined ? {} : { activeTransports: [...currentActiveTransports] }),
+        }
+        if (probing && currentPhase === 'probing' && currentActiveTransports?.[0] === 'lan') {
+          stopProgressTimer = this.beginAttemptProgress(progressRunId, 'direct')
+        }
+      },
+      progressRunId >= 0 ? progressRunId : undefined,
+    )
     const identity = this.context.requireIdentity()
     let client: RemoteClientCore | undefined
     let closed = false
@@ -164,6 +179,7 @@ export class ClientConnection {
       )
       currentPhase = 'probing'
       currentActiveTransports = ['lan']
+      probing = true
       stopProgressTimer = progressRunId < 0 ? () => undefined : this.beginAttemptProgress(progressRunId, 'direct')
       let transport: AdaptiveTransport
       try {
@@ -181,6 +197,7 @@ export class ClientConnection {
         await client.connect()
         signal?.throwIfAborted()
       } finally {
+        probing = false
         stopProgressTimer()
         stopProgressTimer = () => undefined
       }

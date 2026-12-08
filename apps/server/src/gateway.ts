@@ -661,6 +661,18 @@ export class Gateway {
         peer.capabilities.includes(`transport.${transport}`) && host.capabilities.includes(`transport.${transport}`))
       if (preferredTransports.length === 0) throw new ApiError('CAPABILITY_NOT_SUPPORTED')
       const isModernHost = modernHost(host.version)
+      let clientLinkCount = 0
+      let provisionalPairCount = 0
+      for (const existing of this.links.values()) {
+        if (existing.client === peer.id && existing.clientPeer !== peer && (isModernHost || existing.host !== host.id)) {
+          clientLinkCount += 1
+          if (isModernHost && existing.host === host.id && existing.stage !== 'ready') provisionalPairCount += 1
+        }
+      }
+      if (clientLinkCount >= MAX_CLIENT_LINKS_PER_DEVICE
+        || (isModernHost && provisionalPairCount >= MAX_PROVISIONAL_LINKS_PER_PAIR)) {
+        throw new ApiError('RATE_LIMITED')
+      }
       if (!isModernHost) {
         for (const old of [...this.links.values()]) {
           if (old.clientPeer === peer || old.host === host.id) this.drop(old, 'CONNECTION_REPLACED')
@@ -668,17 +680,6 @@ export class Gateway {
       } else {
         for (const old of [...this.links.values()]) {
           if (old.clientPeer === peer) this.drop(old, 'CONNECTION_REPLACED')
-        }
-        let clientLinkCount = 0
-        let provisionalPairCount = 0
-        for (const existing of this.links.values()) {
-          if (existing.client === peer.id) {
-            clientLinkCount += 1
-            if (existing.host === host.id && existing.stage !== 'ready') provisionalPairCount += 1
-          }
-        }
-        if (clientLinkCount >= MAX_CLIENT_LINKS_PER_DEVICE || provisionalPairCount >= MAX_PROVISIONAL_LINKS_PER_PAIR) {
-          throw new ApiError('RATE_LIMITED')
         }
       }
       if (this.links.size >= 256) throw new ApiError('RATE_LIMITED')

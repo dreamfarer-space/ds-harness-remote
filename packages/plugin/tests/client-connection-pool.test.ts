@@ -236,7 +236,11 @@ describe('ClientModeRuntime per-Host connection pool', () => {
 })
 
 describe('Per-gateway parallelConnections detection, legacy fail-safe, and multi-host concurrency', () => {
-  function setupMockGateway(options: { parallelConnections: boolean }) {
+  function setupMockGateway(options: {
+    parallelConnections: boolean
+    serverOverrides?: Partial<ClientServerApi>
+    onConnectRequest?: (hostDeviceId: string, respond: () => void) => void
+  }) {
     const clientKeys = generateKeyPair(new Uint8Array(32).fill(51))
     const hostKeysById = new Map<string, ReturnType<typeof generateKeyPair>>([
       ['host-a', generateKeyPair(new Uint8Array(32).fill(61))],
@@ -256,6 +260,7 @@ describe('Per-gateway parallelConnections detection, legacy fail-safe, and multi
     let activeSocketCount = 0
     let maxConcurrentSockets = 0
     let evictedCount = 0
+    let totalSocketsOpened = 0
     const openSockets = new Set<MockSocket>()
 
     class MockSocket {
@@ -272,6 +277,7 @@ describe('Per-gateway parallelConnections detection, legacy fail-safe, and multi
         queueMicrotask(() => {
           this.readyState = 1
           openSockets.add(this)
+          totalSocketsOpened += 1
           activeSocketCount += 1
           maxConcurrentSockets = Math.max(maxConcurrentSockets, activeSocketCount)
           this.onopen?.()
@@ -311,10 +317,17 @@ describe('Per-gateway parallelConnections detection, legacy fail-safe, and multi
         }
         if (frame.type === 'connect.request') {
           this.targetHostId = frame.payload.hostDeviceId
-          this.receive('connect.accepted', {
-            connectionId: this.id,
-            ...(options.parallelConnections ? { parallelConnections: true } : {}),
-          })
+          const respond = () => {
+            this.receive('connect.accepted', {
+              connectionId: this.id,
+              ...(options.parallelConnections ? { parallelConnections: true } : {}),
+            })
+          }
+          if (options.onConnectRequest !== undefined) {
+            options.onConnectRequest(frame.payload.hostDeviceId as string, respond)
+          } else {
+            respond()
+          }
           return
         }
         if (frame.type === 'secure.handshake' && this.targetHostId !== undefined) {
@@ -368,6 +381,7 @@ describe('Per-gateway parallelConnections detection, legacy fail-safe, and multi
       authenticate: async () => ({ accessToken: 'test-token' }),
       turnCredentials: async () => [],
       revokeCurrentDevice: async () => undefined,
+      ...options.serverOverrides,
     } as unknown as ClientServerApi
 
     vi.spyOn(RemoteClientCore.prototype, 'rpc').mockResolvedValue({ capabilities: ['harness.remote.v1'] })
@@ -382,7 +396,7 @@ describe('Per-gateway parallelConnections detection, legacy fail-safe, and multi
 
     return {
       runtime,
-      stats: () => ({ activeSocketCount, maxConcurrentSockets, evictedCount }),
+      stats: () => ({ activeSocketCount, maxConcurrentSockets, evictedCount, totalSocketsOpened }),
     }
   }
 
@@ -450,5 +464,190 @@ describe('Per-gateway parallelConnections detection, legacy fail-safe, and multi
     // Exactly 3 concurrent Control WebSockets (one each for Host A, Host B, Host C), shared across all 8 workers.
     expect(stats().maxConcurrentSockets).toBe(3)
     expect(runtime.status()).toMatchObject({ mode: 'remote', connected: true, connectedTargetDeviceId: 'host-a' })
+  })
+
+  it('fails fast without deadlocking when foreground setMode and background tool race on a cold-start legacy Server', async () => {
+    const { runtime, stats } = setupMockGateway({ parallelConnections: false })
+    await runtime.start()
+    cleanups.push(() => runtime.close())
+    const state = runtime as unknown as {
+      withToolRemote: <T>(hostId: string, signal: AbortSignal, query: (remote: ConnectedRemote, active: AbortSignal) => Promise<T>) => Promise<T>
+    }
+
+    // Start foreground UI setMode(host-a) and background tool(host-b) concurrently on a cold-start legacy Server.
+    const fgPromise = runtime.setMode('remote', 'host-a')
+    const bgPromise = state.withToolRemote('host-b', new AbortController().signal, async r => r.target.deviceId)
+
+    const [fgResult, bgResult] = await Promise.allSettled([fgPromise, bgPromise])
+    expect(fgResult.status).toBe('fulfilled')
+    expect(bgResult.status).toBe('rejected')
+    if (bgResult.status === 'rejected') {
+      expect(bgResult.reason).toMatchObject({ code: 'PARALLEL_CONNECTIONS_UNSUPPORTED' })
+    }
+    expect(stats().evictedCount).toBe(0)
+    expect(stats().maxConcurrentSockets).toBe(1)
+    expect(runtime.status()).toMatchObject({ mode: 'remote', connected: true, connectedTargetDeviceId: 'host-a' })
+  })
+
+  it('unblocks legacy Server UI Host switch once a background tool lease on the previous UI Host drains and preserves the new Host connectionProgress', async () => {
+    let releaseHostBConnect!: () => void
+    let hostBConnectRequested!: () => void
+    const hostBConnectReady = new Promise<void>(resolve => { hostBConnectRequested = resolve })
+
+    const { runtime, stats } = setupMockGateway({
+      parallelConnections: false,
+      onConnectRequest: (hostDeviceId, respond) => {
+        if (hostDeviceId === 'host-b') {
+          releaseHostBConnect = respond
+          hostBConnectRequested()
+          return
+        }
+        respond()
+      },
+    })
+    await runtime.start()
+    cleanups.push(() => runtime.close())
+    const state = runtime as unknown as {
+      withToolRemote: <T>(hostId: string, signal: AbortSignal, query: (remote: ConnectedRemote, active: AbortSignal) => Promise<T>) => Promise<T>
+    }
+
+    // Pin Host A in UI and start a background tool holding a lease on Host A.
+    await runtime.setMode('remote', 'host-a')
+    let releaseTool!: () => void
+    const toolGate = new Promise<void>(resolve => { releaseTool = resolve })
+    let toolEntered!: () => void
+    const toolReady = new Promise<void>(resolve => { toolEntered = resolve })
+    const toolPromise = state.withToolRemote('host-a', new AbortController().signal, async remote => {
+      toolEntered()
+      await toolGate
+      return remote.target.deviceId
+    })
+    await toolReady
+
+    // Start foreground UI switch to Host B while Host A has an active tool lease.
+    const switchPromise = runtime.setMode('remote', 'host-b')
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(stats().evictedCount).toBe(0)
+    expect(runtime.status().connectionProgress).toMatchObject({ targetDeviceId: 'host-b' })
+
+    // Releasing the tool lease must wake the pending legacy UI switch and close Host A cleanly.
+    releaseTool()
+    expect(await toolPromise).toBe('host-a')
+
+    // Host B now dials after Host A closes; Host A's handleRemoteClose must NOT wipe Host B's connectionProgress.
+    await hostBConnectReady
+    expect(runtime.status().connectionProgress).toMatchObject({ targetDeviceId: 'host-b', phase: 'probing' })
+
+    releaseHostBConnect()
+    await switchPromise
+    expect(stats().evictedCount).toBe(0)
+    expect(stats().maxConcurrentSockets).toBe(1)
+    expect(runtime.status()).toMatchObject({ mode: 'remote', connected: true, connectedTargetDeviceId: 'host-b' })
+    expect(runtime.status().connectionProgress).toBeUndefined()
+  })
+
+  it('detaches foreground progress on cancel when a background waiter remains and reattaches live progress for a later foreground caller', async () => {
+    let releaseDeviceFor!: () => void
+    const deviceForGate = new Promise<void>(resolve => { releaseDeviceFor = resolve })
+    let releaseConnectRequest!: () => void
+    let connectRequested!: () => void
+    const connectRequestReady = new Promise<void>(resolve => { connectRequested = resolve })
+
+    const { runtime } = setupMockGateway({
+      parallelConnections: true,
+      serverOverrides: {
+        deviceFor: async (id: string) => {
+          await deviceForGate
+          const keys = generateKeyPair(new Uint8Array(32).fill(61))
+          return {
+            deviceId: id,
+            name: id,
+            role: 'host' as const,
+            platform: 'linux',
+            membershipId: 'member',
+            identityKey: keys.publicKey,
+          }
+        },
+      },
+      onConnectRequest: (_hostDeviceId, respond) => {
+        releaseConnectRequest = respond
+        connectRequested()
+      },
+    })
+    await runtime.start()
+    cleanups.push(() => runtime.close())
+    const state = runtime as unknown as {
+      withToolRemote: <T>(hostId: string, signal: AbortSignal, query: (remote: ConnectedRemote, active: AbortSignal) => Promise<T>) => Promise<T>
+    }
+
+    // Start foreground dial first, then join with a background tool caller.
+    const fgAc1 = new AbortController()
+    const fg1 = runtime.setMode('remote', 'host-a', fgAc1.signal)
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(runtime.status().connectionProgress).toMatchObject({ targetDeviceId: 'host-a', phase: 'authorizing-peer' })
+
+    const bg = state.withToolRemote('host-a', new AbortController().signal, async r => r.target.deviceId)
+    await Promise.resolve()
+
+    // Cancel foreground caller 1 while background caller remains: progress must be cleared immediately.
+    fgAc1.abort()
+    await expect(fg1).rejects.toMatchObject({ code: 'CANCELLED' })
+    expect(runtime.status().connectionProgress).toBeUndefined()
+
+    // Advance the underlying dial into probing: cancelled foreground must NOT leak progress back into UI state.
+    releaseDeviceFor()
+    await connectRequestReady
+    expect(runtime.status().connectionProgress).toBeUndefined()
+
+    // A second foreground caller joining the same in-flight dial must reattach live progress immediately.
+    const fg2 = runtime.setMode('remote', 'host-a')
+    await Promise.resolve()
+    expect(runtime.status().connectionProgress).toMatchObject({ targetDeviceId: 'host-a', phase: 'probing' })
+
+    releaseConnectRequest()
+    const [bgResult] = await Promise.all([bg, fg2])
+    expect(bgResult).toBe('host-a')
+    expect(runtime.status()).toMatchObject({ mode: 'remote', connected: true, connectedTargetDeviceId: 'host-a' })
+    expect(runtime.status().connectionProgress).toBeUndefined()
+  })
+
+  it('removes cancelled legacyWaiters on abort so an idle warm Host is not prematurely closed', async () => {
+    const { runtime, stats } = setupMockGateway({ parallelConnections: false })
+    await runtime.start()
+    cleanups.push(() => runtime.close())
+    const state = runtime as unknown as {
+      withToolRemote: <T>(hostId: string, signal: AbortSignal, query: (remote: ConnectedRemote, active: AbortSignal) => Promise<T>) => Promise<T>
+    }
+
+    // Establish Host A on the legacy Server and hold its tool lease open.
+    let releaseHostA!: () => void
+    const hostAGate = new Promise<void>(resolve => { releaseHostA = resolve })
+    let hostAEntered!: () => void
+    const hostAReady = new Promise<void>(resolve => { hostAEntered = resolve })
+    const toolA = state.withToolRemote('host-a', new AbortController().signal, async remote => {
+      hostAEntered()
+      await hostAGate
+      return remote.target.deviceId
+    })
+    await hostAReady
+
+    // Start a competing tool call for Host B (sleeps in gw.legacyWaiters), then cancel it.
+    const acB = new AbortController()
+    const toolB = state.withToolRemote('host-b', acB.signal, async remote => remote.target.deviceId)
+    await new Promise(resolve => setTimeout(resolve, 10))
+    acB.abort()
+    await expect(toolB).rejects.toMatchObject({ code: 'CANCELLED' })
+
+    // Release Host A's tool lease: because the cancelled Host B waiter was removed,
+    // Host A should stay warm in the pool until the idle timeout instead of closing immediately.
+    releaseHostA()
+    expect(await toolA).toBe('host-a')
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(stats().activeSocketCount).toBe(1)
+
+    // Reusing Host A should hit the warm pooled connection without opening a second socket.
+    const socketsBefore = stats().totalSocketsOpened
+    expect(await state.withToolRemote('host-a', new AbortController().signal, async remote => remote.target.deviceId)).toBe('host-a')
+    expect(stats().totalSocketsOpened).toBe(socketsBefore)
   })
 })

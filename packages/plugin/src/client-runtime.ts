@@ -84,7 +84,7 @@ interface PeerDialAttempt {
   readonly waiters: Set<PeerDialWaiter>
   foreground: boolean
   progressRunId?: number
-  attachProgress?: (runId: number) => void
+  attachProgress?: (runId: number | undefined) => void
   aborted: boolean
   settled: Promise<void>
 }
@@ -222,8 +222,8 @@ export class ClientModeRuntime {
         owner.beforeGatewayConnect(gatewayBaseUrl, targetDeviceId, signal, options),
       onGatewayParallelConnections: (gatewayBaseUrl, supported) =>
         owner.onGatewayParallelConnections(gatewayBaseUrl, supported),
-      bindDialProgress: (targetDeviceId, signal, attach) =>
-        owner.bindDialProgress(targetDeviceId, signal, attach),
+      bindDialProgress: (targetDeviceId, signal, attach, initialRunId) =>
+        owner.bindDialProgress(targetDeviceId, signal, attach, initialRunId),
     })
     this.control = new ClientControl({
       detailedStatus: (...args) => owner.detailedStatus(...args),
@@ -1364,7 +1364,9 @@ export class ClientModeRuntime {
     const recover = this.recoverable === remote
     this.recoverable = undefined
     this.connected = undefined
-    this.connectionProgress = undefined
+    if (this.connectionProgress?.targetDeviceId === remote.target.deviceId) {
+      this.connectionProgress = undefined
+    }
     this.pendingWorkspaceSelection = undefined
     this.gatewaySwitch.disconnectRemote()
     const cleanup = Promise.allSettled([
@@ -1513,6 +1515,9 @@ export class ClientModeRuntime {
     signal: AbortSignal,
     options: { foreground: boolean; leaseKind: 'tool' | 'none' },
   ): Promise<ConnectedRemote> {
+    if (signal.aborted) {
+      return Promise.reject(new ClientModeError('CANCELLED', 'The Remote connection request was superseded or closed.'))
+    }
     if (options.foreground && !dial.foreground) {
       dial.foreground = true
       const runId = ++this.connectionProgressRun
@@ -1536,16 +1541,27 @@ export class ClientModeRuntime {
         waiter.cleanup()
         if (dial.waiters.size === 0) {
           dial.aborted = true
+          dial.foreground = false
           dial.controller.abort(new ClientModeError('CANCELLED', 'The Remote connection request was superseded or closed.'))
-          if (dial.progressRunId !== undefined) this.connection.clearConnectionProgress(dial.progressRunId)
+          if (dial.attachProgress !== undefined) {
+            dial.attachProgress(undefined)
+          } else if (dial.progressRunId !== undefined) {
+            this.connection.clearConnectionProgress(dial.progressRunId)
+          }
+          dial.progressRunId = undefined
         } else if (waiter.foreground && ![...dial.waiters].some(item => item.foreground)) {
-          if (dial.progressRunId !== undefined) this.connection.clearConnectionProgress(dial.progressRunId)
+          dial.foreground = false
+          if (dial.attachProgress !== undefined) {
+            dial.attachProgress(undefined)
+          } else if (dial.progressRunId !== undefined) {
+            this.connection.clearConnectionProgress(dial.progressRunId)
+          }
+          dial.progressRunId = undefined
+          const slot = this.peerSlots.get(dial.targetDeviceId)
+          const gw = slot?.gatewayBaseUrl === undefined ? undefined : this.gatewayStates.get(slot.gatewayBaseUrl)
+          if (gw !== undefined) this.wakeLegacyWaiters(gw)
         }
         reject(new ClientModeError('CANCELLED', 'The Remote connection request was superseded or closed.'))
-      }
-      if (signal.aborted) {
-        reject(new ClientModeError('CANCELLED', 'The Remote connection request was superseded or closed.'))
-        return
       }
       dial.waiters.add(waiter)
       signal.addEventListener('abort', onAbort, { once: true })
@@ -1657,13 +1673,24 @@ export class ClientModeRuntime {
   private bindDialProgress(
     targetDeviceId: string,
     signal: AbortSignal | undefined,
-    attach: (runId: number) => void,
+    attach: (runId: number | undefined) => void,
+    initialRunId?: number,
   ): () => void {
     const slot = this.peerSlots.get(targetDeviceId)
     const dial = slot?.dial
     if (dial === undefined || dial.controller.signal !== signal) return () => undefined
     dial.attachProgress = attach
-    if (dial.progressRunId !== undefined) attach(dial.progressRunId)
+    if (initialRunId !== undefined && dial.progressRunId === undefined) {
+      dial.progressRunId = initialRunId
+    }
+    if (!dial.foreground) {
+      if (initialRunId !== undefined) {
+        dial.progressRunId = undefined
+        attach(undefined)
+      }
+    } else if (dial.progressRunId !== undefined) {
+      attach(dial.progressRunId)
+    }
     return () => {
       if (dial.attachProgress === attach) dial.attachProgress = undefined
     }
@@ -1679,6 +1706,11 @@ export class ClientModeRuntime {
     }
     const slot = this.peerSlots.get(remote.target.deviceId)
     if (slot?.remote === remote) this.clearSlotIdleTimer(slot)
+    const gatewayBaseUrl = remote.gatewayBaseUrl ?? slot?.gatewayBaseUrl
+    if (gatewayBaseUrl !== undefined) {
+      const gw = this.gatewayStates.get(gatewayBaseUrl)
+      if (gw !== undefined) this.wakeLegacyWaiters(gw)
+    }
   }
 
   private async unpinUiRemote(remote: ConnectedRemote, closeIfIdle: boolean): Promise<void> {
@@ -1702,10 +1734,16 @@ export class ClientModeRuntime {
     const leases = this.remoteLeases.get(remote)
     if (leases === undefined) return
     leases.tools = Math.max(0, leases.tools - 1)
-    if (leases.ui || leases.tools > 0) return
     const slot = this.peerSlots.get(remote.target.deviceId)
     const gatewayBaseUrl = remote.gatewayBaseUrl ?? slot?.gatewayBaseUrl
     const gw = gatewayBaseUrl === undefined ? undefined : this.gatewayStates.get(gatewayBaseUrl)
+    if (leases.tools > 0) return
+    if (leases.ui) {
+      if (gw?.parallelConnections === false && gw.legacyWaiters.size > 0) {
+        this.wakeLegacyWaiters(gw)
+      }
+      return
+    }
     if (closeIfUnused || slot?.remote !== remote || this.closed || this.sessionLifetime.signal.aborted) {
       void this.closePooledRemote(remote)
       return
@@ -1833,6 +1871,10 @@ export class ClientModeRuntime {
       const remoteGw = remote.gatewayBaseUrl ?? slot?.gatewayBaseUrl
       if (remoteGw === gatewayBaseUrl) return true
     }
+    for (const [hostId, slot] of this.peerSlots) {
+      if (hostId === excludeHostId || slot.gatewayBaseUrl !== gatewayBaseUrl) continue
+      if (slot.dial !== undefined && !slot.dial.aborted && slot.dial.foreground) return true
+    }
     return false
   }
 
@@ -1919,8 +1961,16 @@ export class ClientModeRuntime {
 
       if ((gw.legacyActiveHostId !== undefined && gw.legacyActiveHostId !== targetDeviceId)
         || this.hasOtherActiveHostOnGateway(gatewayBaseUrl, targetDeviceId)) {
-        const waitPromise = new Promise<void>(resolve => { gw.legacyWaiters.add(resolve) })
-        await waitCancellable(waitPromise, signal)
+        let wake!: () => void
+        const waitPromise = new Promise<void>(resolve => {
+          wake = resolve
+          gw.legacyWaiters.add(wake)
+        })
+        try {
+          await waitCancellable(waitPromise, signal)
+        } finally {
+          gw.legacyWaiters.delete(wake)
+        }
         continue
       }
 
