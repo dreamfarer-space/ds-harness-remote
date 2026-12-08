@@ -1,7 +1,8 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { hostname, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, posix, win32 } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { runScenarios } from '../../../scripts/test-scenarios.mjs'
 import { resolveConfig, type Config } from '../src/config.js'
 import { CONTROL_RPC_PREFIX } from '../src/control-route.js'
 import { PluginControlRuntime, type PluginSettingsBinding } from '../src/control-runtime.js'
@@ -9,11 +10,14 @@ import type { HostAuthorizationControl, HostConnectionHandle } from '../src/clie
 import type { ControlResult } from '../src/control-result.js'
 import {
   candidateBinaryPaths,
+  defaultCheckExecutableAsync,
   installOrConfigureBackend,
   findExistingBinary,
   isBuiltinAcpBackend,
+  lookupSystemPathAsync,
   BUILTIN_ACP_SPECS,
 } from '../src/acp/backend-installer.js'
+import { codexBinaryCandidatesAsync } from '../src/codex/domain.js'
 
 const directories: string[] = []
 
@@ -267,6 +271,217 @@ describe('settings.acp.installOrConfigure endpoint & workflow', () => {
       npmPrefix: 'D:\\should-be-scanned',
     })
     expect(piCandidates.some(c => c.includes('should-be-scanned'))).toBe(true)
+  })
+
+  it('defaultCheckExecutableAsync validates regular files, symlinks, permissions, and directories across platforms', async () => {
+    const tempDir = await temporaryDirectory()
+    const winExe = join(tempDir, 'tool.exe')
+    const winCmd = join(tempDir, 'tool.cmd')
+    const winTxt = join(tempDir, 'readme.txt')
+    const posixExec = join(tempDir, 'cli-bin')
+    const posixNonExec = join(tempDir, 'plain-file')
+    const symlinkExec = join(tempDir, 'cli-link')
+    const brokenLink = join(tempDir, 'broken-link')
+
+    await writeFile(winExe, 'binary')
+    await writeFile(winCmd, '@echo off')
+    await writeFile(winTxt, 'text')
+    await writeFile(posixExec, '#!/bin/sh\necho ok\n')
+    await chmod(posixExec, 0o755)
+    await writeFile(posixNonExec, 'data')
+    await chmod(posixNonExec, 0o644)
+    await symlink(posixExec, symlinkExec)
+    await symlink(join(tempDir, 'does-not-exist'), brokenLink)
+
+    await runScenarios([
+      { name: 'win32 accepts .exe regular file', run: async () => expect(await defaultCheckExecutableAsync(winExe, 'win32')).toBe(true) },
+      { name: 'win32 accepts .cmd regular file', run: async () => expect(await defaultCheckExecutableAsync(winCmd, 'win32')).toBe(true) },
+      { name: 'win32 rejects non-executable extension', run: async () => expect(await defaultCheckExecutableAsync(winTxt, 'win32')).toBe(false) },
+      { name: 'win32 rejects directory', run: async () => expect(await defaultCheckExecutableAsync(tempDir, 'win32')).toBe(false) },
+      { name: 'posix accepts +x file', run: async () => expect(await defaultCheckExecutableAsync(posixExec, 'linux')).toBe(true) },
+      { name: 'posix rejects non-executable file', run: async () => expect(await defaultCheckExecutableAsync(posixNonExec, 'linux')).toBe(false) },
+      { name: 'posix follows symlink to executable file', run: async () => expect(await defaultCheckExecutableAsync(symlinkExec, 'linux')).toBe(true) },
+      { name: 'posix rejects broken symlink', run: async () => expect(await defaultCheckExecutableAsync(brokenLink, 'linux')).toBe(false) },
+      { name: 'posix rejects directory', run: async () => expect(await defaultCheckExecutableAsync(tempDir, 'linux')).toBe(false) },
+      { name: 'missing path returns false', run: async () => expect(await defaultCheckExecutableAsync(join(tempDir, 'missing'), 'linux')).toBe(false) },
+    ])
+  })
+
+  it('lookupSystemPathAsync enforces safety, extension priority, and PATH order preservation', async () => {
+    await runScenarios([
+      {
+        name: 'win32 prefers .exe over earlier .cmd/.bat/.com',
+        run: async () => {
+          const execMock = vi.fn(async () => ({
+            stdout: [
+              'C:\\tools\\first\\codex.com',
+              'C:\\tools\\second\\codex.bat',
+              'C:\\tools\\third\\codex.cmd',
+              'C:\\tools\\fourth\\codex.exe',
+              'C:\\tools\\fifth\\codex',
+            ].join('\r\n'),
+            stderr: '',
+          }))
+          const found = await lookupSystemPathAsync('codex', 'win32', async () => true, execMock)
+          expect(execMock).toHaveBeenCalledWith('where', ['codex'], {
+            encoding: 'utf8',
+            timeout: 5000,
+            windowsHide: true,
+          })
+          expect(found).toBe(win32.resolve('C:\\tools\\fourth\\codex.exe'))
+        },
+      },
+      {
+        name: 'win32 preserves original where PATH order among equal extensions even when async checks settle out of order',
+        run: async () => {
+          const first = 'C:\\first-path\\agent.cmd'
+          const second = 'C:\\second-path\\agent.cmd'
+          const execMock = vi.fn(async () => ({
+            stdout: `${first}\r\n${second}\r\n`,
+            stderr: '',
+          }))
+          const checkMock = vi.fn(async (candidate: string) => {
+            // Make the first candidate settle slower than the second candidate.
+            if (candidate === first) {
+              await new Promise(resolve => setTimeout(resolve, 15))
+            }
+            return true
+          })
+          const found = await lookupSystemPathAsync('agent', 'win32', checkMock, execMock)
+          expect(found).toBe(win32.resolve(first))
+        },
+      },
+      {
+        name: 'win32 skips non-executable or directory matches',
+        run: async () => {
+          const execMock = vi.fn(async () => ({
+            stdout: 'C:\\dir-named\\codex.exe\r\nC:\\real\\codex.cmd\r\n',
+            stderr: '',
+          }))
+          const found = await lookupSystemPathAsync(
+            'codex',
+            'win32',
+            async candidate => candidate.endsWith('.cmd'),
+            execMock,
+          )
+          expect(found).toBe(win32.resolve('C:\\real\\codex.cmd'))
+        },
+      },
+      {
+        name: 'posix verifies first non-empty line with checkExecutable and resolves path',
+        run: async () => {
+          const execMock = vi.fn(async () => ({
+            stdout: '\n/usr/local/bin/../bin/codex\n/opt/other/codex\n',
+            stderr: '',
+          }))
+          const found = await lookupSystemPathAsync('codex', 'linux', async () => true, execMock)
+          expect(execMock).toHaveBeenCalledWith('which', ['codex'], {
+            encoding: 'utf8',
+            timeout: 5000,
+            windowsHide: true,
+          })
+          expect(found).toBe(posix.resolve('/usr/local/bin/../bin/codex'))
+        },
+      },
+      {
+        name: 'posix returns undefined when checkExecutable returns false or rejects',
+        run: async () => {
+          const execMock = vi.fn(async () => ({ stdout: '/usr/bin/codex\n', stderr: '' }))
+          expect(await lookupSystemPathAsync('codex', 'linux', async () => false, execMock)).toBeUndefined()
+          expect(await lookupSystemPathAsync('codex', 'linux', async () => { throw new Error('EACCES') }, execMock)).toBeUndefined()
+        },
+      },
+      {
+        name: 'returns undefined when probe subprocess rejects or times out',
+        run: async () => {
+          const execMock = vi.fn(async () => { throw new Error('ETIMEDOUT') })
+          expect(await lookupSystemPathAsync('codex', 'linux', async () => true, execMock)).toBeUndefined()
+          expect(await lookupSystemPathAsync('codex', 'win32', async () => true, execMock)).toBeUndefined()
+        },
+      },
+      ...[
+        { label: 'empty string', input: '' },
+        { label: 'whitespace only', input: '   \t  ' },
+        { label: 'leading dash flag', input: '-a' },
+        { label: 'trimmed leading dash flag', input: ' --version' },
+        { label: 'carriage return', input: 'codex\r' },
+        { label: 'line feed', input: 'codex\nwhoami' },
+        { label: 'null byte', input: 'codex\0' },
+      ].map(({ label, input }) => ({
+        name: `rejects unsafe command (${label}) without spawning subprocess`,
+        run: async () => {
+          const execMock = vi.fn(async () => ({ stdout: '/usr/bin/codex\n', stderr: '' }))
+          expect(await lookupSystemPathAsync(input, 'linux', async () => true, execMock)).toBeUndefined()
+          expect(await lookupSystemPathAsync(input, 'win32', async () => true, execMock)).toBeUndefined()
+          expect(execMock).not.toHaveBeenCalled()
+        },
+      })),
+    ])
+  })
+
+  it('codexBinaryCandidatesAsync discovers macOS, Windows, and Linux candidates asynchronously', async () => {
+    await runScenarios([
+      {
+        name: 'explicit non-codex command returns immediately on all platforms',
+        run: async () => {
+          expect(await codexBinaryCandidatesAsync('/custom/codex', 'darwin', '/unused')).toEqual(['/custom/codex'])
+          expect(await codexBinaryCandidatesAsync('C:\\tools\\codex.exe', 'win32', '/unused')).toEqual(['C:\\tools\\codex.exe'])
+          expect(await codexBinaryCandidatesAsync('/usr/bin/codex', 'linux', '/unused')).toEqual(['/usr/bin/codex'])
+        },
+      },
+      {
+        name: 'linux returns configured codex fallback',
+        run: async () => {
+          expect(await codexBinaryCandidatesAsync('codex', 'linux', '/unused')).toEqual(['codex'])
+        },
+      },
+      {
+        name: 'darwin resolves executable entrypoint from codex-package.json and appends fallbacks',
+        run: async () => {
+          const home = await temporaryDirectory()
+          const codexCli = join(home, 'Applications', 'ChatGPT.app', 'Contents', 'Resources', 'codex-cli')
+          await mkdir(codexCli, { recursive: true })
+          const entrypoint = join(codexCli, 'codex-bin')
+          await writeFile(entrypoint, '#!/bin/sh\necho ok\n')
+          await chmod(entrypoint, 0o755)
+          await writeFile(join(codexCli, 'codex-package.json'), JSON.stringify({ entrypoint: 'codex-bin' }))
+
+          const candidates = await codexBinaryCandidatesAsync('codex', 'darwin', home)
+          expect(candidates[0]).toBe(entrypoint)
+          expect(candidates).toContain('/Applications/ChatGPT.app/Contents/Resources/codex')
+          expect(candidates).toContain(join(home, 'Applications', 'ChatGPT.app', 'Contents', 'Resources', 'codex'))
+          expect(candidates.at(-1)).toBe('codex')
+        },
+      },
+      {
+        name: 'win32 orders bundled builds by newest mtimeMs and handles missing directories',
+        run: async () => {
+          const localAppData = await temporaryDirectory()
+          const binRoot = join(localAppData, 'OpenAI', 'Codex', 'bin')
+          const olderDir = join(binRoot, 'build-old')
+          const newerDir = join(binRoot, 'build-new')
+          await mkdir(olderDir, { recursive: true })
+          await mkdir(newerDir, { recursive: true })
+          const older = join(olderDir, 'codex.exe')
+          const newer = join(newerDir, 'codex.exe')
+          await writeFile(older, '')
+          await writeFile(newer, '')
+          const oldTime = new Date(Date.now() - 60_000)
+          await utimes(older, oldTime, oldTime)
+
+          const previous = process.env.LOCALAPPDATA
+          process.env.LOCALAPPDATA = localAppData
+          try {
+            expect(await codexBinaryCandidatesAsync('codex', 'win32', join(localAppData, 'home'))).toEqual([newer, older, 'codex'])
+            process.env.LOCALAPPDATA = join(localAppData, 'missing-dir')
+            expect(await codexBinaryCandidatesAsync('codex', 'win32', join(localAppData, 'home'))).toEqual(['codex'])
+          } finally {
+            if (previous === undefined) delete process.env.LOCALAPPDATA
+            else process.env.LOCALAPPDATA = previous
+          }
+        },
+      },
+    ])
   })
 })
 

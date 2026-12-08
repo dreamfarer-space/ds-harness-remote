@@ -569,7 +569,7 @@ export function createRemotePluginOptions(React: ClientReact) {
       setAcpCheckResults(current => ({ ...current, [backend]: undefined }))
       setError(undefined)
       try {
-        const view = await props.control<PluginSettingsView>('settings.get')
+        const view = await props.control<PluginSettingsView>('settings.get', { refreshAvailability: true })
         applyView(view)
         const available = view.acpAvailability?.[backend] === true
         if (!available && view.writable && view.config.acp?.backends?.some(item => item.id === backend && item.enabled !== false)) {

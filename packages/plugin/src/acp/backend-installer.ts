@@ -1,9 +1,10 @@
 import { execFile, execFileSync } from 'node:child_process'
 import { existsSync, constants, accessSync, statSync } from 'node:fs'
+import { access, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join, resolve, posix, win32 } from 'node:path'
 import { promisify } from 'node:util'
-import { isWindowsExecutablePath, selectWindowsExecutable } from './windows-spawn.js'
+import { isWindowsExecutablePath, selectWindowsExecutable, windowsExecutableRank } from './windows-spawn.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -92,6 +93,22 @@ export function defaultCheckExecutable(candidate: string, platform: NodeJS.Platf
     if (!stat.isFile()) return false
     if (platform === 'win32') return isWindowsExecutablePath(candidate)
     accessSync(candidate, constants.X_OK)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** Asynchronously check that a path exists, is a regular file (following symlinks), and is executable. */
+export async function defaultCheckExecutableAsync(
+  candidate: string,
+  platform: NodeJS.Platform = process.platform,
+): Promise<boolean> {
+  try {
+    const fileStat = await stat(candidate)
+    if (!fileStat.isFile()) return false
+    if (platform === 'win32') return isWindowsExecutablePath(candidate)
+    await access(candidate, constants.X_OK)
     return true
   } catch {
     return false
@@ -311,6 +328,57 @@ export function lookupSystemPath(
     const firstLine = lines.find(line => line.trim().length > 0)
     if (firstLine && checkExecutable(firstLine.trim())) {
       return posix.resolve(firstLine.trim())
+    }
+    return undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Asynchronously check PATH using where (Win) or which (Unix) with timeout and return full path if found. */
+export async function lookupSystemPathAsync(
+  command: string,
+  platform: NodeJS.Platform = process.platform,
+  checkExecutable: (candidate: string) => Promise<boolean> | boolean = candidate => defaultCheckExecutableAsync(candidate, platform),
+  execFileImpl: (
+    file: string,
+    args: string[],
+    options: { encoding: 'utf8'; timeout: number; windowsHide: boolean },
+  ) => Promise<{ stdout: string; stderr: string }> = execFileAsync,
+): Promise<string | undefined> {
+  if (typeof command !== 'string' || /[\r\n\0]/.test(command)) {
+    return undefined
+  }
+  const trimmed = command.trim()
+  if (!trimmed || trimmed.startsWith('-')) {
+    return undefined
+  }
+  try {
+    const probe = platform === 'win32' ? 'where' : 'which'
+    const { stdout } = await execFileImpl(probe, [trimmed], {
+      encoding: 'utf8',
+      timeout: 5000,
+      windowsHide: true,
+    })
+    const lines = stdout.split(/\r?\n/)
+    if (platform === 'win32') {
+      const filtered = lines
+        .map(line => line.trim())
+        .filter(candidate => candidate.length > 0 && isWindowsExecutablePath(candidate))
+      const checks = await Promise.all(filtered.map(async candidate => ({
+        candidate,
+        executable: await Promise.resolve().then(() => checkExecutable(candidate)).catch(() => false),
+      })))
+      const matches = checks
+        .filter(item => item.executable)
+        .map(item => win32.resolve(item.candidate))
+      if (matches.length === 0) return undefined
+      matches.sort((left, right) => windowsExecutableRank(left) - windowsExecutableRank(right))
+      return matches[0]
+    }
+    const firstLine = lines.find(line => line.trim().length > 0)?.trim()
+    if (firstLine && await Promise.resolve().then(() => checkExecutable(firstLine)).catch(() => false)) {
+      return posix.resolve(firstLine)
     }
     return undefined
   } catch {

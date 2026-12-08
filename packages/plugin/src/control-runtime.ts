@@ -1,6 +1,4 @@
 import { hostname } from 'node:os'
-import { existsSync } from 'node:fs'
-import { execFileSync } from 'node:child_process'
 import type { ControlResult } from './control-result.js'
 import { resolveConfig, type Config, type ConfigInput, type ResolvedConfig } from './config.js'
 import {
@@ -26,10 +24,10 @@ import { registerControlRoute, type HostWebServerLike } from './control-route.js
 import { ControlStatusStream } from './control-stream.js'
 import type { PluginUpdateSnapshot } from './update-check.js'
 import type { PluginSelfUpdateResult } from './plugin-self-update.js'
-import { codexBinaryCandidates } from './codex/domain.js'
+import { codexBinaryCandidatesAsync } from './codex/domain.js'
 import { cursorBinaryCandidates } from './acp/gateway.js'
 import { isValidAcpBackendId } from './acp/method-policy.js'
-import { defaultCheckExecutable, installOrConfigureBackend, isBuiltinAcpBackend, lookupSystemPath } from './acp/backend-installer.js'
+import { defaultCheckExecutableAsync, installOrConfigureBackend, isBuiltinAcpBackend, lookupSystemPathAsync } from './acp/backend-installer.js'
 import type { AcpAuthDiagnostic } from '@dsh-remote/protocol'
 import type { HostLogSnapshot, HostLogStore, PluginLogFilter } from './host-log-store.js'
 
@@ -85,10 +83,14 @@ export interface PluginSettingsBinding {
 
 /** Loopback-only control plane shared by Local/Remote switching and plugin setup. */
 export class PluginControlRuntime {
+  private static readonly AVAILABILITY_CACHE_TTL_MS = 30_000
   private logoutFlight?: Promise<PluginSettingsView>
   private serverSwitchFlight?: Promise<PluginSettingsView>
   private startupFailure?: unknown
   private storageAvailable = true
+  private readonly availabilityCache = new Map<string, { available: boolean; expiresAt: number }>()
+  private readonly availabilityInFlight = new Map<string, { epoch: number; promise: Promise<boolean> }>()
+  private availabilityEpoch = 0
 
   setStartupFailure(error: unknown, options?: { storageAvailable?: boolean }): void {
     this.startupFailure = error
@@ -129,6 +131,7 @@ export class PluginControlRuntime {
     },
     private readonly useDefaultStorage = false,
     private readonly logStore?: HostLogStore,
+    private readonly probeBackendAvailability: (backend: string, command: string) => Promise<boolean> = backendCommandAvailableAsync,
   ) {}
 
   register(connection: HostConnectionHandle, webServer?: HostWebServerLike): () => Promise<void> {
@@ -179,7 +182,7 @@ export class PluginControlRuntime {
       }
       if (endpoint === 'settings.development.set') return ok(await this.setDevelopment(payload))
       if (endpoint === 'settings.appearance.set') return ok(await this.setAppearance(payload))
-      if (endpoint === 'settings.get') return ok(await this.settingsView())
+      if (endpoint === 'settings.get') return ok(await this.getSettings(payload))
       if (endpoint === 'settings.configure') return ok(await this.configure(payload))
       if (endpoint === 'settings.server.set') return ok(await this.setServer(payload))
       if (endpoint === 'settings.startup.retry') return ok(await this.retryStartup())
@@ -671,6 +674,7 @@ export class PluginControlRuntime {
     const backends = (current.acp?.backends ?? []).filter(item => item.id !== id)
     await this.settings.replace(editableConfig({ ...current, acp: { enabled: current.acp?.enabled ?? true, backends } }))
     await this.host?.setAgentBackends?.(resolveConfig(this.settings.get()))
+    this.evictBackendAvailability(id)
     return { ...await this.settingsView(), applies: 'live' }
   }
 
@@ -683,6 +687,7 @@ export class PluginControlRuntime {
     }
     const outcome = await installOrConfigureBackend(backend)
     if (outcome.action === 'download_required') {
+      this.invalidateAvailabilityCache()
       const view = await this.settingsView()
       return {
         ...view,
@@ -722,6 +727,7 @@ export class PluginControlRuntime {
       acp: { enabled: true, backends },
     })
     await this.host?.setAgentBackends?.(resolveConfig(this.settings.get()))
+    this.invalidateAvailabilityCache()
     const view = await this.settingsView()
     return {
       ...view,
@@ -831,9 +837,86 @@ export class PluginControlRuntime {
     }
   }
 
+  private async getSettings(payload: unknown): Promise<PluginSettingsView> {
+    const value = payload === undefined ? {} : record(payload)
+    const refreshAvailability = value.refreshAvailability
+    if (refreshAvailability !== undefined && typeof refreshAvailability !== 'boolean') {
+      throw new ClientModeError('INVALID_MESSAGE', 'The refreshAvailability flag must be a boolean.')
+    }
+    if (refreshAvailability === true) {
+      this.invalidateAvailabilityCache()
+    }
+    return this.settingsView()
+  }
+
+  private invalidateAvailabilityCache(): void {
+    this.availabilityEpoch += 1
+    this.availabilityCache.clear()
+  }
+
+  private evictBackendAvailability(backend: string): void {
+    const prefix = `${backend}\0`
+    for (const key of this.availabilityCache.keys()) {
+      if (key.startsWith(prefix)) this.availabilityCache.delete(key)
+    }
+    for (const [key, entry] of this.availabilityInFlight.entries()) {
+      if (key.startsWith(prefix)) {
+        entry.epoch = -1
+        this.availabilityInFlight.delete(key)
+      }
+    }
+  }
+
+  private checkBackendAvailability(backend: string, command: string): Promise<boolean> {
+    const normalized = typeof command === 'string' ? command.trim() : ''
+    if (!normalized) return Promise.resolve(false)
+    const key = `${backend}\0${normalized}`
+    const now = Date.now()
+    const cached = this.availabilityCache.get(key)
+    if (cached !== undefined && cached.expiresAt > now) {
+      return Promise.resolve(cached.available)
+    }
+    const epoch = this.availabilityEpoch
+    const existing = this.availabilityInFlight.get(key)
+    if (existing !== undefined && existing.epoch === epoch) {
+      return existing.promise
+    }
+    const entry: { epoch: number; promise: Promise<boolean> } = {
+      epoch,
+      promise: Promise.resolve(false),
+    }
+    const promise = Promise.resolve()
+      .then(() => this.probeBackendAvailability(backend, normalized))
+      .catch(() => false)
+      .then(available => {
+        if (entry.epoch === this.availabilityEpoch) {
+          this.availabilityCache.set(key, {
+            available,
+            expiresAt: Date.now() + PluginControlRuntime.AVAILABILITY_CACHE_TTL_MS,
+          })
+        }
+        return available
+      })
+      .finally(() => {
+        if (this.availabilityInFlight.get(key) === entry) {
+          this.availabilityInFlight.delete(key)
+        }
+      })
+    entry.promise = promise
+    this.availabilityInFlight.set(key, entry)
+    return promise
+  }
+
   private async settingsView(): Promise<PluginSettingsView> {
     const config = this.currentEditableConfig()
-    const associations = await this.associations(config)
+    const backends = config.acp?.backends ?? []
+    const [associations, availabilityEntries] = await Promise.all([
+      this.associations(config),
+      Promise.all(backends.map(async item => [
+        item.id,
+        await this.checkBackendAvailability(item.id, item.command ?? ''),
+      ] as const)),
+    ])
     const role = config.role === 'client' ? 'client' : 'host'
     const association = associations[role]
     const acpDiagnostics = this.host?.acpDiagnostics?.()
@@ -843,7 +926,7 @@ export class PluginControlRuntime {
       writable: this.settings !== undefined,
       applies: 'restart',
       associations,
-      acpAvailability: Object.fromEntries((config.acp?.backends ?? []).map(item => [item.id, backendCommandAvailable(item.id, item.command ?? '')])),
+      acpAvailability: Object.fromEntries(availabilityEntries),
       ...(acpDiagnostics === undefined || Object.keys(acpDiagnostics).length === 0 ? {} : { acpDiagnostics }),
       ...(association === undefined ? {} : { association }),
       ...(this.startupFailure === undefined ? {} : {
@@ -926,33 +1009,28 @@ export class PluginControlRuntime {
   }
 }
 
-function backendCommandAvailable(backend: string, command: string): boolean {
+async function backendCommandAvailableAsync(backend: string, command: string): Promise<boolean> {
   if (!command || typeof command !== 'string' || command.trim().length === 0) return false
   const trimmed = command.trim()
-  if (defaultCheckExecutable(trimmed)) return true
-  const candidates = backend === 'codex' ? codexBinaryCandidates(trimmed)
-    : backend === 'cursor' || backend === 'antigravity' || backend === 'opencode' || backend === 'kimi' ? cursorBinaryCandidates(trimmed) : [trimmed]
-  return candidates.some(candidate => defaultCheckExecutable(candidate) || (!hasPathSeparator(candidate) && commandAvailable(candidate)))
+  if (await defaultCheckExecutableAsync(trimmed)) return true
+  const candidates = backend === 'codex'
+    ? await codexBinaryCandidatesAsync(trimmed)
+    : backend === 'cursor' || backend === 'antigravity' || backend === 'opencode' || backend === 'kimi'
+      ? cursorBinaryCandidates(trimmed)
+      : [trimmed]
+  for (const candidate of candidates) {
+    if (await defaultCheckExecutableAsync(candidate)) return true
+    if (!hasPathSeparator(candidate) && await commandAvailableAsync(candidate)) return true
+  }
+  return false
 }
 
 function hasPathSeparator(command: string): boolean {
   return command.includes('/') || command.includes('\\')
 }
 
-function commandAvailable(command: string): boolean {
-  if (process.platform === 'win32') {
-    return lookupSystemPath(command, 'win32') !== undefined
-  }
-  try {
-    execFileSync('which', [command], {
-      stdio: 'ignore',
-      timeout: 5000,
-      windowsHide: true,
-    })
-    return true
-  } catch {
-    return false
-  }
+async function commandAvailableAsync(command: string): Promise<boolean> {
+  return (await lookupSystemPathAsync(command)) !== undefined
 }
 
 function isStorageUnavailableFailure(error: unknown): boolean {

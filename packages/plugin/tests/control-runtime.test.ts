@@ -1437,6 +1437,235 @@ describe('PluginControlRuntime local log endpoints', () => {
       else process.env.DSH_HOME = originalDshHome
     }
   })
+
+  it('caches async ACP availability probes with 30s TTL, in-flight deduplication, and selective invalidation', async () => {
+    const directory = await temporaryDirectory()
+    const settings = settingsBinding({
+      acp: {
+        enabled: true,
+        backends: [
+          { id: 'codex', enabled: true, command: 'codex' },
+          { id: 'cursor', enabled: false, command: 'agent' },
+        ],
+      },
+    })
+    const probe = vi.fn(async (backend: string) => backend === 'codex')
+    const runtime = new PluginControlRuntime(
+      resolveConfig(settings.get()),
+      directory,
+      settings,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      undefined,
+      probe,
+    )
+    const handler = register(runtime)
+
+    try {
+      vi.useFakeTimers()
+      vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'))
+
+      // Initial settings.get (undefined payload) probes configured backends once.
+      const first = await handler('settings.get', undefined, signal())
+      expect(first).toMatchObject({
+        ok: true,
+        value: { acpAvailability: { codex: true, cursor: false } },
+      })
+      const initialCalls = probe.mock.calls.length
+      expect(initialCalls).toBeGreaterThanOrEqual(2)
+
+      // Repeated settings.get ({} payload) reuses cached entries without re-probing.
+      const second = await handler('settings.get', {}, signal())
+      expect(second).toMatchObject({
+        ok: true,
+        value: { acpAvailability: { codex: true, cursor: false } },
+      })
+      expect(probe).toHaveBeenCalledTimes(initialCalls)
+
+      // Toggling enabled via settings.acp.set / settings.codex.set / settings.cursor.set preserves cache.
+      await expect(handler('settings.acp.set', { backend: 'cursor', enabled: true }, signal())).resolves.toMatchObject({ ok: true })
+      await expect(handler('settings.codex.set', { enabled: false }, signal())).resolves.toMatchObject({ ok: true })
+      await expect(handler('settings.cursor.set', { enabled: false }, signal())).resolves.toMatchObject({ ok: true })
+      expect(probe).toHaveBeenCalledTimes(initialCalls)
+
+      // Adding a custom backend probes only the new command while reusing existing cached backends.
+      await expect(handler('settings.acp.add', { id: 'custom-cli', command: 'custom-bin', args: ['acp'], enabled: true }, signal())).resolves.toMatchObject({ ok: true })
+      expect(probe).toHaveBeenCalledTimes(initialCalls + 1)
+      expect(probe).toHaveBeenLastCalledWith('custom-cli', 'custom-bin')
+
+      // Removing a custom backend evicts its cache entry so re-adding probes it again.
+      await expect(handler('settings.acp.remove', { id: 'custom-cli' }, signal())).resolves.toMatchObject({ ok: true })
+      expect(probe).toHaveBeenCalledTimes(initialCalls + 1)
+      await expect(handler('settings.acp.add', { id: 'custom-cli', command: 'custom-bin', args: ['acp'], enabled: true }, signal())).resolves.toMatchObject({ ok: true })
+      expect(probe).toHaveBeenCalledTimes(initialCalls + 2)
+
+      // Advancing past 30s TTL expires cached entries and triggers a fresh probe.
+      vi.advanceTimersByTime(30_001)
+      await expect(handler('settings.get', {}, signal())).resolves.toMatchObject({ ok: true })
+      expect(probe.mock.calls.length).toBeGreaterThan(initialCalls + 2)
+
+      // Reject non-boolean refreshAvailability payloads.
+      await runScenarios([
+        { name: 'string refreshAvailability', run: async () => expect(await handler('settings.get', { refreshAvailability: 'true' }, signal())).toMatchObject({ ok: false, error: { details: { remoteCode: 'INVALID_MESSAGE' } } }) },
+        { name: 'number refreshAvailability', run: async () => expect(await handler('settings.get', { refreshAvailability: 1 }, signal())).toMatchObject({ ok: false, error: { details: { remoteCode: 'INVALID_MESSAGE' } } }) },
+        { name: 'null refreshAvailability', run: async () => expect(await handler('settings.get', { refreshAvailability: null }, signal())).toMatchObject({ ok: false, error: { details: { remoteCode: 'INVALID_MESSAGE' } } }) },
+      ])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('deduplicates concurrent in-flight probes and prevents stale probes from overwriting invalidated cache', async () => {
+    const directory = await temporaryDirectory()
+    const settings = settingsBinding({
+      acp: {
+        enabled: true,
+        backends: [{ id: 'codex', enabled: true, command: 'codex' }],
+      },
+    })
+    const pendingCodex: Array<{ resolve: (value: boolean) => void }> = []
+    const probe = vi.fn((backend: string) => {
+      if (backend !== 'codex') return Promise.resolve(false)
+      return new Promise<boolean>(resolve => {
+        pendingCodex.push({ resolve })
+      })
+    })
+    const runtime = new PluginControlRuntime(
+      resolveConfig(settings.get()),
+      directory,
+      settings,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      undefined,
+      probe,
+    )
+    const handler = register(runtime)
+
+    // Two concurrent settings.get calls share one in-flight probe per backend.
+    const req1 = handler('settings.get', {}, signal())
+    const req2 = handler('settings.get', {}, signal())
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(pendingCodex).toHaveLength(1)
+
+    // A refreshAvailability: true request invalidates the cache and bypasses the stale in-flight probe.
+    const refreshReq = handler('settings.get', { refreshAvailability: true }, signal())
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(pendingCodex).toHaveLength(2)
+
+    // The fresh probe resolves true first.
+    pendingCodex[1]!.resolve(true)
+    await expect(refreshReq).resolves.toMatchObject({
+      ok: true,
+      value: { acpAvailability: { codex: true } },
+    })
+
+    // The stale probe resolves false later and must NOT poison the cache.
+    pendingCodex[0]!.resolve(false)
+    const [res1, res2] = await Promise.all([req1, req2])
+    expect(res1).toMatchObject({ ok: true, value: { acpAvailability: { codex: false } } })
+    expect(res2).toMatchObject({ ok: true, value: { acpAvailability: { codex: false } } })
+
+    // Subsequent cached read still observes the fresh true value without re-probing.
+    const cachedAfterRace = await handler('settings.get', {}, signal())
+    expect(cachedAfterRace).toMatchObject({
+      ok: true,
+      value: { acpAvailability: { codex: true } },
+    })
+    expect(pendingCodex).toHaveLength(2)
+
+    // installOrConfigureAcp also invalidates the cache before reading settingsView.
+    const installerModule = await import('../src/acp/backend-installer.js')
+    const installSpy = vi.spyOn(installerModule, 'installOrConfigureBackend').mockResolvedValue({
+      action: 'download_required',
+      downloadUrl: 'https://github.com/openai/codex',
+    })
+    try {
+      const installReq = handler('settings.acp.installOrConfigure', { backend: 'codex' }, signal())
+      await new Promise(resolve => setImmediate(resolve))
+      expect(pendingCodex).toHaveLength(3)
+      pendingCodex[2]!.resolve(false)
+      await expect(installReq).resolves.toMatchObject({
+        ok: true,
+        value: { acpAvailability: { codex: false } },
+      })
+    } finally {
+      installSpy.mockRestore()
+    }
+  })
+
+  it('probes configured backends concurrently without blocking setImmediate or setTimeout(0)', async () => {
+    const directory = await temporaryDirectory()
+    const settings = settingsBinding({
+      acp: {
+        enabled: true,
+        backends: [
+          { id: 'codex', enabled: true, command: 'codex' },
+          { id: 'cursor', enabled: true, command: 'agent' },
+          { id: 'claude', enabled: true, command: 'claude-agent-acp' },
+        ],
+      },
+    })
+    const started: string[] = []
+    const resolvers: Array<() => void> = []
+    const probe = vi.fn((backend: string) => {
+      started.push(backend)
+      return new Promise<boolean>(resolve => {
+        resolvers.push(() => resolve(backend === 'codex'))
+      })
+    })
+    const runtime = new PluginControlRuntime(
+      resolveConfig(settings.get()),
+      directory,
+      settings,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      undefined,
+      probe,
+    )
+    const handler = register(runtime)
+
+    const pending = handler('settings.get', {}, signal())
+    let immediateRan = false
+    let timeoutRan = false
+    await new Promise<void>(resolve => {
+      setImmediate(() => {
+        immediateRan = true
+        setTimeout(() => {
+          timeoutRan = true
+          resolve()
+        }, 0)
+      })
+    })
+
+    // Event-loop callbacks ran while all backend probes were still pending concurrently.
+    expect(immediateRan).toBe(true)
+    expect(timeoutRan).toBe(true)
+    expect(started).toEqual(expect.arrayContaining(['codex', 'cursor', 'claude']))
+    expect(resolvers.length).toBeGreaterThanOrEqual(3)
+
+    for (const release of resolvers) release()
+    await expect(pending).resolves.toMatchObject({
+      ok: true,
+      value: {
+        acpAvailability: {
+          codex: true,
+          cursor: false,
+          claude: false,
+        },
+      },
+    })
+  })
 })
 function register(runtime: PluginControlRuntime) {
   let handler: ((endpoint: string, payload: unknown, signal: AbortSignal) => Promise<ControlResult<unknown>>) | undefined

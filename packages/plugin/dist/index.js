@@ -9169,10 +9169,10 @@ function generateCodecStatsId(transportId, payloadType, scopeId) {
 function getStatsTimestamp() {
   return performance.timeOrigin + performance.now();
 }
-function getReferencedStatsIds(stat13) {
+function getReferencedStatsIds(stat14) {
   const references = [];
   for (const [key, value] of Object.entries(
-    stat13
+    stat14
   )) {
     if (key === "id") {
       continue;
@@ -9195,8 +9195,8 @@ function getReferencedStatsIds(stat13) {
 }
 function buildStatsReport(stats, rootIds) {
   const index = /* @__PURE__ */ new Map();
-  for (const stat13 of stats) {
-    index.set(stat13.id, stat13);
+  for (const stat14 of stats) {
+    index.set(stat14.id, stat14);
   }
   if (!rootIds) {
     return new RTCStatsReport([...index.values()]);
@@ -9208,15 +9208,15 @@ function buildStatsReport(stats, rootIds) {
     if (!id7 || includedIds.has(id7)) {
       continue;
     }
-    const stat13 = index.get(id7);
-    if (!stat13) {
+    const stat14 = index.get(id7);
+    if (!stat14) {
       continue;
     }
     includedIds.add(id7);
-    queue.push(...getReferencedStatsIds(stat13));
+    queue.push(...getReferencedStatsIds(stat14));
   }
   return new RTCStatsReport(
-    [...includedIds].map((id7) => index.get(id7)).filter((stat13) => !!stat13)
+    [...includedIds].map((id7) => index.get(id7)).filter((stat14) => !!stat14)
   );
 }
 function getApplicationStopRevision(transceiver) {
@@ -24138,8 +24138,8 @@ var init_lib = __esm({
       constructor(stats) {
         super();
         if (stats) {
-          for (const stat13 of stats) {
-            this.set(stat13.id, stat13);
+          for (const stat14 of stats) {
+            this.set(stat14.id, stat14);
           }
         }
       }
@@ -93333,10 +93333,10 @@ function probeExternalNode(candidate, requireFrom) {
 }
 function isExecutableFile(candidate) {
   try {
-    const stat13 = statSync(candidate);
-    if (!stat13.isFile()) return false;
+    const stat14 = statSync(candidate);
+    if (!stat14.isFile()) return false;
     if (process.platform === "win32") return true;
-    return (stat13.mode & 73) !== 0;
+    return (stat14.mode & 73) !== 0;
   } catch {
     return false;
   }
@@ -95721,7 +95721,6 @@ function remoteAcpCapabilities(features) {
 
 // packages/plugin/src/control-runtime.ts
 import { hostname as hostname4 } from "node:os";
-import { execFileSync as execFileSync3 } from "node:child_process";
 
 // packages/plugin/src/pairing-contract.ts
 var pairingDeviceSchema = external_exports.object({
@@ -96918,7 +96917,7 @@ var ControlStatusStream = class {
 // packages/plugin/src/codex/domain.ts
 import { randomUUID as randomUUID14 } from "node:crypto";
 import { accessSync, constants as constants4, existsSync as existsSync2, readdirSync as readdirSync2, readFileSync as readFileSync2, statSync as statSync3 } from "node:fs";
-import { readdir as readdir3, realpath as realpath4, stat as stat4 } from "node:fs/promises";
+import { access as access2, readdir as readdir3, readFile as readFile5, realpath as realpath4, stat as stat4 } from "node:fs/promises";
 import { homedir as homedir3 } from "node:os";
 import { basename as basename6, isAbsolute as isAbsolute4, join as join8, relative as relative2, resolve as resolve5 } from "node:path";
 
@@ -105528,6 +105527,58 @@ function windowsBundledCodexCandidates(userHome) {
     return [];
   }
 }
+async function codexBinaryCandidatesAsync(configured, hostPlatform = process.platform, userHome = homedir3()) {
+  if (configured !== "codex") return [configured];
+  if (hostPlatform === "darwin") return macOSCodexBinaryCandidatesAsync(userHome);
+  if (hostPlatform === "win32") {
+    return [.../* @__PURE__ */ new Set([...await windowsBundledCodexCandidatesAsync(userHome), configured])];
+  }
+  return [configured];
+}
+async function macOSCodexBinaryCandidatesAsync(userHome) {
+  const bundledCandidates = (await Promise.all([
+    "/Applications/ChatGPT.app",
+    join8(userHome, "Applications", "ChatGPT.app")
+  ].map(async (chatGptApp) => {
+    const codexCli = join8(chatGptApp, "Contents", "Resources", "codex-cli");
+    try {
+      const manifest = JSON.parse(await readFile5(join8(codexCli, "codex-package.json"), "utf8"));
+      if (!isRecord16(manifest) || typeof manifest.entrypoint !== "string" || manifest.entrypoint.length === 0) {
+        return [];
+      }
+      const candidate = join8(codexCli, manifest.entrypoint);
+      await access2(candidate, constants4.X_OK);
+      return [candidate];
+    } catch {
+      return [];
+    }
+  }))).flat();
+  return [.../* @__PURE__ */ new Set([
+    ...bundledCandidates,
+    "/Applications/ChatGPT.app/Contents/Resources/codex",
+    join8(userHome, "Applications", "ChatGPT.app", "Contents", "Resources", "codex"),
+    "codex"
+  ])];
+}
+async function windowsBundledCodexCandidatesAsync(userHome) {
+  const localAppData = process.env.LOCALAPPDATA ?? join8(userHome, "AppData", "Local");
+  const binRoot = join8(localAppData, "OpenAI", "Codex", "bin");
+  try {
+    const entries = await readdir3(binRoot, { withFileTypes: true });
+    const candidates = entries.filter((entry) => entry.isDirectory()).map((entry) => join8(binRoot, entry.name, "codex.exe"));
+    const checked = await Promise.all(candidates.map(async (candidate) => {
+      try {
+        const info = await stat4(candidate);
+        return { candidate, mtime: info.mtimeMs };
+      } catch {
+        return void 0;
+      }
+    }));
+    return checked.filter((entry) => entry !== void 0).sort((left, right) => right.mtime - left.mtime).map((entry) => entry.candidate);
+  } catch {
+    return [];
+  }
+}
 function parseCallEnvelope(input4) {
   if (!isRecord16(input4) || typeof input4.method !== "string" || !("params" in input4) || Object.keys(input4).some((key) => key !== "method" && key !== "params")) {
     throw new RpcError("INVALID_MESSAGE", "The Codex call envelope is invalid.");
@@ -107310,7 +107361,7 @@ var import_addon_serialize = __toESM(require_addon_serialize(), 1);
 
 // packages/plugin/src/remote-terminal-provider.ts
 import { spawn as spawn4 } from "node:child_process";
-import { access as access2 } from "node:fs/promises";
+import { access as access3 } from "node:fs/promises";
 import { constants as constants5 } from "node:fs";
 import { userInfo } from "node:os";
 import { delimiter as delimiter2, isAbsolute as isAbsolute5, join as join9 } from "node:path";
@@ -107326,7 +107377,7 @@ async function localExecutable(file2, _env, signal) {
   const paths = isAbsolute5(file2) ? [file2] : (process.env.PATH ?? "").split(delimiter2).filter(Boolean).map((dir) => join9(dir, file2));
   for (const path of paths) for (const extension2 of extensions) {
     try {
-      await access2(path + extension2, process.platform === "win32" ? constants5.F_OK : constants5.X_OK);
+      await access3(path + extension2, process.platform === "win32" ? constants5.F_OK : constants5.X_OK);
       signal?.throwIfAborted();
       return path + extension2;
     } catch (error62) {
@@ -109348,19 +109399,19 @@ var TranscriptWatcher = class extends EventEmitter2 {
     return this.readTail;
   }
   async readNewLines() {
-    let stat13;
+    let stat14;
     try {
-      stat13 = await fs2.stat(this.transcriptPath);
+      stat14 = await fs2.stat(this.transcriptPath);
     } catch {
       return;
     }
-    if (stat13.size <= this.offset) return;
+    if (stat14.size <= this.offset) return;
     const handle = await fs2.open(this.transcriptPath, "r");
     try {
       const buffer3 = Buffer.alloc(READ_CHUNK_BYTES);
       let roundBytes = 0;
-      while (!this.closed && this.offset < stat13.size) {
-        const length = Math.min(buffer3.length, stat13.size - this.offset);
+      while (!this.closed && this.offset < stat14.size) {
+        const length = Math.min(buffer3.length, stat14.size - this.offset);
         const { bytesRead } = await handle.read(buffer3, 0, length, this.offset);
         if (bytesRead === 0) return;
         this.offset += bytesRead;
@@ -109452,20 +109503,20 @@ var TranscriptWatcher = class extends EventEmitter2 {
     let handle;
     try {
       handle = await fs2.open(this.transcriptFullPath, "r");
-      const stat13 = await handle.stat();
+      const stat14 = await handle.stat();
       const cursor3 = this.fullScanCursor;
-      const start = cursor3 !== void 0 && cursor3.dev === stat13.dev && cursor3.ino === stat13.ino && cursor3.size === stat13.size && cursor3.mtimeMs === stat13.mtimeMs && cursor3.ctimeMs === stat13.ctimeMs && record14.step_index > cursor3.stepIndex ? cursor3.nextOffset : 0;
-      let match = await this.scanFullTranscript(handle, record14.step_index, start, stat13.size);
+      const start = cursor3 !== void 0 && cursor3.dev === stat14.dev && cursor3.ino === stat14.ino && cursor3.size === stat14.size && cursor3.mtimeMs === stat14.mtimeMs && cursor3.ctimeMs === stat14.ctimeMs && record14.step_index > cursor3.stepIndex ? cursor3.nextOffset : 0;
+      let match = await this.scanFullTranscript(handle, record14.step_index, start, stat14.size);
       if (match.record === void 0 && start > 0) {
         match = await this.scanFullTranscript(handle, record14.step_index, 0, start);
       }
       if (match.record === void 0) return record14;
       this.fullScanCursor = match.cursorSafe ? {
-        dev: stat13.dev,
-        ino: stat13.ino,
-        size: stat13.size,
-        mtimeMs: stat13.mtimeMs,
-        ctimeMs: stat13.ctimeMs,
+        dev: stat14.dev,
+        ino: stat14.ino,
+        size: stat14.size,
+        mtimeMs: stat14.mtimeMs,
+        ctimeMs: stat14.ctimeMs,
         nextOffset: match.nextOffset,
         stepIndex: record14.step_index
       } : void 0;
@@ -111582,7 +111633,7 @@ async function readTranscriptSummary(baseDir, conversationId) {
   try {
     const path = await transcriptPath(baseDir, conversationId);
     if (path === void 0) return void 0;
-    const stat13 = await fs3.stat(path);
+    const stat14 = await fs3.stat(path);
     const handle = await fs3.open(path, "r");
     try {
       const firstLine = await readFirstLine(handle);
@@ -111591,7 +111642,7 @@ async function readTranscriptSummary(baseDir, conversationId) {
       if (record14.type !== "USER_INPUT") return void 0;
       const title = cleanUserPrompt(record14.content).split("\n")[0]?.trim().slice(0, 40) || (agyImageReferences(record14.content ?? "").length > 0 ? "Image" : void 0);
       if (!title) return void 0;
-      return { conversationId, title, createdAt: record14.created_at ? new Date(record14.created_at).getTime() : stat13.mtimeMs, updatedAt: stat13.mtimeMs };
+      return { conversationId, title, createdAt: record14.created_at ? new Date(record14.created_at).getTime() : stat14.mtimeMs, updatedAt: stat14.mtimeMs };
     } finally {
       await handle.close();
     }
@@ -112036,7 +112087,7 @@ function safeMethod2(input4) {
 }
 
 // packages/plugin/src/acp/workspace-store.ts
-import { mkdir as mkdir4, readFile as readFile5, rename as rename3, writeFile as writeFile3 } from "node:fs/promises";
+import { mkdir as mkdir4, readFile as readFile6, rename as rename3, writeFile as writeFile3 } from "node:fs/promises";
 import { dirname as dirname7, join as join14 } from "node:path";
 var PROTOTYPE_KEYS = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype"]);
 function emptyBackends() {
@@ -112076,7 +112127,7 @@ var AcpWorkspaceStore = class _AcpWorkspaceStore {
       return;
     }
     try {
-      const raw = await readFile5(this.filePath, "utf8");
+      const raw = await readFile6(this.filePath, "utf8");
       const parsed = JSON.parse(raw);
       this.data = normalizeStore(parsed);
     } catch {
@@ -114832,6 +114883,7 @@ function acpDetachedBudgetKey(backend, handle) {
 // packages/plugin/src/acp/backend-installer.ts
 import { execFile as execFile4, execFileSync as execFileSync2 } from "node:child_process";
 import { existsSync as existsSync4, constants as constants7, accessSync as accessSync2, statSync as statSync4 } from "node:fs";
+import { access as access4, stat as stat7 } from "node:fs/promises";
 import { homedir as homedir7 } from "node:os";
 import { dirname as dirname8, join as join16, posix as posix3, win32 as win324 } from "node:path";
 import { promisify as promisify5 } from "node:util";
@@ -114896,10 +114948,21 @@ function isBuiltinAcpBackend(id7) {
 function defaultCheckExecutable(candidate, platform3 = process.platform) {
   try {
     if (!existsSync4(candidate)) return false;
-    const stat13 = statSync4(candidate);
-    if (!stat13.isFile()) return false;
+    const stat14 = statSync4(candidate);
+    if (!stat14.isFile()) return false;
     if (platform3 === "win32") return isWindowsExecutablePath(candidate);
     accessSync2(candidate, constants7.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+async function defaultCheckExecutableAsync(candidate, platform3 = process.platform) {
+  try {
+    const fileStat = await stat7(candidate);
+    if (!fileStat.isFile()) return false;
+    if (platform3 === "win32") return isWindowsExecutablePath(candidate);
+    await access4(candidate, constants7.X_OK);
     return true;
   } catch {
     return false;
@@ -115107,6 +115170,42 @@ function lookupSystemPath(command, platform3 = process.platform, checkExecutable
     return void 0;
   }
 }
+async function lookupSystemPathAsync(command, platform3 = process.platform, checkExecutable = (candidate) => defaultCheckExecutableAsync(candidate, platform3), execFileImpl = execFileAsync2) {
+  if (typeof command !== "string" || /[\r\n\0]/.test(command)) {
+    return void 0;
+  }
+  const trimmed = command.trim();
+  if (!trimmed || trimmed.startsWith("-")) {
+    return void 0;
+  }
+  try {
+    const probe = platform3 === "win32" ? "where" : "which";
+    const { stdout } = await execFileImpl(probe, [trimmed], {
+      encoding: "utf8",
+      timeout: 5e3,
+      windowsHide: true
+    });
+    const lines = stdout.split(/\r?\n/);
+    if (platform3 === "win32") {
+      const filtered = lines.map((line) => line.trim()).filter((candidate) => candidate.length > 0 && isWindowsExecutablePath(candidate));
+      const checks = await Promise.all(filtered.map(async (candidate) => ({
+        candidate,
+        executable: await Promise.resolve().then(() => checkExecutable(candidate)).catch(() => false)
+      })));
+      const matches = checks.filter((item) => item.executable).map((item) => win324.resolve(item.candidate));
+      if (matches.length === 0) return void 0;
+      matches.sort((left, right) => windowsExecutableRank(left) - windowsExecutableRank(right));
+      return matches[0];
+    }
+    const firstLine = lines.find((line) => line.trim().length > 0)?.trim();
+    if (firstLine && await Promise.resolve().then(() => checkExecutable(firstLine)).catch(() => false)) {
+      return posix3.resolve(firstLine);
+    }
+    return void 0;
+  } catch {
+    return void 0;
+  }
+}
 function findExistingBinary(id7, options = {}) {
   const platform3 = options.platform ?? process.platform;
   const check2 = options.checkExecutable ?? ((path) => defaultCheckExecutable(path, platform3));
@@ -115198,8 +115297,8 @@ async function installOrConfigureBackend(backendId2, options = {}) {
 }
 
 // packages/plugin/src/control-runtime.ts
-var PluginControlRuntime = class {
-  constructor(config2, identityDirectory, settings, client, host, switchServer, updates, useDefaultStorage = false, logStore) {
+var PluginControlRuntime = class _PluginControlRuntime {
+  constructor(config2, identityDirectory, settings, client, host, switchServer, updates, useDefaultStorage = false, logStore, probeBackendAvailability = backendCommandAvailableAsync) {
     this.config = config2;
     this.identityDirectory = identityDirectory;
     this.settings = settings;
@@ -115209,11 +115308,16 @@ var PluginControlRuntime = class {
     this.updates = updates;
     this.useDefaultStorage = useDefaultStorage;
     this.logStore = logStore;
+    this.probeBackendAvailability = probeBackendAvailability;
   }
+  static AVAILABILITY_CACHE_TTL_MS = 3e4;
   logoutFlight;
   serverSwitchFlight;
   startupFailure;
   storageAvailable = true;
+  availabilityCache = /* @__PURE__ */ new Map();
+  availabilityInFlight = /* @__PURE__ */ new Map();
+  availabilityEpoch = 0;
   setStartupFailure(error62, options) {
     this.startupFailure = error62;
     if (options?.storageAvailable !== void 0) {
@@ -115272,7 +115376,7 @@ var PluginControlRuntime = class {
       }
       if (endpoint === "settings.development.set") return ok3(await this.setDevelopment(payload));
       if (endpoint === "settings.appearance.set") return ok3(await this.setAppearance(payload));
-      if (endpoint === "settings.get") return ok3(await this.settingsView());
+      if (endpoint === "settings.get") return ok3(await this.getSettings(payload));
       if (endpoint === "settings.configure") return ok3(await this.configure(payload));
       if (endpoint === "settings.server.set") return ok3(await this.setServer(payload));
       if (endpoint === "settings.startup.retry") return ok3(await this.retryStartup());
@@ -115735,6 +115839,7 @@ var PluginControlRuntime = class {
     const backends = (current.acp?.backends ?? []).filter((item) => item.id !== id7);
     await this.settings.replace(editableConfig({ ...current, acp: { enabled: current.acp?.enabled ?? true, backends } }));
     await this.host?.setAgentBackends?.(resolveConfig(this.settings.get()));
+    this.evictBackendAvailability(id7);
     return { ...await this.settingsView(), applies: "live" };
   }
   async installOrConfigureAcp(payload) {
@@ -115746,6 +115851,7 @@ var PluginControlRuntime = class {
     }
     const outcome = await installOrConfigureBackend(backend);
     if (outcome.action === "download_required") {
+      this.invalidateAvailabilityCache();
       const view2 = await this.settingsView();
       return {
         ...view2,
@@ -115781,6 +115887,7 @@ var PluginControlRuntime = class {
       acp: { enabled: true, backends }
     });
     await this.host?.setAgentBackends?.(resolveConfig(this.settings.get()));
+    this.invalidateAvailabilityCache();
     const view = await this.settingsView();
     return {
       ...view,
@@ -115870,9 +115977,78 @@ var PluginControlRuntime = class {
       return editableConfig(this.config);
     }
   }
+  async getSettings(payload) {
+    const value = payload === void 0 ? {} : record11(payload);
+    const refreshAvailability = value.refreshAvailability;
+    if (refreshAvailability !== void 0 && typeof refreshAvailability !== "boolean") {
+      throw new ClientModeError("INVALID_MESSAGE", "The refreshAvailability flag must be a boolean.");
+    }
+    if (refreshAvailability === true) {
+      this.invalidateAvailabilityCache();
+    }
+    return this.settingsView();
+  }
+  invalidateAvailabilityCache() {
+    this.availabilityEpoch += 1;
+    this.availabilityCache.clear();
+  }
+  evictBackendAvailability(backend) {
+    const prefix = `${backend}\0`;
+    for (const key of this.availabilityCache.keys()) {
+      if (key.startsWith(prefix)) this.availabilityCache.delete(key);
+    }
+    for (const [key, entry] of this.availabilityInFlight.entries()) {
+      if (key.startsWith(prefix)) {
+        entry.epoch = -1;
+        this.availabilityInFlight.delete(key);
+      }
+    }
+  }
+  checkBackendAvailability(backend, command) {
+    const normalized = typeof command === "string" ? command.trim() : "";
+    if (!normalized) return Promise.resolve(false);
+    const key = `${backend}\0${normalized}`;
+    const now = Date.now();
+    const cached2 = this.availabilityCache.get(key);
+    if (cached2 !== void 0 && cached2.expiresAt > now) {
+      return Promise.resolve(cached2.available);
+    }
+    const epoch = this.availabilityEpoch;
+    const existing = this.availabilityInFlight.get(key);
+    if (existing !== void 0 && existing.epoch === epoch) {
+      return existing.promise;
+    }
+    const entry = {
+      epoch,
+      promise: Promise.resolve(false)
+    };
+    const promise2 = Promise.resolve().then(() => this.probeBackendAvailability(backend, normalized)).catch(() => false).then((available) => {
+      if (entry.epoch === this.availabilityEpoch) {
+        this.availabilityCache.set(key, {
+          available,
+          expiresAt: Date.now() + _PluginControlRuntime.AVAILABILITY_CACHE_TTL_MS
+        });
+      }
+      return available;
+    }).finally(() => {
+      if (this.availabilityInFlight.get(key) === entry) {
+        this.availabilityInFlight.delete(key);
+      }
+    });
+    entry.promise = promise2;
+    this.availabilityInFlight.set(key, entry);
+    return promise2;
+  }
   async settingsView() {
     const config2 = this.currentEditableConfig();
-    const associations = await this.associations(config2);
+    const backends = config2.acp?.backends ?? [];
+    const [associations, availabilityEntries] = await Promise.all([
+      this.associations(config2),
+      Promise.all(backends.map(async (item) => [
+        item.id,
+        await this.checkBackendAvailability(item.id, item.command ?? "")
+      ]))
+    ]);
     const role2 = config2.role === "client" ? "client" : "host";
     const association = associations[role2];
     const acpDiagnostics = this.host?.acpDiagnostics?.();
@@ -115882,7 +116058,7 @@ var PluginControlRuntime = class {
       writable: this.settings !== void 0,
       applies: "restart",
       associations,
-      acpAvailability: Object.fromEntries((config2.acp?.backends ?? []).map((item) => [item.id, backendCommandAvailable(item.id, item.command ?? "")])),
+      acpAvailability: Object.fromEntries(availabilityEntries),
       ...acpDiagnostics === void 0 || Object.keys(acpDiagnostics).length === 0 ? {} : { acpDiagnostics },
       ...association === void 0 ? {} : { association },
       ...this.startupFailure === void 0 ? {} : {
@@ -115959,30 +116135,22 @@ var PluginControlRuntime = class {
     };
   }
 };
-function backendCommandAvailable(backend, command) {
+async function backendCommandAvailableAsync(backend, command) {
   if (!command || typeof command !== "string" || command.trim().length === 0) return false;
   const trimmed = command.trim();
-  if (defaultCheckExecutable(trimmed)) return true;
-  const candidates = backend === "codex" ? codexBinaryCandidates(trimmed) : backend === "cursor" || backend === "antigravity" || backend === "opencode" || backend === "kimi" ? cursorBinaryCandidates(trimmed) : [trimmed];
-  return candidates.some((candidate) => defaultCheckExecutable(candidate) || !hasPathSeparator(candidate) && commandAvailable(candidate));
+  if (await defaultCheckExecutableAsync(trimmed)) return true;
+  const candidates = backend === "codex" ? await codexBinaryCandidatesAsync(trimmed) : backend === "cursor" || backend === "antigravity" || backend === "opencode" || backend === "kimi" ? cursorBinaryCandidates(trimmed) : [trimmed];
+  for (const candidate of candidates) {
+    if (await defaultCheckExecutableAsync(candidate)) return true;
+    if (!hasPathSeparator(candidate) && await commandAvailableAsync(candidate)) return true;
+  }
+  return false;
 }
 function hasPathSeparator(command) {
   return command.includes("/") || command.includes("\\");
 }
-function commandAvailable(command) {
-  if (process.platform === "win32") {
-    return lookupSystemPath(command, "win32") !== void 0;
-  }
-  try {
-    execFileSync3("which", [command], {
-      stdio: "ignore",
-      timeout: 5e3,
-      windowsHide: true
-    });
-    return true;
-  } catch {
-    return false;
-  }
+async function commandAvailableAsync(command) {
+  return await lookupSystemPathAsync(command) !== void 0;
 }
 function isStorageUnavailableFailure(error62) {
   return error62 instanceof IdentityInvalidError && (error62.code === "STORAGE_CONFLICT" || error62.code === "IDENTITY_LOCKED");
@@ -116053,7 +116221,7 @@ function fail4(error62) {
 import { basename as basename10, dirname as dirname12 } from "node:path";
 
 // packages/plugin/src/host-log-store.ts
-import { mkdir as mkdir5, open as open7, readFile as readFile6, rename as rename4, rm as rm4, stat as stat7, writeFile as writeFile4 } from "node:fs/promises";
+import { mkdir as mkdir5, open as open7, readFile as readFile7, rename as rename4, rm as rm4, stat as stat8, writeFile as writeFile4 } from "node:fs/promises";
 import { homedir as homedir8 } from "node:os";
 import { dirname as dirname9, join as join17 } from "node:path";
 var DEFAULT_MAX_ENTRIES = 1e3;
@@ -116184,7 +116352,7 @@ var HostLogStore = class {
   async loadInitialFile() {
     if (this.filePath === void 0) return;
     try {
-      const info = await stat7(this.filePath);
+      const info = await stat8(this.filePath);
       this.currentBytes = info.size;
       this.sizeVerified = true;
       if (this.clearedBeforeInit || info.size === 0) return;
@@ -116220,7 +116388,7 @@ var HostLogStore = class {
       this.dirEnsured = true;
     }
     if (!this.sizeVerified) {
-      const existing = await stat7(target3).catch((err5) => isEnoent(err5) ? void 0 : Promise.reject(err5));
+      const existing = await stat8(target3).catch((err5) => isEnoent(err5) ? void 0 : Promise.reject(err5));
       this.currentBytes = existing?.size ?? 0;
       this.sizeVerified = true;
     }
@@ -116303,7 +116471,7 @@ function parsePersistedLine(line, seq) {
 }
 async function readTailUtf8(filePath, totalSize, maxBytes2) {
   if (totalSize <= maxBytes2) {
-    return readFile6(filePath, "utf8");
+    return readFile7(filePath, "utf8");
   }
   const handle = await open7(filePath, "r");
   try {
@@ -116632,7 +116800,7 @@ var DshWebLanPeer = class {
 
 // packages/plugin/src/session-transfer.ts
 import { createHash as createHash8, randomUUID as randomUUID18 } from "node:crypto";
-import { stat as stat8 } from "node:fs/promises";
+import { stat as stat9 } from "node:fs/promises";
 import { promisify as promisify6 } from "node:util";
 import { gunzip, gzip } from "node:zlib";
 var pack = promisify6(gzip);
@@ -116892,7 +117060,7 @@ var SessionTransferPeer = class {
       return fail5("SESSION_TRANSFER_INVALID_HISTORY", "The session history is invalid or unsupported.");
     }
     const cwd2 = this.workspace(workspaceId).path;
-    if (!(await stat8(cwd2).catch(() => void 0))?.isDirectory() || this.workspace(workspaceId).path !== cwd2) {
+    if (!(await stat9(cwd2).catch(() => void 0))?.isDirectory() || this.workspace(workspaceId).path !== cwd2) {
       fail5("SESSION_TRANSFER_WORKSPACE_UNAVAILABLE", "The target workspace directory is unavailable.");
     }
     const sessionId = `session-${randomUUID18()}`;
@@ -117396,7 +117564,7 @@ var HostPairing = class {
 // packages/plugin/src/workspace-upload.ts
 import { randomUUID as randomUUID19 } from "node:crypto";
 import { constants as constants8 } from "node:fs";
-import { link as link2, lstat as lstat7, open as open8, realpath as realpath9, stat as stat9, unlink as unlink2 } from "node:fs/promises";
+import { link as link2, lstat as lstat7, open as open8, realpath as realpath9, stat as stat10, unlink as unlink2 } from "node:fs/promises";
 import { extname, isAbsolute as isAbsolute9, join as join19 } from "node:path";
 
 // packages/plugin/src/workspace-upload-budget.ts
@@ -117543,7 +117711,7 @@ var WorkspaceUploadHost = class {
     this.assertLive();
     if (!sourceRoot || !isAbsolute9(sourceRoot)) throw failure3("UPLOAD_WORKSPACE_UNAVAILABLE");
     const root2 = await realpath9(sourceRoot);
-    const directory = await stat9(root2);
+    const directory = await stat10(root2);
     if (!directory.isDirectory()) throw failure3("UPLOAD_WORKSPACE_UNAVAILABLE");
     const reservation = await this.budget.reserve(root2, directory.dev, p.sessionId, p.totalBytes);
     const temp = join19(root2, `.dsh-upload-${randomUUID19()}.part`);
@@ -117673,7 +117841,7 @@ var WorkspaceUploadHost = class {
       upload.authorityBytes = upload.received;
     }
     if (await realpath9(upload.root) !== upload.root) throw failure3("UPLOAD_WORKSPACE_CHANGED");
-    const directory = await stat9(upload.root);
+    const directory = await stat10(upload.root);
     if (!directory.isDirectory() || directory.dev !== upload.dev || directory.ino !== upload.ino) throw failure3("UPLOAD_WORKSPACE_CHANGED");
   }
   async discard(id7, upload) {
@@ -120394,11 +120562,11 @@ function closeCode(code) {
 // packages/plugin/src/harness-remote-bridge.ts
 import { randomUUID as randomUUID20 } from "node:crypto";
 import { homedir as homedir10 } from "node:os";
-import { lstat as lstat8, realpath as realpath11, stat as stat11 } from "node:fs/promises";
+import { lstat as lstat8, realpath as realpath11, stat as stat12 } from "node:fs/promises";
 import { dirname as dirname11, isAbsolute as isAbsolute11, join as join21, parse as parse6, relative as relative6, resolve as resolve11, sep as sep5 } from "node:path";
 
 // packages/plugin/src/remote-directory-browser.ts
-import { mkdir as mkdir6, realpath as realpath10, readdir as readdir6, stat as stat10 } from "node:fs/promises";
+import { mkdir as mkdir6, realpath as realpath10, readdir as readdir6, stat as stat11 } from "node:fs/promises";
 import { homedir as homedir9, platform as platform2 } from "node:os";
 import { basename as basename9, dirname as dirname10, isAbsolute as isAbsolute10, join as join20, parse as parse5, resolve as resolve10 } from "node:path";
 var MAX_ENTRIES = 500;
@@ -120430,7 +120598,7 @@ async function listRemoteDirectory(path, signal) {
     signal?.throwIfAborted();
     const child = resolve10(target3, row.name);
     let directory = row.isDirectory();
-    if (!directory && row.isSymbolicLink()) directory = await stat10(child).then((value) => value.isDirectory()).catch(() => false);
+    if (!directory && row.isSymbolicLink()) directory = await stat11(child).then((value) => value.isDirectory()).catch(() => false);
     if (!directory) continue;
     directories.push({ name: row.name, path: child, hidden: platform2() !== "win32" && row.name.startsWith(".") });
   }
@@ -122062,7 +122230,7 @@ var HarnessRemoteBridge = class {
     }
     try {
       const root2 = await realpath11(cwd2);
-      const info = await stat11(root2);
+      const info = await stat12(root2);
       if (!info.isDirectory()) {
         throw workspaceFileFailure("WORKSPACE_UNAVAILABLE", "The workspace is unavailable.", "root-invalid");
       }
@@ -122136,7 +122304,7 @@ var HarnessRemoteBridge = class {
       if (isPathOutside3(canonicalRel)) {
         throw workspaceFileFailure("WORKSPACE_PATH_DENIED", "The requested workspace path is outside the workspace.", "outside-root");
       }
-      const info = await stat11(canonical);
+      const info = await stat12(canonical);
       if (endpoint !== "workspaceFiles/stat" && !info.isFile()) {
         throw workspaceFileFailure("WORKSPACE_PATH_DENIED", "The requested workspace path is not a regular file.", "not-regular-file");
       }
@@ -122950,7 +123118,7 @@ function errorText(error62) {
 }
 
 // packages/plugin/src/service.ts
-import { execFileSync as execFileSync4 } from "node:child_process";
+import { execFileSync as execFileSync3 } from "node:child_process";
 import { existsSync as existsSync5 } from "node:fs";
 
 // packages/plugin/src/codex-workspace-bridge.ts
@@ -123665,7 +123833,7 @@ var HostPluginRuntime = class {
       }
     }
     try {
-      execFileSync4(process.platform === "win32" ? "where" : "which", [command], { stdio: "ignore", windowsHide: true });
+      execFileSync3(process.platform === "win32" ? "where" : "which", [command], { stdio: "ignore", windowsHide: true });
       return true;
     } catch {
       return false;
@@ -124430,7 +124598,7 @@ function createStandInOwnerPeer(ctx, interactions) {
 }
 
 // packages/plugin/src/cli.ts
-import { stat as stat12 } from "node:fs/promises";
+import { stat as stat13 } from "node:fs/promises";
 import { hostname as hostname5 } from "node:os";
 import { join as join22 } from "node:path";
 var QR_POLL_INTERVAL_MS = 2e3;
@@ -124717,7 +124885,7 @@ function terminalLink(url2, target3) {
 }
 async function exists3(path) {
   try {
-    await stat12(path);
+    await stat13(path);
     return true;
   } catch (error62) {
     if (error62 instanceof Error && "code" in error62 && error62.code === "ENOENT") return false;
