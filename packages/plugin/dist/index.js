@@ -93214,21 +93214,42 @@ import { delimiter, dirname as dirname4, join as join5 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 var cachedExternalFactory;
 var cachedExternalFactoryResolved = false;
+var externalHelperCrashed = false;
+var externalHelperCrashListeners = /* @__PURE__ */ new Set();
 var cachedNodeBinary;
 var cachedNodeBinaryResolved = false;
-async function loadExternalNativeRtcFactory() {
-  if (cachedExternalFactory !== void 0) return cachedExternalFactory;
+async function loadExternalNativeRtcFactory(options) {
+  if (externalHelperCrashed) return void 0;
+  if (cachedExternalFactory !== void 0) {
+    if (options?.onCrash !== void 0) externalHelperCrashListeners.add(options.onCrash);
+    return cachedExternalFactory;
+  }
   if (cachedExternalFactoryResolved) return void 0;
   cachedExternalFactoryResolved = true;
   const nodeBinary = resolveExternalNodeBinaryForRtc();
   if (nodeBinary === void 0) return void 0;
-  cachedExternalFactory = buildExternalNativeRtcFactory(nodeBinary);
+  if (options?.onCrash !== void 0) externalHelperCrashListeners.add(options.onCrash);
+  cachedExternalFactory = buildExternalNativeRtcFactory(nodeBinary, resolveNativeRtcRequireFrom(), handleExternalHelperCrash);
   return cachedExternalFactory;
 }
-function buildExternalNativeRtcFactory(nodeBinary, requireFrom = resolveNativeRtcRequireFrom()) {
+function handleExternalHelperCrash(error62) {
+  if (externalHelperCrashed) return;
+  externalHelperCrashed = true;
+  cachedExternalFactory = void 0;
+  cachedExternalFactoryResolved = true;
+  const listeners = [...externalHelperCrashListeners];
+  externalHelperCrashListeners.clear();
+  for (const listener of listeners) {
+    try {
+      listener(error62);
+    } catch {
+    }
+  }
+}
+function buildExternalNativeRtcFactory(nodeBinary, requireFrom = resolveNativeRtcRequireFrom(), onUnexpectedExit) {
   return {
     create(configuration) {
-      return new ExternalNativePeerConnection(nodeBinary, requireFrom, configuration);
+      return new ExternalNativePeerConnection(nodeBinary, requireFrom, configuration, onUnexpectedExit);
     }
   };
 }
@@ -93317,7 +93338,9 @@ function probeExternalNode(candidate, requireFrom) {
       "  const wrtc = require('@roamhq/wrtc');",
       "  const RTCPeerConnection = wrtc.RTCPeerConnection ?? wrtc.default?.RTCPeerConnection;",
       "  if (typeof RTCPeerConnection !== 'function') throw new Error('missing-rtc');",
-      "  console.log(`node:${process.versions.node}`);",
+      "  const pc = new RTCPeerConnection({ iceServers: [] });",
+      "  try { pc?.close?.(); } catch {}",
+      "  process.stdout.write(`node:${process.versions.node}\\n`, () => process.exit(0));",
       "}"
     ].join("")
   ], {
@@ -93342,9 +93365,10 @@ function isExecutableFile(candidate) {
   }
 }
 var ExternalNativePeerConnection = class {
-  constructor(nodeBinary, requireFrom, configuration) {
+  constructor(nodeBinary, requireFrom, configuration, onUnexpectedExit) {
     this.nodeBinary = nodeBinary;
     this.requireFrom = requireFrom;
+    this.onUnexpectedExit = onUnexpectedExit;
     this.child = spawn(this.nodeBinary, ["--input-type=module", "--eval", HELPER_SOURCE], {
       cwd: dirname4(this.requireFrom),
       env: { ...process.env, DSH_REMOTE_RTC_HELPER_REQUIRE_FROM: this.requireFrom },
@@ -93354,7 +93378,10 @@ var ExternalNativePeerConnection = class {
     this.child.stdout.setEncoding("utf8");
     this.child.stdout.on("data", (chunk) => this.handleStdout(String(chunk)));
     this.child.stderr.on("data", () => void 0);
-    this.child.on("exit", () => this.handleExit());
+    this.child.on("exit", (code, signal) => {
+      const reason = code === 0 && signal === null ? void 0 : new Error(`native rtc helper exited (${signal ?? `code ${code ?? "unknown"}`})`);
+      this.handleExit(reason);
+    });
     this.child.on("error", (error62) => this.handleExit(error62));
     this.child.stdin.on("error", (error62) => this.handleExit(error62));
     this.ready = this.request("init", { iceServers: configuration.iceServers ?? [], iceTransportPolicy: configuration.iceTransportPolicy }).then(() => void 0);
@@ -93376,6 +93403,7 @@ var ExternalNativePeerConnection = class {
   nextChannelId = 1;
   stdout = "";
   closed = false;
+  exitHandled = false;
   ready;
   createDataChannel(label, options) {
     const channelId = this.nextChannelId++;
@@ -93512,6 +93540,8 @@ var ExternalNativePeerConnection = class {
     return channel;
   }
   handleExit(error62) {
+    if (this.exitHandled) return;
+    this.exitHandled = true;
     const unexpected = !this.closed;
     this.closed = true;
     const reason = error62 ?? new Error("native rtc helper exited");
@@ -93524,6 +93554,7 @@ var ExternalNativePeerConnection = class {
       this.signalingState = "closed";
       this.onconnectionstatechange?.();
       this.oniceconnectionstatechange?.();
+      this.onUnexpectedExit?.(reason);
     }
   }
 };
@@ -93766,7 +93797,33 @@ var cachedWerift;
 var cachedNativeFactory;
 async function loadNodeRtcFactory(options = {}) {
   const backend = process.env.DSH_REMOTE_WEBRTC_BACKEND?.trim().toLowerCase();
-  const nativeFactory = backend === "werift" || shouldUseWeriftForLinuxLibc(process.platform, linuxGlibcVersion()) ? void 0 : backend === "native-inprocess" && !isElectronRuntime2() ? await loadNativeRtcFactory().catch(() => void 0) : await loadExternalNativeRtcFactory().catch(() => void 0);
+  let nativeFactory;
+  if (backend !== "werift" && !shouldUseWeriftForLinuxLibc(process.platform, linuxGlibcVersion())) {
+    if (backend === "native-inprocess" && !isElectronRuntime2()) {
+      nativeFactory = await loadNativeRtcFactory().catch(() => void 0);
+    } else {
+      let helperCrashed = false;
+      let fallbackFactory;
+      const externalFactory = await loadExternalNativeRtcFactory({
+        onCrash: () => {
+          helperCrashed = true;
+          void loadWeriftFactory(options).then((loaded) => {
+            fallbackFactory = loaded;
+          }).catch(() => void 0);
+        }
+      }).catch(() => void 0);
+      if (externalFactory !== void 0) {
+        nativeFactory = {
+          create(configuration) {
+            if (helperCrashed && fallbackFactory !== void 0) {
+              return fallbackFactory.create(configuration);
+            }
+            return externalFactory.create(configuration);
+          }
+        };
+      }
+    }
+  }
   const factory = nativeFactory ?? await loadWeriftFactory(options);
   return factory === void 0 ? void 0 : wrapLocalCandidateFilterFactory(factory, options);
 }

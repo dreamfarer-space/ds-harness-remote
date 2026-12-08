@@ -58,6 +58,36 @@ it('probes external RTC runtimes without entering Electron GUI mode and rejects 
   }
 })
 
+it('rejects external native helper when @roamhq/wrtc crashes or fails startup checks without crashing the Host', async () => {
+  await runScenarios([
+    {
+      name: 'helper child SIGSEGV during require is isolated and rejected',
+      body: "process.kill(process.pid, 'SIGSEGV');",
+    },
+    {
+      name: 'helper child SIGSEGV during RTCPeerConnection construction is isolated and rejected',
+      body: "exports.RTCPeerConnection = function () { process.kill(process.pid, 'SIGSEGV'); };",
+    },
+    {
+      name: 'helper child throwing during RTCPeerConnection construction is rejected',
+      body: "exports.RTCPeerConnection = function () { throw new Error('native init failed'); };",
+    },
+  ].map(({ name, body }) => ({
+    name,
+    run: () => {
+      const directory = mkdtempSync(join(tmpdir(), 'dsh-rtc-probe-crash-'))
+      try {
+        const moduleDirectory = join(directory, 'node_modules', '@roamhq', 'wrtc')
+        mkdirSync(moduleDirectory, { recursive: true })
+        writeFileSync(join(moduleDirectory, 'index.js'), body)
+        expect(isUsableExternalNode(process.execPath, join(directory, 'entry.js'))).toBe(false)
+      } finally {
+        rmSync(directory, { recursive: true, force: true })
+      }
+    },
+  })))
+})
+
 it('reports failed state without unhandled rejections when external RTC helper exits unexpectedly', async () => {
   await runScenarios([
     {
@@ -69,7 +99,10 @@ it('reports failed state without unhandled rejections when external RTC helper e
         process.on('unhandledRejection', onUnhandled)
         let pc: ReturnType<ReturnType<typeof buildExternalNativeRtcFactory>['create']> | undefined
         try {
-          const factory = buildExternalNativeRtcFactory(process.execPath, join(directory, 'entry.js'))
+          let unexpectedExits = 0
+          const factory = buildExternalNativeRtcFactory(process.execPath, join(directory, 'entry.js'), () => {
+            unexpectedExits++
+          })
           pc = factory.create({ iceServers: [] })
           const channel = pc.createDataChannel('ctrl', { ordered: true })
           let connectionChanges = 0
@@ -88,6 +121,7 @@ it('reports failed state without unhandled rejections when external RTC helper e
           expect(channel.readyState).toBe('closed')
           expect(channelCloses).toBe(1)
           expect(unhandled).toEqual([])
+          expect(unexpectedExits).toBe(1)
           await expect(pc.createOffer()).rejects.toThrow()
         } finally {
           pc?.close()
@@ -120,7 +154,10 @@ it('reports failed state without unhandled rejections when external RTC helper e
         `)
         let pc: ReturnType<ReturnType<typeof buildExternalNativeRtcFactory>['create']> | undefined
         try {
-          const factory = buildExternalNativeRtcFactory(process.execPath, join(directory, 'entry.js'))
+          let unexpectedExits = 0
+          const factory = buildExternalNativeRtcFactory(process.execPath, join(directory, 'entry.js'), () => {
+            unexpectedExits++
+          })
           pc = factory.create({ iceServers: [] })
           await pc.getStats()
           let connectionChanges = 0
@@ -134,6 +171,7 @@ it('reports failed state without unhandled rejections when external RTC helper e
           expect(pc.signalingState).toBe('closed')
           expect(connectionChanges).toBe(1)
           expect(iceChanges).toBe(1)
+          expect(unexpectedExits).toBe(1)
         } finally {
           pc?.close()
           rmSync(directory, { recursive: true, force: true })
@@ -160,7 +198,10 @@ it('reports failed state without unhandled rejections when external RTC helper e
         `)
         let pc: ReturnType<ReturnType<typeof buildExternalNativeRtcFactory>['create']> | undefined
         try {
-          const factory = buildExternalNativeRtcFactory(process.execPath, join(directory, 'entry.js'))
+          let unexpectedExits = 0
+          const factory = buildExternalNativeRtcFactory(process.execPath, join(directory, 'entry.js'), () => {
+            unexpectedExits++
+          })
           pc = factory.create({ iceServers: [] })
           await pc.getStats()
           let connectionChanges = 0
@@ -174,6 +215,7 @@ it('reports failed state without unhandled rejections when external RTC helper e
           expect(pc.iceConnectionState).not.toBe('failed')
           expect(connectionChanges).toBe(0)
           expect(iceChanges).toBe(0)
+          expect(unexpectedExits).toBe(0)
         } finally {
           pc?.close()
           rmSync(directory, { recursive: true, force: true })

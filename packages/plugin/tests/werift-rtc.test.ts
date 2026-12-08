@@ -82,6 +82,7 @@ describe('werift RTC backend', () => {
       electron?: boolean
       backendEnv?: string
       helperAvailable?: boolean
+      helperThrows?: boolean
       expected: {
         backend: 'helper' | 'native' | 'werift'
         helperCalls: number
@@ -109,6 +110,13 @@ describe('werift RTC backend', () => {
         name: 'pure Node falls back to werift when external helper is unavailable',
         platform: 'win32',
         helperAvailable: false,
+        expected: { backend: 'werift', helperCalls: 1, nativeCalls: 0, weriftCalls: 1 },
+      },
+      {
+        name: 'pure Node falls back to werift when external helper startup throws',
+        platform: 'linux',
+        glibcVersion: '2.39',
+        helperThrows: true,
         expected: { backend: 'werift', helperCalls: 1, nativeCalls: 0, weriftCalls: 1 },
       },
       {
@@ -166,7 +174,10 @@ describe('werift RTC backend', () => {
         } as ReturnType<typeof process.report.getReport>)
 
         const helperCreate = vi.fn(() => new CapturingHelperPeerConnection() as unknown as RtcPeerConnection)
-        const helperLoad = vi.fn(async () => (scenario.helperAvailable ?? true) ? { create: helperCreate } : undefined)
+        const helperLoad = vi.fn(async () => {
+          if (scenario.helperThrows) throw new Error('native rtc helper startup failed')
+          return (scenario.helperAvailable ?? true) ? { create: helperCreate } : undefined
+        })
         const nativeLoad = vi.fn(() => ({ RTCPeerConnection: CapturingNativePeerConnection }))
         const weriftLoad = vi.fn(() => ({ RTCPeerConnection: CapturingWeriftPeerConnection }))
 
@@ -208,6 +219,154 @@ describe('werift RTC backend', () => {
       },
     })))
   })
+
+  it('keeps standalone Node Host alive and falls back cleanly to werift when external helper crashes or fails startup', async () => {
+    await runScenarios([
+      {
+        name: 'startup failure in loadExternalNativeRtcFactory falls back to working werift DataChannel',
+        run: async () => {
+          const previousBackend = process.env.DSH_REMOTE_WEBRTC_BACKEND
+          const previousElectron = process.env.ELECTRON_RUN_AS_NODE
+          delete process.env.DSH_REMOTE_WEBRTC_BACKEND
+          delete process.env.ELECTRON_RUN_AS_NODE
+          const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('linux')
+          const report = vi.spyOn(process.report, 'getReport').mockReturnValue({
+            header: { glibcVersionRuntime: '2.39' },
+          } as ReturnType<typeof process.report.getReport>)
+          const helperLoad = vi.fn(async () => {
+            throw new Error('native rtc helper exited (SIGSEGV)')
+          })
+          vi.resetModules()
+          vi.doMock('../src/native-rtc-helper.js', () => ({ loadExternalNativeRtcFactory: helperLoad }))
+          try {
+            const { loadNodeRtcFactory: loadFreshFactory } = await import('../src/werift-rtc.js')
+            const factory = await loadFreshFactory()
+            expect(helperLoad).toHaveBeenCalledOnce()
+            expect(factory).toBeDefined()
+
+            const received: Uint8Array[] = []
+            const initiator = new RtcDataChannelTransport({
+              role: 'initiator',
+              factory: factory!,
+              onSignal: signal => responder.handleSignal(signal),
+              negotiateTimeoutMs: 8_000,
+            })
+            const responder = new RtcDataChannelTransport({
+              role: 'responder',
+              factory: factory!,
+              onSignal: signal => initiator.handleSignal(signal),
+              negotiateTimeoutMs: 8_000,
+            })
+            responder.onMessage(data => received.push(data))
+            await Promise.all([initiator.connect(), responder.connect()])
+            await initiator.send(new TextEncoder().encode('werift-after-startup-failure'))
+            await waitFor(() => received.length === 1, 'werift fallback receive after startup failure')
+            expect(new TextDecoder().decode(received[0]!)).toBe('werift-after-startup-failure')
+            await initiator.close()
+            await responder.close()
+          } finally {
+            if (previousBackend === undefined) delete process.env.DSH_REMOTE_WEBRTC_BACKEND
+            else process.env.DSH_REMOTE_WEBRTC_BACKEND = previousBackend
+            if (previousElectron === undefined) delete process.env.ELECTRON_RUN_AS_NODE
+            else process.env.ELECTRON_RUN_AS_NODE = previousElectron
+            platform.mockRestore()
+            report.mockRestore()
+            vi.doUnmock('../src/native-rtc-helper.js')
+            vi.resetModules()
+          }
+        },
+      },
+      {
+        name: 'runtime SIGSEGV crash in external helper switches Host factory to werift cleanly',
+        run: async () => {
+          const directory = mkdtempSync(join(tmpdir(), 'dsh-rtc-host-crash-'))
+          const moduleDirectory = join(directory, 'node_modules', '@roamhq', 'wrtc')
+          mkdirSync(moduleDirectory, { recursive: true })
+          writeFileSync(join(moduleDirectory, 'index.js'), `
+            exports.RTCPeerConnection = class CrashingPeerConnection {
+              constructor() {
+                process.kill(process.pid, 'SIGSEGV');
+              }
+            };
+          `)
+          const previousBackend = process.env.DSH_REMOTE_WEBRTC_BACKEND
+          const previousElectron = process.env.ELECTRON_RUN_AS_NODE
+          delete process.env.DSH_REMOTE_WEBRTC_BACKEND
+          delete process.env.ELECTRON_RUN_AS_NODE
+          const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('linux')
+          const report = vi.spyOn(process.report, 'getReport').mockReturnValue({
+            header: { glibcVersionRuntime: '2.39' },
+          } as ReturnType<typeof process.report.getReport>)
+          let crashed = false
+          const crashListeners = new Set<(error: Error) => void>()
+          const crashingExternalFactory = buildExternalNativeRtcFactory(
+            process.execPath,
+            join(directory, 'entry.js'),
+            error => {
+              crashed = true
+              for (const listener of crashListeners) listener(error)
+              crashListeners.clear()
+            },
+          )
+          const helperLoad = vi.fn(async (options?: { onCrash?: (error: Error) => void }) => {
+            if (crashed) return undefined
+            if (options?.onCrash !== undefined) crashListeners.add(options.onCrash)
+            return crashingExternalFactory
+          })
+          vi.resetModules()
+          vi.doMock('../src/native-rtc-helper.js', () => ({ loadExternalNativeRtcFactory: helperLoad }))
+          try {
+            const { loadNodeRtcFactory: loadFreshFactory } = await import('../src/werift-rtc.js')
+            const factory = await loadFreshFactory()
+            expect(factory).toBeDefined()
+
+            const crashedPeer = factory!.create({ iceServers: [] })
+            await waitFor(() => crashedPeer.connectionState === 'failed' && crashed, 'helper SIGSEGV crash observed')
+            crashedPeer.close()
+
+            // Allow background werift fallback warm-up to complete, then verify the cached
+            // factory itself establishes a working werift DataChannel without spawning the helper.
+            await sleep(200)
+            const received: Uint8Array[] = []
+            const initiator = new RtcDataChannelTransport({
+              role: 'initiator',
+              factory: factory!,
+              onSignal: signal => responder.handleSignal(signal),
+              negotiateTimeoutMs: 8_000,
+            })
+            const responder = new RtcDataChannelTransport({
+              role: 'responder',
+              factory: factory!,
+              onSignal: signal => initiator.handleSignal(signal),
+              negotiateTimeoutMs: 8_000,
+            })
+            responder.onMessage(data => received.push(data))
+            await Promise.all([initiator.connect(), responder.connect()])
+            await initiator.send(new TextEncoder().encode('werift-after-sigsegv'))
+            await waitFor(() => received.length === 1, 'werift fallback receive after SIGSEGV')
+            expect(new TextDecoder().decode(received[0]!)).toBe('werift-after-sigsegv')
+            await initiator.close()
+            await responder.close()
+
+            // Subsequent loadNodeRtcFactory calls also resolve directly to werift.
+            const nextFactory = await loadFreshFactory()
+            expect(nextFactory).toBeDefined()
+            expect(helperLoad).toHaveBeenCalledTimes(2)
+          } finally {
+            if (previousBackend === undefined) delete process.env.DSH_REMOTE_WEBRTC_BACKEND
+            else process.env.DSH_REMOTE_WEBRTC_BACKEND = previousBackend
+            if (previousElectron === undefined) delete process.env.ELECTRON_RUN_AS_NODE
+            else process.env.ELECTRON_RUN_AS_NODE = previousElectron
+            platform.mockRestore()
+            report.mockRestore()
+            vi.doUnmock('../src/native-rtc-helper.js')
+            vi.resetModules()
+            rmSync(directory, { recursive: true, force: true })
+          }
+        },
+      },
+    ])
+  }, 20_000)
 
   it('resolves native dependencies from a symlinked plugin physical path', () => {
     const directory = mkdtempSync(join(tmpdir(), 'dsh-remote-rtc-'))

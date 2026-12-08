@@ -145,11 +145,33 @@ interface NativeDataChannel {
  */
 export async function loadNodeRtcFactory(options: WeriftFactoryOptions = {}): Promise<RtcPeerConnectionFactory | undefined> {
   const backend = process.env.DSH_REMOTE_WEBRTC_BACKEND?.trim().toLowerCase()
-  const nativeFactory = backend === 'werift' || shouldUseWeriftForLinuxLibc(process.platform, linuxGlibcVersion())
-    ? undefined
-    : backend === 'native-inprocess' && !isElectronRuntime()
-      ? await loadNativeRtcFactory().catch(() => undefined)
-      : await loadExternalNativeRtcFactory().catch(() => undefined)
+  let nativeFactory: RtcPeerConnectionFactory | undefined
+  if (backend !== 'werift' && !shouldUseWeriftForLinuxLibc(process.platform, linuxGlibcVersion())) {
+    if (backend === 'native-inprocess' && !isElectronRuntime()) {
+      nativeFactory = await loadNativeRtcFactory().catch(() => undefined)
+    } else {
+      let helperCrashed = false
+      let fallbackFactory: RtcPeerConnectionFactory | undefined
+      const externalFactory = await loadExternalNativeRtcFactory({
+        onCrash: () => {
+          helperCrashed = true
+          void loadWeriftFactory(options).then(loaded => {
+            fallbackFactory = loaded
+          }).catch(() => undefined)
+        },
+      }).catch(() => undefined)
+      if (externalFactory !== undefined) {
+        nativeFactory = {
+          create(configuration) {
+            if (helperCrashed && fallbackFactory !== undefined) {
+              return fallbackFactory.create(configuration)
+            }
+            return externalFactory.create(configuration)
+          },
+        }
+      }
+    }
+  }
   const factory = nativeFactory ?? await loadWeriftFactory(options)
   return factory === undefined ? undefined : wrapLocalCandidateFilterFactory(factory, options)
 }

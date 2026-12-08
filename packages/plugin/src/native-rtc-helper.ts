@@ -54,28 +54,58 @@ interface PendingRequest {
   reject: (error: Error) => void
 }
 
+export interface LoadExternalNativeRtcOptions {
+  onCrash?: (error: Error) => void
+}
+
 let cachedExternalFactory: RtcPeerConnectionFactory | undefined
 let cachedExternalFactoryResolved = false
+let externalHelperCrashed = false
+const externalHelperCrashListeners = new Set<(error: Error) => void>()
 let cachedNodeBinary: string | undefined
 let cachedNodeBinaryResolved = false
 
-export async function loadExternalNativeRtcFactory(): Promise<RtcPeerConnectionFactory | undefined> {
-  if (cachedExternalFactory !== undefined) return cachedExternalFactory
+export async function loadExternalNativeRtcFactory(
+  options?: LoadExternalNativeRtcOptions,
+): Promise<RtcPeerConnectionFactory | undefined> {
+  if (externalHelperCrashed) return undefined
+  if (cachedExternalFactory !== undefined) {
+    if (options?.onCrash !== undefined) externalHelperCrashListeners.add(options.onCrash)
+    return cachedExternalFactory
+  }
   if (cachedExternalFactoryResolved) return undefined
   cachedExternalFactoryResolved = true
   const nodeBinary = resolveExternalNodeBinaryForRtc()
   if (nodeBinary === undefined) return undefined
-  cachedExternalFactory = buildExternalNativeRtcFactory(nodeBinary)
+  if (options?.onCrash !== undefined) externalHelperCrashListeners.add(options.onCrash)
+  cachedExternalFactory = buildExternalNativeRtcFactory(nodeBinary, resolveNativeRtcRequireFrom(), handleExternalHelperCrash)
   return cachedExternalFactory
+}
+
+function handleExternalHelperCrash(error: Error): void {
+  if (externalHelperCrashed) return
+  externalHelperCrashed = true
+  cachedExternalFactory = undefined
+  cachedExternalFactoryResolved = true
+  const listeners = [...externalHelperCrashListeners]
+  externalHelperCrashListeners.clear()
+  for (const listener of listeners) {
+    try {
+      listener(error)
+    } catch {
+      // Listener errors must never crash the Host process during fallback.
+    }
+  }
 }
 
 export function buildExternalNativeRtcFactory(
   nodeBinary: string,
   requireFrom = resolveNativeRtcRequireFrom(),
+  onUnexpectedExit?: (error: Error) => void,
 ): RtcPeerConnectionFactory {
   return {
     create(configuration) {
-      return new ExternalNativePeerConnection(nodeBinary, requireFrom, configuration)
+      return new ExternalNativePeerConnection(nodeBinary, requireFrom, configuration, onUnexpectedExit)
     },
   }
 }
@@ -192,7 +222,9 @@ function probeExternalNode(candidate: string, requireFrom: string): ExternalNode
       "  const wrtc = require('@roamhq/wrtc');",
       "  const RTCPeerConnection = wrtc.RTCPeerConnection ?? wrtc.default?.RTCPeerConnection;",
       "  if (typeof RTCPeerConnection !== 'function') throw new Error('missing-rtc');",
-      "  console.log(`node:${process.versions.node}`);",
+      '  const pc = new RTCPeerConnection({ iceServers: [] });',
+      '  try { pc?.close?.(); } catch {}',
+      '  process.stdout.write(`node:${process.versions.node}\\n`, () => process.exit(0));',
       '}',
     ].join(''),
   ], {
@@ -236,12 +268,14 @@ class ExternalNativePeerConnection implements RtcPeerConnection {
   private nextChannelId = 1
   private stdout = ''
   private closed = false
+  private exitHandled = false
   private readonly ready: Promise<void>
 
   constructor(
     private readonly nodeBinary: string,
     private readonly requireFrom: string,
     configuration: RtcPeerConnectionConfiguration,
+    private readonly onUnexpectedExit?: (error: Error) => void,
   ) {
     this.child = spawn(this.nodeBinary, ['--input-type=module', '--eval', HELPER_SOURCE], {
       cwd: dirname(this.requireFrom),
@@ -252,7 +286,12 @@ class ExternalNativePeerConnection implements RtcPeerConnection {
     this.child.stdout.setEncoding('utf8')
     this.child.stdout.on('data', chunk => this.handleStdout(String(chunk)))
     this.child.stderr.on('data', () => undefined)
-    this.child.on('exit', () => this.handleExit())
+    this.child.on('exit', (code, signal) => {
+      const reason = code === 0 && signal === null
+        ? undefined
+        : new Error(`native rtc helper exited (${signal ?? `code ${code ?? 'unknown'}`})`)
+      this.handleExit(reason)
+    })
     this.child.on('error', error => this.handleExit(error))
     this.child.stdin.on('error', error => this.handleExit(error))
     this.ready = this.request('init', { iceServers: configuration.iceServers ?? [], iceTransportPolicy: configuration.iceTransportPolicy }).then(() => undefined)
@@ -411,6 +450,8 @@ class ExternalNativePeerConnection implements RtcPeerConnection {
   }
 
   private handleExit(error?: Error): void {
+    if (this.exitHandled) return
+    this.exitHandled = true
     const unexpected = !this.closed
     this.closed = true
     const reason = error ?? new Error('native rtc helper exited')
@@ -423,6 +464,7 @@ class ExternalNativePeerConnection implements RtcPeerConnection {
       this.signalingState = 'closed'
       this.onconnectionstatechange?.()
       this.oniceconnectionstatechange?.()
+      this.onUnexpectedExit?.(reason)
     }
   }
 }
