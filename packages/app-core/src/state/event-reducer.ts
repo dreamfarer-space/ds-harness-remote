@@ -82,8 +82,15 @@ function applyNativeEvent(
     // Official shape: `error: { kind: 'error', error: LlmFailure }` and hook
     // interruptions carry `reason: { reason }` — dig into both.
     const detail = turnEndDetail(reasonData)
+    const eventTurnId = nonEmptyString(event.data.turnId) ?? nonEmptyString(event.data.nativeTurnId)
+    const turnEnd = {
+      reason,
+      time: event.time,
+      ...(detail === undefined ? {} : { detail }),
+      ...(eventTurnId === undefined ? {} : { turnId: eventTurnId }),
+    }
     const settled: ChatItem[] = settleTurnItems(current, turn).map(item => item.turn === turn || (item.kind === 'message' && item.replyGroup === turn)
-      ? { ...item, turnEnd: { reason, time: event.time, ...(detail === undefined ? {} : { detail }) } } : item)
+      ? { ...item, turnEnd } : item)
     // User bubbles do not render turn-end state, and context/usage-only rows are hidden.
     // A turn with only those rows still needs a process row to carry the failure.
     const owned = settled.some(item => (item.kind !== 'message' || (item.role === 'assistant' && !item.context && !item.usageOnly))
@@ -100,7 +107,7 @@ function applyNativeEvent(
       text: '',
       createdAt: event.time,
       turn,
-      turnEnd: { reason, time: event.time, ...(detail === undefined ? {} : { detail }) },
+      turnEnd,
     }
     return [...settled, failureRow]
   }
@@ -115,26 +122,62 @@ function applyNativeEvent(
   const time = typeof event.time === 'number' && Number.isFinite(event.time) && event.time > 0 ? event.time : undefined
   const usage = nativeUsage(event.data)
   const eventTurn = replyGroup(event.data)
+  const hasUnownedPendingRequest = eventTurn !== undefined && current.some(
+    item => item.turn === undefined && (item.kind === 'approval' || item.kind === 'question') && item.outcome === undefined,
+  )
+  if (next === current && !hasUnownedPendingRequest) return current
+  if (!hasUnownedPendingRequest && isAppendedSingleItem(current, next)) {
+    const appended = next[current.length]!
+    const previous = current.find(old => old.id === appended.id)
+    const enriched = finalizeNativeItem(appended, previous, event, time, eventTurn, usage)
+    return enriched === appended ? next : [...current, enriched]
+  }
+  const currentSet = new Set(current)
+  let previousById: Map<string, ChatItem> | undefined
   return next.map(item => {
-    if (current.includes(item)) {
+    if (currentSet.has(item)) {
       if (eventTurn !== undefined && item.turn === undefined && (item.kind === 'approval' || item.kind === 'question') && item.outcome === undefined) {
         return { ...item, turn: eventTurn }
       }
       return item
     }
-    const previous = current.find(old => old.id === item.id)
-    const previousSeq = previous?.nativeRevisionSeq ?? previous?.nativeSeq
-    if (previousSeq !== undefined && event.seq <= previousSeq) return previous!
-    return {
-      ...item,
-      ...(Number.isSafeInteger(event.seq) && event.seq >= 0 ? { nativeSeq: event.seq } : {}),
-      ...(Number.isFinite(event.seq) && event.seq >= 0 ? { nativeOrderSeq: item.nativeOrderSeq ?? event.seq } : {}),
-      ...(Number.isFinite(event.seq) && event.seq >= 0 ? { nativeRevisionSeq: event.seq } : {}),
-      ...(time === undefined ? {} : { createdAt: time, nativeTime: time }),
-      ...(eventTurn === undefined ? {} : { turn: item.turn ?? eventTurn }),
-      ...(item.kind === 'message' && usage !== undefined ? { usage } : {}),
+    if (!previousById) {
+      previousById = new Map()
+      for (const old of current) {
+        if (!previousById.has(old.id)) previousById.set(old.id, old)
+      }
     }
+    return finalizeNativeItem(item, previousById.get(item.id), event, time, eventTurn, usage)
   })
+}
+
+function isAppendedSingleItem(current: readonly ChatItem[], next: readonly ChatItem[]): boolean {
+  if (next.length !== current.length + 1) return false
+  for (let index = 0; index < current.length; index += 1) {
+    if (next[index] !== current[index]) return false
+  }
+  return true
+}
+
+function finalizeNativeItem(
+  item: ChatItem,
+  previous: ChatItem | undefined,
+  event: NativeSessionEvent,
+  time: number | undefined,
+  eventTurn: string | undefined,
+  usage: ChatMessage['usage'] | undefined,
+): ChatItem {
+  const previousSeq = previous?.nativeRevisionSeq ?? previous?.nativeSeq
+  if (previousSeq !== undefined && event.seq <= previousSeq) return previous!
+  return {
+    ...item,
+    ...(Number.isSafeInteger(event.seq) && event.seq >= 0 ? { nativeSeq: event.seq } : {}),
+    ...(Number.isFinite(event.seq) && event.seq >= 0 ? { nativeOrderSeq: item.nativeOrderSeq ?? event.seq } : {}),
+    ...(Number.isFinite(event.seq) && event.seq >= 0 ? { nativeRevisionSeq: event.seq } : {}),
+    ...(time === undefined ? {} : { createdAt: time, nativeTime: time }),
+    ...(eventTurn === undefined ? {} : { turn: item.turn ?? eventTurn }),
+    ...(item.kind === 'message' && usage !== undefined ? { usage } : {}),
+  }
 }
 
 /** Best-effort Host failure detail from the official turn/end reason shape. */
@@ -203,13 +246,30 @@ function reduceNativeEvent(
 
 /** A closed turn must not leave stale streams or actionable approvals behind. */
 export function settleTurnItems(current: ChatItem[], turn?: string, exceptTurn?: string): ChatItem[] {
-  const hasOtherOwnedTurn = turn !== undefined && current.some(item => {
+  const hasOtherOpenTurn = turn !== undefined && current.some(item => {
+    if (item.turnEnd !== undefined) return false
     const owner = item.turn ?? (item.kind === 'message' ? item.replyGroup : undefined)
     return owner !== undefined && owner !== turn
   })
+  let changed = false
+  for (const item of current) {
+    const owner = item.turn ?? (item.kind === 'message' ? item.replyGroup : undefined)
+    if ((turn !== undefined && ((owner !== undefined && owner !== turn) || (owner === undefined && hasOtherOpenTurn)))
+      || (exceptTurn !== undefined && owner === exceptTurn)) continue
+    if ((turn === undefined && exceptTurn !== undefined && owner === undefined
+      && (item.kind === 'approval' || item.kind === 'question') && item.outcome === undefined)
+      || (item.kind === 'message' && item.streaming)
+      || (item.kind === 'tool' && item.state === 'running')
+      || (item.kind === 'approval' && item.outcome === undefined)
+      || (item.kind === 'question' && item.callId === undefined && item.outcome === undefined)) {
+      changed = true
+      break
+    }
+  }
+  if (!changed) return current
   return current.map(item => {
     const owner = item.turn ?? (item.kind === 'message' ? item.replyGroup : undefined)
-    if ((turn !== undefined && ((owner !== undefined && owner !== turn) || (owner === undefined && hasOtherOwnedTurn)))
+    if ((turn !== undefined && ((owner !== undefined && owner !== turn) || (owner === undefined && hasOtherOpenTurn)))
       || (exceptTurn !== undefined && owner === exceptTurn)) return item
     // WHY: `$events` waterfalls can arrive before `turn/start` or `tool/call` on `session/follow`;
     // attach an unowned pending request to the active turn instead of cancelling it on turn open/reconcile.
@@ -326,6 +386,7 @@ function addAssistantMessage(current: ChatItem[], data: UnknownRecord, sessionId
   }
   const message: ChatMessage = {
     kind: 'message', id, sessionId, role: 'assistant', text: finalText, createdAt: now(data),
+    ...(typeof data.codexTurnId === 'string' ? { codexTurnId: data.codexTurnId } : {}),
     ...(images.length === 0 ? {} : { images }),
     ...(group === undefined ? {} : { replyGroup: group }),
     ...(finalReasoning === undefined ? {} : { reasoning: finalReasoning }),
@@ -401,6 +462,7 @@ function applyToolCall(
   const failed = state === 'finished' && toolResultFailed(data)
   const uiMeta = state === 'finished' && !failed && ['ui_render', 'ui_patch', 'ui_render_widget', 'ui_compose'].includes(stringValue(data.name) ?? stringValue(data.toolName) ?? (current.find(item => item.id === id && item.kind === 'tool') as ToolActivity | undefined)?.toolKey ?? '')
     ? data.meta : undefined
+  const toolKey = stringValue(data.toolName) ?? stringValue(data.name)
   const next: ToolActivity = {
     kind: 'tool',
     id,
@@ -408,7 +470,7 @@ function applyToolCall(
     toolName: name,
     ...(isRecord(data.remoteDetail) && typeof data.remoteDetail.threadId === 'string' && typeof data.remoteDetail.detailId === 'string'
       ? {remoteDetail: {threadId: data.remoteDetail.threadId, detailId: data.remoteDetail.detailId}} : {}),
-    ...(stringValue(data.name) ?? stringValue(data.toolName) ? { toolKey: stringValue(data.name) ?? stringValue(data.toolName) } : {}),
+    ...(toolKey === undefined ? {} : { toolKey }),
     ...(argumentsText.length > 0 ? { arguments: argumentsText } : {}),
     ...(summary === undefined ? {} : { summary }),
     ...(uiMeta === undefined ? {} : { uiResultMeta: uiMeta }),
@@ -852,6 +914,10 @@ function keyPart(value: unknown): string {
 
 function stringValue(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

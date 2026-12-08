@@ -15,11 +15,12 @@ import {
 } from 'react-native'
 import { BlurTargetView, BlurView } from 'expo-blur'
 import { AlertCircle, ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, RefreshCw, WifiOff, type LucideIcon } from 'lucide-react-native'
-import { floatingShadow, radius, spacing, type } from './theme'
-import { androidRipple, continuousRadius, elevationStyle, monoFontFamily } from './platform-style'
+import { floatingShadow, hexToRgba, radius, spacing, type } from './theme'
+import { continuousRadius, elevationStyle, monoFontFamily } from './platform-style'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { useTheme, type ThemeColors } from './theme-context'
 import { useThemedStyles } from './use-themed-styles'
+import { resolveTopInset } from './responsive'
 import { strings as zhCN } from '../locales/i18n'
 
 export function Screen({ children, scroll = true, refreshing = false, onRefresh, scrollRef, fill = false }: {
@@ -65,9 +66,105 @@ export function Screen({ children, scroll = true, refreshing = false, onRefresh,
 }
 
 const HeaderBlurTargetContext = createContext<RefObject<View | null> | undefined>(undefined)
+/**
+ * True inside a `HeaderBlurSuppressor`: the subtree is being recorded by an outer
+ * glass overlay, so headers keep only their scrim. Deriving this from position in
+ * the tree (rather than a per-call-site prop) means a new screen added inside the
+ * recorded subtree suspends automatically instead of silently adding a second
+ * recording source.
+ */
+const HeaderBlurSuspendedContext = createContext(false)
 const HeaderInsetContext = createContext(0)
 /** Set inside the TopBar's floating chips so icon buttons size themselves to the chip. */
 const FloatingChipContext = createContext(false)
+const FLOATING_CHIP_HEIGHT = 44
+
+/**
+ * Wrap the contents of a `BlurTargetView` that a full-screen glass overlay samples.
+ * While `active`, every `BlurHeaderFrame` header inside suspends its `BlurView` and
+ * keeps only the scrim, so the overlay records exactly one source. Suppression only
+ * accumulates: a nested frame can never re-enable a suspended header.
+ */
+export function HeaderBlurSuppressor({ active, children }: {
+  active: boolean
+  children: ReactNode
+}) {
+  const inherited = useContext(HeaderBlurSuspendedContext)
+  return (
+    <HeaderBlurSuspendedContext.Provider value={active || inherited}>
+      {children}
+    </HeaderBlurSuspendedContext.Provider>
+  )
+}
+
+/** Frosted backdrop shared by overlaid headers inside `BlurHeaderFrame`. */
+export function HeaderBlurBackdrop() {
+  const { colors, scheme } = useTheme()
+  const blurTarget = useContext(HeaderBlurTargetContext)
+  const suspended = useContext(HeaderBlurSuspendedContext)
+  if (blurTarget === undefined) return null
+  return (
+    <>
+      {!suspended && (
+        <BlurView
+          blurTarget={blurTarget}
+          blurMethod="dimezisBlurViewSdk31Plus"
+          intensity={50}
+          tint={scheme === 'dark' ? 'dark' : 'light'}
+          style={[StyleSheet.absoluteFill, { overflow: 'hidden' }]}
+          pointerEvents="none"
+        />
+      )}
+      <View
+        style={[
+          StyleSheet.absoluteFill,
+          { backgroundColor: hexToRgba(colors.background, scheme === 'dark' ? 0.76 : 0.86) },
+        ]}
+        pointerEvents="none"
+      />
+    </>
+  )
+}
+
+/**
+ * Frosted glass backdrop for in-screen floating surfaces (drawer overlays,
+ * trajectory veil, floating chips). Renders a `BlurView` recording `blurTarget`
+ * plus the familiar translucent scrim, mirroring `HeaderBlurBackdrop` but with
+ * a lighter default scrim so layered content stays readable. Android 11 and
+ * below degrade to the scrim alone (no blur), same as the header path.
+ * The `BlurView` must stay a sibling of — never inside — its blur target.
+ * Without a `blurTarget` (e.g. the target view is not mounted in the current
+ * mode) only the scrim renders, never a BlurView with nothing to sample.
+ */
+export function GlassBackdrop({ blurTarget, intensity = 40, style }: {
+  blurTarget?: RefObject<View | null>
+  intensity?: number
+  style?: StyleProp<ViewStyle>
+}) {
+  const { colors, scheme } = useTheme()
+  return (
+    <>
+      {blurTarget !== undefined && (
+        <BlurView
+          blurTarget={blurTarget}
+          blurMethod="dimezisBlurViewSdk31Plus"
+          intensity={intensity}
+          tint={scheme === 'dark' ? 'dark' : 'light'}
+          style={[StyleSheet.absoluteFill, { overflow: 'hidden' }, style]}
+          pointerEvents="none"
+        />
+      )}
+      <View
+        style={[
+          StyleSheet.absoluteFill,
+          { backgroundColor: hexToRgba(colors.background, scheme === 'dark' ? 0.55 : 0.68) },
+          style,
+        ]}
+        pointerEvents="none"
+      />
+    </>
+  )
+}
 
 /** Height of the overlaid header that scrollable content must pad its top by; 0 outside a `BlurHeaderFrame`. */
 export function useHeaderInset(): number {
@@ -80,16 +177,17 @@ export function useHeaderInset(): number {
  * `useHeaderInset()` (or the render-prop argument); with `inset`, fixed
  * content is pushed below the header instead.
  */
-export function BlurHeaderFrame({ header, children, inset = false }: {
+export function BlurHeaderFrame({ header, children, inset = false, hasHeaderChip = false }: {
   header: ReactNode
   children: ReactNode | ((headerHeight: number) => ReactNode)
   inset?: boolean
+  hasHeaderChip?: boolean
 }) {
   const insets = useSafeAreaInsets()
   const styles = useThemedStyles(createStyles)
   const blurTarget = useRef<View>(null)
   // Seeded with the single-line TopBar minimum until the header measures.
-  const [height, setHeight] = useState(56 + insets.top)
+  const [height, setHeight] = useState((hasHeaderChip ? FLOATING_CHIP_HEIGHT + 2 * spacing.xs : 56) + resolveTopInset(insets.top))
   const contentInset = inset ? 0 : height
   return (
     <View style={styles.screen}>
@@ -141,9 +239,11 @@ export function TopBar({
   titleLines?: number
 }) {
   const insets = useSafeAreaInsets()
+  const topInset = resolveTopInset(insets.top)
   const { colors, scheme } = useTheme()
   // Inside a BlurHeaderFrame the bar frosts the content beneath it instead of painting a surface.
   const blurTarget = useContext(HeaderBlurTargetContext)
+  const blurSuspended = useContext(HeaderBlurSuspendedContext)
   const styles = useThemedStyles(createStyles)
   const hasSubtitle = subtitle !== undefined && subtitle.length > 0
   const leftAligned = titleAlign === 'left'
@@ -158,12 +258,12 @@ export function TopBar({
     <View
       style={[
         styles.topBar,
-        { paddingTop: insets.top + spacing.xs, minHeight: 56 + insets.top },
+        { paddingTop: topInset + spacing.xs, minHeight: 56 + topInset },
         tallerBar && styles.topBarWithSubtitle,
         blurTarget !== undefined && styles.topBarBlurred,
       ]}
     >
-      {blurTarget !== undefined && (
+      {blurTarget !== undefined && !blurSuspended && (
         <BlurView
           blurTarget={blurTarget}
           blurMethod="dimezisBlurViewSdk31Plus"
@@ -178,7 +278,7 @@ export function TopBar({
         <View
           style={[
             StyleSheet.absoluteFill,
-            { backgroundColor: scheme === 'dark' ? 'rgba(11, 13, 17, 0.72)' : 'rgba(248, 248, 248, 0.85)' }
+            { backgroundColor: hexToRgba(colors.background, scheme === 'dark' ? 0.76 : 0.86) }
           ]}
           pointerEvents="none"
         />
@@ -204,7 +304,22 @@ export function TopBar({
         ]}
       >
         {onTitlePress === undefined
-          ? <Text style={[styles.topBarTitle, compactHeader && styles.topBarTitleCompact, leftAligned && styles.topBarTitleLeft]} numberOfLines={titleLines} ellipsizeMode="tail">{title}</Text>
+          ? (
+            titleAccessory === undefined
+              ? <Text style={[styles.topBarTitle, compactHeader && styles.topBarTitleCompact, leftAligned && styles.topBarTitleLeft]} numberOfLines={titleLines} ellipsizeMode="tail">{title}</Text>
+              : (
+                <View
+                  style={[
+                    compactHeader ? styles.topBarTitleRowCompact : styles.topBarTitleRow,
+                    betweenAligned && styles.topBarTitleRowBetween,
+                    compactHeader && !hasSubtitle && styles.topBarTitleRowCompactSingle,
+                  ]}
+                >
+                  <Text style={[styles.topBarTitle, compactHeader && styles.topBarTitleCompact, leftAligned && styles.topBarTitleLeft, { flexShrink: 1 }]} numberOfLines={titleLines} ellipsizeMode="tail">{title}</Text>
+                  {titleAccessory}
+                </View>
+              )
+          )
           : (
             <Pressable
               accessibilityRole="button"
@@ -256,7 +371,7 @@ export function TopBar({
   )
 }
 
-export function IconButton({ label, icon: Icon, onPress, disabled = false, tint, fill, dense = false, hitSlop, filled = false, large = false }: {
+export function IconButton({ label, icon: Icon, onPress, disabled = false, tint, fill, dense = false, hitSlop, filled = false, large = false, round = false }: {
   label: string
   icon: ComponentType<{ size?: number; color?: string; fill?: string; strokeWidth?: number }>
   onPress: () => void
@@ -278,6 +393,8 @@ export function IconButton({ label, icon: Icon, onPress, disabled = false, tint,
   hitSlop?: number
   /** Solid DeepSeek-blue disc for the screen's primary action (e.g. create). */
   filled?: boolean
+  /** Elevated circular surface for standalone header controls that need a visible container. */
+  round?: boolean
 }) {
   const { colors } = useTheme()
   const styles = useThemedStyles(createStyles)
@@ -288,13 +405,13 @@ export function IconButton({ label, icon: Icon, onPress, disabled = false, tint,
       accessibilityLabel={label}
       disabled={disabled}
       hitSlop={hitSlop ?? (dense ? 4 : 8)}
-      android_ripple={androidRipple(colors, true)}
       onPress={onPress}
       style={({ pressed }) => [
         styles.iconButton,
         dense && styles.iconButtonDense,
         inChip && styles.iconButtonInChip,
         large && styles.iconButtonLarge,
+        round && styles.iconButtonRound,
         filled && styles.iconButtonFilled,
         pressed && (filled ? styles.iconButtonFilledPressed : styles.iconButtonPressed),
         disabled && styles.disabled,
@@ -309,31 +426,32 @@ export function Button({ label, onPress, icon: Icon, variant = 'primary', loadin
   label: string
   onPress: () => void
   icon?: LucideIcon
-  variant?: 'primary' | 'secondary' | 'danger' | 'quiet' | 'inverse'
+  variant?: 'primary' | 'secondary' | 'tinted' | 'danger' | 'quiet' | 'inverse'
   loading?: boolean
   disabled?: boolean
 }) {
   const { colors } = useTheme()
   const styles = useThemedStyles(createStyles)
   const isDisabled = disabled || loading
-  const variantStyle =
-    variant === 'primary' ? styles.buttonPrimary
-      : variant === 'secondary' ? styles.buttonSecondary
-        : variant === 'danger' ? styles.buttonDanger
-          : variant === 'inverse' ? styles.buttonInverse
-            : styles.buttonQuiet
+  const variantStyle = {
+    primary: styles.buttonPrimary,
+    secondary: styles.buttonSecondary,
+    tinted: styles.buttonTinted,
+    danger: styles.buttonDanger,
+    inverse: styles.buttonInverse,
+    quiet: styles.buttonQuiet,
+  }[variant]
   const foregroundColor =
     variant === 'inverse' ? colors.onInverse
       : variant === 'primary' ? (colors.onPrimary ?? colors.white)
-        : variant === 'danger' ? colors.white
-          : colors.ink
+        : variant === 'danger' ? (colors.onDanger ?? colors.white)
+          : variant === 'tinted' ? colors.primary : colors.ink
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
       accessibilityState={{ disabled: isDisabled, busy: loading }}
       disabled={isDisabled}
-      android_ripple={androidRipple(colors)}
       onPress={onPress}
       style={({ pressed }) => [
         styles.button,
@@ -345,7 +463,7 @@ export function Button({ label, onPress, icon: Icon, variant = 'primary', loadin
       {loading
         ? <ActivityIndicator size="small" color={foregroundColor} />
         : Icon !== undefined && <Icon size={19} color={foregroundColor} />}
-      <Text style={[styles.buttonText, variant === 'primary' && styles.buttonTextPrimary, variant === 'danger' && styles.buttonTextOnColor, variant === 'inverse' && { color: colors.onInverse }]}>{label}</Text>
+      <Text style={[styles.buttonText, { color: foregroundColor }]}>{label}</Text>
     </Pressable>
   )
 }
@@ -379,21 +497,72 @@ export function StatusBadge({ status, label }: {
   const badge = statusBadgeStyles(colors)[status]
   return (
     <View style={[styles.badge, { backgroundColor: badge.background }]} accessibilityLabel={label ?? badge.label}>
-      <View style={[styles.badgeDot, { backgroundColor: badge.foreground }]} />
+      <View style={[styles.badgeDot, { backgroundColor: status === 'online' ? colors.onlineDot : badge.foreground }]} />
       <Text style={[styles.badgeText, { color: badge.foreground }]}>{label ?? badge.label}</Text>
     </View>
   )
 }
 
-export function ErrorBanner({ message, onDismiss, onRetry }: { message: string; onDismiss?: () => void; onRetry?: () => void }) {
+/**
+ * Inline alert banner with optional Retry and Dismiss actions. Two-action
+ * banners place actions on a trailing row so multi-line errors keep full width.
+ */
+export function ErrorBanner({
+  message,
+  onDismiss,
+  onRetry,
+  style,
+}: {
+  message: string
+  onDismiss?: () => void
+  onRetry?: () => void
+  style?: StyleProp<ViewStyle>
+}) {
   const { colors } = useTheme()
   const styles = useThemedStyles(createStyles)
+  const hasBothActions = onRetry !== undefined && onDismiss !== undefined
+
+  const renderAction = (kind: 'retry' | 'dismiss', onPress: () => void, compact: boolean) => {
+    const isRetry = kind === 'retry'
+    const label = isRetry ? zhCN.common.retry : zhCN.common.close
+    return (
+      <Pressable
+        key={kind}
+        accessibilityRole="button"
+        accessibilityLabel={label}
+        hitSlop={6}
+        onPress={onPress}
+        style={({ pressed }) => [
+          styles.errorActionButton,
+          compact && styles.errorActionButtonCompact,
+          isRetry ? styles.errorRetryButton : styles.errorDismissButton,
+          pressed && styles.buttonPressed,
+        ]}
+      >
+        <Text style={isRetry ? styles.errorRetryText : styles.errorDismissText}>{label}</Text>
+      </Pressable>
+    )
+  }
+
   return (
-    <View accessibilityRole="alert" style={styles.errorBanner}>
-      <AlertCircle size={20} color={colors.danger} />
-      <Text style={styles.errorBannerText}>{message}</Text>
-      {onRetry !== undefined && <Pressable accessibilityRole="button" accessibilityLabel={zhCN.common.retry} style={styles.errorButton} onPress={onRetry}><Text style={styles.errorAction}>{zhCN.common.retry}</Text></Pressable>}
-      {onDismiss !== undefined && <Pressable accessibilityRole="button" accessibilityLabel={zhCN.common.close} style={styles.errorButton} onPress={onDismiss}><Text style={styles.errorAction}>{zhCN.common.close}</Text></Pressable>}
+    <View accessibilityRole="alert" style={[styles.errorBanner, !hasBothActions && styles.errorBannerInline, style]}>
+      <View style={hasBothActions ? styles.errorBannerContent : styles.errorBannerContentInline}>
+        <View style={hasBothActions ? styles.errorBannerIconTop : undefined}>
+          <AlertCircle size={18} color={colors.danger} />
+        </View>
+        <Text style={styles.errorBannerText}>{message}</Text>
+      </View>
+      {hasBothActions ? (
+        <View style={styles.errorBannerActions}>
+          {renderAction('dismiss', onDismiss, false)}
+          {renderAction('retry', onRetry, false)}
+        </View>
+      ) : (
+        <>
+          {onRetry !== undefined && renderAction('retry', onRetry, true)}
+          {onDismiss !== undefined && renderAction('dismiss', onDismiss, true)}
+        </>
+      )}
     </View>
   )
 }
@@ -430,7 +599,6 @@ export function ListRow({ title, subtitle, meta, metaInline = false, icon: Icon,
   return (
     <Pressable
       accessibilityRole="button"
-      android_ripple={androidRipple(colors)}
       onPress={onPress}
       style={({ pressed }) => [styles.listRow, pressed && styles.listRowPressed]}
     >
@@ -546,11 +714,10 @@ export function GroupRow({ icon: Icon, iconSpace = false, label, detail, value, 
       accessibilityLabel={accessibilityLabel ?? label}
       accessibilityState={{ selected, disabled }}
       disabled={disabled}
-      android_ripple={androidRipple(colors)}
       onPress={onPress}
       style={disabled ? styles.disabled : undefined}
     >
-      {content}
+      {({ pressed }) => content({ pressed })}
     </Pressable>
   )
 }
@@ -570,10 +737,13 @@ export function FilterChip({ label, count, selected, onPress, icon: Icon }: {
       accessibilityRole="button"
       accessibilityLabel={count === undefined ? label : `${label} ${count}`}
       accessibilityState={{ selected }}
-      android_ripple={androidRipple(colors)}
       onPress={onPress}
       hitSlop={4}
-      style={({ pressed }) => [styles.filterChip, selected && styles.filterChipSelected, pressed && styles.buttonPressed]}
+      style={({ pressed }) => [
+        styles.filterChip,
+        selected && styles.filterChipSelected,
+        pressed && styles.buttonPressed,
+      ]}
     >
       {Icon !== undefined && <Icon size={15} color={selected ? colors.ink : colors.muted} strokeWidth={2} />}
       <Text style={[styles.filterChipText, selected && styles.filterChipTextSelected]} numberOfLines={1}>{label}</Text>
@@ -607,7 +777,7 @@ function createStyles(colors: ThemeColors) {
     topBarWithSubtitle: { minHeight: 68, paddingVertical: spacing.sm },
     topBarSide: { minWidth: 44, flexDirection: 'row', alignItems: 'center' },
     // Floating chip: a white disc for one control, a capsule for several.
-    floatingChip: { minWidth: 44, height: 44, ...continuousRadius(radius.pill), backgroundColor: colors.elevated, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', borderWidth: StyleSheet.hairlineWidth, borderColor: colors.separator, ...floatingShadow(colors) },
+    floatingChip: { minWidth: 44, height: FLOATING_CHIP_HEIGHT, ...continuousRadius(radius.pill), backgroundColor: colors.elevated, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', borderWidth: StyleSheet.hairlineWidth, borderColor: colors.separator, ...floatingShadow(colors) },
     topBarTrailing: { justifyContent: 'flex-end' },
     topBarActions: { paddingHorizontal: 2, gap: 0 },
     topBarTitles: { flex: 1, minWidth: 0, alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.xs, gap: 1 },
@@ -626,8 +796,8 @@ function createStyles(colors: ThemeColors) {
     topBarTitleCompact: { fontSize: 15.5, lineHeight: 20 },
     topBarTitleLeft: { textAlign: 'left' },
     topBarTitleLink: { flexShrink: 1 },
-    topBarTitleRow: { alignSelf: 'stretch', minHeight: 48, maxWidth: '100%', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.xs, borderRadius: radius.pill },
-    topBarTitleRowCompact: { alignSelf: 'flex-start', maxWidth: '100%', flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-start', borderRadius: radius.sm },
+    topBarTitleRow: { alignSelf: 'stretch', minHeight: 48, maxWidth: '100%', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingHorizontal: spacing.xs, borderRadius: radius.pill },
+    topBarTitleRowCompact: { alignSelf: 'flex-start', maxWidth: '100%', flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-start', gap: 6, borderRadius: radius.sm },
     topBarTitleRowBetween: { alignSelf: 'center', justifyContent: 'center' },
     topBarTitleRowCompactSingle: { minHeight: 40 },
     topBarSubtitleRow: { maxWidth: '100%', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 1, paddingHorizontal: spacing.xs, borderRadius: radius.pill },
@@ -640,18 +810,19 @@ function createStyles(colors: ThemeColors) {
     iconButtonDense: { width: 40, height: 40 },
     iconButtonInChip: { width: 40, height: 40 },
     iconButtonLarge: { width: 56, height: 56 },
+    iconButtonRound: { backgroundColor: colors.elevated, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.separator, ...floatingShadow(colors) },
     iconButtonPressed: { backgroundColor: colors.surfaceStrong },
     iconButtonFilled: { backgroundColor: colors.primary },
     iconButtonFilledPressed: { backgroundColor: colors.primaryPressed },
-    button: { minHeight: 50, paddingHorizontal: spacing.xl, ...continuousRadius(radius.pill), flexDirection: 'row', gap: spacing.xs, alignItems: 'center', justifyContent: 'center' },
+    button: { minHeight: 50, paddingHorizontal: spacing.xl, ...continuousRadius(radius.pill), flexDirection: 'row', gap: spacing.xs, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
     buttonPrimary: { backgroundColor: colors.primary },
+    buttonTinted: { backgroundColor: colors.primarySoft },
     buttonSecondary: { backgroundColor: colors.surfaceStrong },
     buttonDanger: { backgroundColor: colors.danger },
     buttonQuiet: { backgroundColor: 'transparent' },
     buttonInverse: { backgroundColor: colors.inverse },
     buttonPressed: { opacity: 0.82 },
     buttonText: { ...type.bodyStrong, color: colors.ink },
-    buttonTextPrimary: { color: colors.onPrimary ?? colors.white },
     buttonTextOnColor: { color: colors.white },
     disabled: { opacity: 0.52 },
     field: { gap: 7 },
@@ -664,10 +835,65 @@ function createStyles(colors: ThemeColors) {
     badge: { height: 28, paddingHorizontal: 10, borderRadius: radius.pill, flexDirection: 'row', alignItems: 'center', gap: 6 },
     badgeDot: { width: 7, height: 7, borderRadius: radius.pill },
     badgeText: { ...type.caption },
-    errorBanner: { marginHorizontal: spacing.lg, marginTop: spacing.sm, ...continuousRadius(radius.lg), padding: spacing.sm, backgroundColor: colors.dangerSoft, flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
-    errorBannerText: { ...type.small, color: colors.ink, flex: 1, minWidth: 0 },
-    errorButton: { minWidth: 44, minHeight: 44, flexShrink: 0, alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.xs },
-    errorAction: { ...type.smallStrong, color: colors.danger, paddingVertical: 2 },
+    errorBanner: {
+      ...continuousRadius(radius.lg),
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.sm,
+      backgroundColor: colors.dangerSoft,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: `${colors.danger}33`,
+    },
+    errorBannerInline: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.xs,
+    },
+    errorBannerContent: {
+      flexDirection: 'row',
+      alignItems: 'flex-start',
+      gap: spacing.xs,
+    },
+    errorBannerContentInline: {
+      flex: 1,
+      minWidth: 0,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.xs,
+    },
+    errorBannerIconTop: {
+      marginTop: 1,
+      flexShrink: 0,
+    },
+    errorBannerText: { ...type.small, lineHeight: 20, color: colors.ink, flex: 1, minWidth: 0 },
+    errorBannerActions: {
+      flexDirection: 'row',
+      justifyContent: 'flex-end',
+      alignItems: 'center',
+      gap: spacing.xs,
+      marginTop: spacing.sm,
+    },
+    errorActionButton: {
+      minHeight: 32,
+      paddingHorizontal: spacing.md,
+      borderRadius: radius.pill,
+      flexShrink: 0,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    errorActionButtonCompact: {
+      minHeight: 30,
+      paddingHorizontal: spacing.sm,
+    },
+    errorRetryButton: {
+      backgroundColor: colors.surface,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: `${colors.danger}44`,
+    },
+    errorDismissButton: {
+      paddingHorizontal: spacing.sm,
+    },
+    errorRetryText: { ...type.smallStrong, color: colors.danger },
+    errorDismissText: { ...type.smallStrong, color: colors.muted },
     emptyState: { paddingVertical: 56, alignItems: 'center', paddingHorizontal: spacing.xl },
     emptyIcon: { width: 56, height: 56, borderRadius: radius.xl, backgroundColor: colors.primarySoft, alignItems: 'center', justifyContent: 'center', marginBottom: spacing.md },
     emptyTitle: { ...type.heading, color: colors.ink, textAlign: 'center' },

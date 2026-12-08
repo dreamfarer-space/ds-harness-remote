@@ -1,17 +1,20 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ControlResult } from '../src/control-result.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { HostAuthorizationControl, HostConnectionHandle } from '../src/client-runtime.js'
-import type { ClientModeRuntime } from '../src/client-runtime.js'
+import { ClientModeRuntime, type HostAuthorizationControl, type HostConnectionHandle } from '../src/client-runtime.js'
 import { runScenarios } from '../../../scripts/test-scenarios.mjs'
 import { resolveConfig, type Config } from '../src/config.js'
 import { CONTROL_RPC_PREFIX } from '../src/control-route.js'
 import { PluginControlRuntime, type PluginSettingsBinding } from '../src/control-runtime.js'
-import { IdentityInvalidError, IdentityStore, serverStorageDirectory } from '../src/identity-store.js'
+import { IdentityInvalidError, IdentityStore, prepareDefaultIdentityDirectory, serverStorageDirectory } from '../src/identity-store.js'
 import { HostLogStore } from '../src/host-log-store.js'
+import { SafeLogger } from '../src/logging.js'
+import { ClientServerApi } from '../src/server-api.js'
 import { ServerCredentialStore } from '../src/server-credentials.js'
+import { HostPluginRuntime } from '../src/service.js'
+import type { TypertGatewayLike } from '../src/typert-gateway-contract.js'
 
 const directories: string[] = []
 
@@ -30,6 +33,19 @@ describe('PluginControlRuntime settings setup', () => {
     expect(settings.get().logLevel).toBe('debug')
     expect(await handler('settings.development.set', { debugLogging: false }, signal())).toMatchObject({ ok: true })
     expect(settings.get().logLevel).toBe('info')
+  })
+
+  it('reflects live remoteToolsEnabled updates in status after settings.development.set', async () => {
+    const settings = settingsBinding({})
+    const handler = register(new PluginControlRuntime(resolveConfig(settings.get()), await temporaryDirectory(), settings, undefined, undefined))
+    expect(await handler('status', {}, signal())).toMatchObject({ ok: true, value: { remoteToolsEnabled: true } })
+    expect(await handler('settings.development.set', { remoteToolsEnabled: false }, signal())).toMatchObject({
+      ok: true,
+      value: { config: { remoteTools: { enabled: false } } },
+    })
+    expect(await handler('status', {}, signal())).toMatchObject({ ok: true, value: { remoteToolsEnabled: false } })
+    expect(await handler('settings.development.set', { remoteToolsEnabled: true }, signal())).toMatchObject({ ok: true })
+    expect(await handler('status', {}, signal())).toMatchObject({ ok: true, value: { remoteToolsEnabled: true } })
   })
 
   it('keeps pairing on local Host control and refuses Host-only role escalation', async () => {
@@ -934,6 +950,492 @@ describe('PluginControlRuntime local log endpoints', () => {
       ok: true,
       value: { config: { serverUrl: 'https://good.example.com' }, applies: 'restart', startupError: { code: 'INTERNAL_ERROR' } },
     })
+  })
+
+  it('re-enables persisted hostControl across Host re-authorization paths without redundant writes', async () => {
+    await runScenarios([
+      { name: 'host.pairing.confirm localSaved=true restores hostControl', kind: 'pairing-confirm-saved' },
+      { name: 'host.pairing.status localSaved=true restores hostControl', kind: 'pairing-status-saved' },
+      { name: 'host.pairing.confirm localSaved=false keeps hostControl disabled', kind: 'pairing-unsaved' },
+      { name: 'host.pairing.confirm localSaved=true skips write when already enabled', kind: 'pairing-already-enabled' },
+      { name: 'host.account.login with client success restores hostControl', kind: 'login-with-client-ok' },
+      { name: 'host.account.login with client failure preserves retryable and disabled hostControl', kind: 'login-with-client-fail' },
+      { name: 'host.account.login with client skips write when already enabled', kind: 'login-with-client-already-enabled' },
+      { name: 'host.account.login without client success restores hostControl', kind: 'login-no-client-ok' },
+      { name: 'host.account.login without client failure keeps hostControl disabled', kind: 'login-no-client-fail' },
+      { name: 'host.registration-code.submit with client success restores hostControl', kind: 'code-with-client-ok' },
+      { name: 'host.registration-code.submit with client failure preserves retryable and disabled hostControl', kind: 'code-with-client-fail' },
+      { name: 'host.registration-code.submit without client success restores hostControl', kind: 'code-no-client-ok' },
+      { name: 'host.registration-code.submit without client failure keeps hostControl disabled', kind: 'code-no-client-fail' },
+      { name: 'settings.configure role=host restores hostControl', kind: 'configure-host' },
+      { name: 'settings.configure role=client preserves disabled hostControl', kind: 'configure-client' },
+      { name: 'host.authorization.set toggles persisted and in-memory hostControl', kind: 'authorization-set' },
+    ].map(scenario => ({
+      name: scenario.name,
+      run: async () => {
+        const directory = await temporaryDirectory()
+        const initialEnabled = scenario.kind === 'pairing-already-enabled' || scenario.kind === 'login-with-client-already-enabled'
+        const settings = settingsBinding({
+          serverUrl: 'https://dsh.r2049.cn',
+          role: 'host',
+          hostControl: { enabled: initialEnabled },
+        })
+        const replaceSpy = vi.spyOn(settings, 'replace')
+        const setHostControlEnabled = vi.fn()
+        const authorizeHostByDefault = vi.fn(async () => undefined)
+        const setHostAuthorization = vi.fn(async (enabled: boolean) => ({ host: { authorized: enabled } }))
+
+        if (scenario.kind.startsWith('pairing-')) {
+          const localSaved = scenario.kind !== 'pairing-unsaved'
+          const pairingControl = vi.fn(async () => ({ state: localSaved ? 'saved' : 'claimed', localSaved }))
+          const clientControl = vi.fn(async () => ({ ok: true, value: {} }))
+          const host = {
+            hostStatus: () => ({ pairingHostOnly: localSaved }),
+            pairingControl,
+          } as unknown as HostAuthorizationControl
+          const client = {
+            handleControl: clientControl,
+            setHostControlEnabled,
+          } as unknown as ClientModeRuntime
+          const handler = register(new PluginControlRuntime(resolveConfig(settings.get()), directory, settings, client, host))
+          const endpoint = scenario.kind === 'pairing-status-saved' ? 'host.pairing.status' : 'host.pairing.confirm'
+          const payload = endpoint === 'host.pairing.status' ? {} : { sessionId: 's1', verificationCode: '00123456' }
+          await expect(handler(endpoint, payload, signal())).resolves.toMatchObject({ ok: true })
+          expect(settings.get().hostControl).toEqual({ enabled: scenario.kind === 'pairing-unsaved' ? false : true })
+          if (scenario.kind === 'pairing-unsaved') {
+            expect(replaceSpy).not.toHaveBeenCalled()
+            expect(setHostControlEnabled).not.toHaveBeenCalled()
+            expect(clientControl).not.toHaveBeenCalled()
+          } else if (scenario.kind === 'pairing-already-enabled') {
+            expect(replaceSpy).not.toHaveBeenCalled()
+            expect(setHostControlEnabled).toHaveBeenCalledWith(true)
+            expect(clientControl).toHaveBeenCalledWith('mode.set', { mode: 'local' }, expect.any(AbortSignal))
+          } else {
+            expect(replaceSpy).toHaveBeenCalledOnce()
+            expect(setHostControlEnabled).toHaveBeenCalledWith(true)
+            expect(clientControl).toHaveBeenCalledWith('mode.set', { mode: 'local' }, expect.any(AbortSignal))
+          }
+          return
+        }
+
+        if (scenario.kind.startsWith('login-') || scenario.kind.startsWith('code-')) {
+          const isCode = scenario.kind.startsWith('code-')
+          const withClient = scenario.kind.includes('with-client')
+          const shouldFail = scenario.kind.endsWith('-fail')
+          const retryableError = Object.assign(new Error('transient upstream error'), { code: 'SERVER_UNAVAILABLE', retryable: true })
+          const clientHandleControl = vi.fn(async () => shouldFail
+            ? { ok: false as const, error: { code: 'internal' as const, message: 'transient upstream error', details: { remoteCode: 'SERVER_UNAVAILABLE', retryable: true } } }
+            : { ok: true as const, value: { method: isCode ? 'host_registration_code' : 'account' } })
+          const authorizeHostWithAccount = vi.fn(async () => {
+            if (shouldFail) throw retryableError
+            return { method: 'account' }
+          })
+          const authorizeHostWithCode = vi.fn(async () => {
+            if (shouldFail) throw retryableError
+            return { method: 'host_registration_code' }
+          })
+          const client = withClient
+            ? { handleControl: clientHandleControl, setHostControlEnabled } as unknown as ClientModeRuntime
+            : undefined
+          const host = {
+            authorizeHostWithAccount,
+            authorizeHostWithCode,
+          } as unknown as HostAuthorizationControl
+          const handler = register(new PluginControlRuntime(resolveConfig(settings.get()), directory, settings, client, host))
+          const endpoint = isCode ? 'host.registration-code.submit' : 'host.account.login'
+          const payload = isCode ? { code: 'ABCD-EFGH' } : { email: 'host@example.com', password: 'secret' }
+          const res = await handler(endpoint, payload, signal())
+          if (shouldFail) {
+            expect(res).toMatchObject({ ok: false, error: { details: { remoteCode: 'SERVER_UNAVAILABLE' } } })
+            if (withClient) expect((res as { ok: false; error: { details: Record<string, unknown> } }).error.details.retryable).toBe(true)
+            expect(replaceSpy).not.toHaveBeenCalled()
+            expect(setHostControlEnabled).not.toHaveBeenCalled()
+            expect(settings.get().hostControl).toEqual({ enabled: false })
+          } else {
+            expect(res).toMatchObject({ ok: true })
+            expect(settings.get().hostControl).toEqual({ enabled: true })
+            if (withClient) {
+              expect(clientHandleControl).toHaveBeenCalledWith(endpoint, payload, expect.any(AbortSignal))
+              expect(setHostControlEnabled).toHaveBeenCalledWith(true)
+            } else {
+              expect(isCode ? authorizeHostWithCode : authorizeHostWithAccount).toHaveBeenCalledOnce()
+            }
+            if (scenario.kind === 'login-with-client-already-enabled') expect(replaceSpy).not.toHaveBeenCalled()
+            else expect(replaceSpy).toHaveBeenCalledOnce()
+          }
+          return
+        }
+
+        if (scenario.kind === 'configure-host' || scenario.kind === 'configure-client') {
+          const role = scenario.kind === 'configure-host' ? 'host' : 'client'
+          vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
+            const url = String(input)
+            if (url.endsWith('/auth/login')) return json({
+              token: 'web-account-token-value',
+              expiresAt: Date.now() + 600_000,
+              account: `${role}@example.com`,
+              profile: {},
+              isAdmin: false,
+            })
+            if (url.endsWith('/devices/register')) return json(tokens())
+            throw new Error(`unexpected request: ${url}`)
+          }))
+          const client = {
+            authorizeHostByDefault,
+            setHostControlEnabled,
+          } as unknown as ClientModeRuntime
+          const handler = register(new PluginControlRuntime(resolveConfig(settings.get()), directory, settings, client, undefined))
+          const res = await handler('settings.configure', {
+            role,
+            serverUrl: 'https://dsh.r2049.cn',
+            email: `${role}@example.com`,
+            password: 'correct horse battery staple',
+          }, signal())
+          expect(res).toMatchObject({ ok: true })
+          if (role === 'host') {
+            expect(settings.get().hostControl).toEqual({ enabled: true })
+            expect(setHostControlEnabled).toHaveBeenCalledWith(true)
+          } else {
+            expect(settings.get().hostControl).toEqual({ enabled: false })
+            expect(authorizeHostByDefault).not.toHaveBeenCalled()
+            expect(setHostControlEnabled).not.toHaveBeenCalled()
+          }
+          return
+        }
+
+        const client = {
+          setHostAuthorization,
+          setHostControlEnabled,
+        } as unknown as ClientModeRuntime
+        const handler = register(new PluginControlRuntime(resolveConfig(settings.get()), directory, settings, client, undefined))
+        await expect(handler('host.authorization.set', { enabled: false }, signal())).resolves.toMatchObject({ ok: true })
+        expect(settings.get().hostControl).toEqual({ enabled: false })
+        expect(setHostControlEnabled).toHaveBeenLastCalledWith(false)
+        await expect(handler('host.authorization.set', { enabled: true }, signal())).resolves.toMatchObject({ ok: true })
+        expect(settings.get().hostControl).toEqual({ enabled: true })
+        expect(setHostControlEnabled).toHaveBeenLastCalledWith(true)
+      },
+    })))
+  })
+
+  it('allows OAuth QR sign-in in the same session after logging out from a DSH Go paired Host', async () => {
+    const directory = await temporaryDirectory()
+    const serverUrl = 'https://dsh.r2049.cn'
+    const settings = settingsBinding({
+      serverUrl,
+      codex: { enabled: false },
+      acp: { enabled: false, backends: [] },
+    })
+    const hostDir = serverStorageDirectory(directory, serverUrl, 'host')
+    const clientDir = serverStorageDirectory(directory, serverUrl, 'client')
+    const hostIdentities = new IdentityStore({ directory: hostDir, role: 'host' })
+    const hostIdentity = await hostIdentities.loadOrCreate('Paired Host')
+    const hostStore = new ServerCredentialStore(hostDir)
+    await hostStore.restrictPairingHostOnly()
+    await hostStore.save({
+      serverUrl,
+      deviceId: hostIdentity.deviceId,
+      authorizationMethod: 'device_pairing',
+      account: 'device:paired',
+      pairingRestricted: true,
+      inboundOnly: true,
+      ...tokens(),
+    })
+
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
+      const url = String(input)
+      if (url.endsWith('/api/v1/devices/self')) return json({ ok: true })
+      if (url.endsWith('/api/v1/auth/oauth/providers')) {
+        return json({ items: [{ id: 'github', displayName: 'GitHub', startUrl: '/api/v1/auth/oauth/github/start', qrStartUrl: '/api/v1/auth/oauth/qr/start?provider=github' }] })
+      }
+      if (url.endsWith('/api/v1/auth/oauth/qr/start?provider=github')) {
+        return json({ qrId: 'qr-session-after-logout-1234', scanUrl: `${serverUrl}/oauth/qr/1`, expiresIn: 120, provider: 'github' })
+      }
+      if (url.endsWith('/api/v1/auth/oauth/qr/qr-session-after-logout-1234')) {
+        return json({ status: 'complete', token: 'oauth-account-token-value' })
+      }
+      if (url.endsWith('/api/v1/auth/me')) {
+        return json({ account: 'oauth@example.com', isAdmin: false })
+      }
+      if (url.endsWith('/api/v1/devices/register') || url.endsWith('/api/v1/devices/register-owned-role')) {
+        return json(tokens())
+      }
+      throw new Error(`unexpected request: ${url}`)
+    }))
+
+    const config = resolveConfig(settings.get())
+    const testLogger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } as unknown as SafeLogger
+    const host = new HostPluginRuntime(config, hostIdentities, testLogger)
+    const clientIdentities = new IdentityStore({ directory: clientDir, role: 'client' })
+    const client = new ClientModeRuntime(
+      config,
+      clientIdentities,
+      new ClientServerApi(serverUrl, new ServerCredentialStore(clientDir), fetch, config.httpServerAllowlist),
+      { invoke: vi.fn(async () => undefined) } as unknown as TypertGatewayLike,
+      testLogger,
+      host,
+    )
+    const handler = register(new PluginControlRuntime(config, directory, settings, client, host))
+
+    await host.start()
+    await client.start()
+    try {
+      expect(host.hostStatus().pairingHostOnly).toBe(true)
+      expect(client.status().identityReady).toBe(false)
+
+      await expect(handler('settings.logout', {}, signal())).resolves.toMatchObject({ ok: true })
+      expect(host.hostStatus().pairingHostOnly).toBe(false)
+      expect(client.status().identityReady).toBe(true)
+      await expect(stat(join(hostDir, 'pairing-host-only.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+
+      await expect(handler('client.account.qr.start', { provider: 'github' }, signal())).resolves.toMatchObject({
+        ok: true,
+        value: { qrId: 'qr-session-after-logout-1234' },
+      })
+      await expect(handler('client.account.qr.poll', { qrId: 'qr-session-after-logout-1234' }, signal())).resolves.toMatchObject({
+        ok: true,
+        value: { status: 'complete', authorization: { method: 'account', account: 'oauth@example.com' } },
+      })
+    } finally {
+      await client.close()
+      await host.close()
+    }
+  })
+
+  it('clears pairing artifacts during settings.logout when Host runtime is unavailable', async () => {
+    const directory = await temporaryDirectory()
+    const serverUrl = 'https://dsh.r2049.cn'
+    const settings = settingsBinding({ serverUrl, enabled: false })
+    const hostDir = serverStorageDirectory(directory, serverUrl, 'host')
+    const store = new ServerCredentialStore(hostDir)
+    await store.restrictPairingHostOnly()
+    await writeFile(join(hostDir, 'host-pairing.json'), '{}')
+    await store.save({
+      serverUrl,
+      deviceId: 'host-device-1',
+      authorizationMethod: 'device_pairing',
+      account: 'device:paired',
+      pairingRestricted: true,
+      inboundOnly: true,
+      ...tokens(),
+    })
+
+    const handler = register(new PluginControlRuntime(resolveConfig(settings.get()), directory, settings, undefined, undefined))
+    await expect(handler('settings.logout', {}, signal())).resolves.toMatchObject({ ok: true, value: { associations: {} } })
+
+    await expect(stat(join(hostDir, 'pairing-host-only.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(stat(join(hostDir, 'host-pairing.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(stat(join(hostDir, 'server-credentials.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('syncs ClientModeRuntime identity and clears stale cached credentials after settings.configure and tolerates pre-start logout', async () => {
+    const directory = await temporaryDirectory()
+    const serverUrl = 'https://dsh.r2049.cn'
+    const settings = settingsBinding({
+      serverUrl,
+      codex: { enabled: false },
+      acp: { enabled: false, backends: [] },
+    })
+    const clientDir = serverStorageDirectory(directory, serverUrl, 'client')
+    const clientIdentities = new IdentityStore({ directory: clientDir, role: 'client' })
+    const oldIdentity = await clientIdentities.loadOrCreate('Old Client')
+    const clientStore = new ServerCredentialStore(clientDir)
+    await clientStore.save({
+      serverUrl,
+      deviceId: oldIdentity.deviceId,
+      authorizationMethod: 'account',
+      account: 'stale@example.com',
+      accessToken: 'stale-cached-access-token',
+      accessTokenExpiresAt: Date.now() + 600_000,
+      refreshToken: 'stale-cached-refresh-token',
+      refreshTokenExpiresAt: Date.now() + 86_400_000,
+    })
+
+    let registeredHostWithToken: string | undefined
+    let listDevicesWithToken: string | undefined
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input)
+      const auth = (init?.headers as Record<string, string> | undefined)?.Authorization
+      if (url.endsWith('/api/v1/auth/login')) {
+        return json({
+          token: 'fresh-web-token-value',
+          expiresAt: Date.now() + 600_000,
+          account: 'fresh@example.com',
+          profile: {},
+          isAdmin: false,
+        })
+      }
+      if (url.endsWith('/api/v1/devices/register')) {
+        if (!auth) {
+          return new Response(JSON.stringify({ error: { code: 'ACCOUNT_AUTH_REQUIRED', message: 'Sign in required', retryable: false } }), {
+            status: 401,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        return json({
+          ...tokens(),
+          accessToken: 'fresh-client-access-token',
+          refreshToken: 'fresh-client-refresh-token',
+        })
+      }
+      if (url.endsWith('/api/v1/devices/register-owned-role')) {
+        registeredHostWithToken = auth
+        return json(tokens())
+      }
+      if (url.includes('/api/v1/devices?')) {
+        listDevicesWithToken = auth
+        return json({ items: [], nextCursor: null })
+      }
+      if (url.endsWith('/api/v1/devices/self')) return json({ ok: true })
+      throw new Error(`unexpected request: ${url}`)
+    }))
+
+    const config = resolveConfig(settings.get())
+    const testLogger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } as unknown as SafeLogger
+    const hostDir = serverStorageDirectory(directory, serverUrl, 'host')
+    const host = new HostPluginRuntime(config, new IdentityStore({ directory: hostDir, role: 'host' }), testLogger)
+    const clientServer = new ClientServerApi(serverUrl, clientStore, fetch, config.httpServerAllowlist)
+    const client = new ClientModeRuntime(
+      config,
+      clientIdentities,
+      clientServer,
+      { invoke: vi.fn(async () => undefined) } as unknown as TypertGatewayLike,
+      testLogger,
+      host,
+    )
+    const handler = register(new PluginControlRuntime(config, directory, settings, client, host))
+
+    try {
+      // Pre-start logout must not throw IDENTITY_INVALID even when client.start() has not run yet.
+      await expect(handler('settings.logout', {}, signal())).resolves.toMatchObject({ ok: true })
+
+      await host.start()
+      await client.start()
+      // Warm stale credentials into clientServer memory, then overwrite via settings.configure.
+      await clientStore.save({
+        serverUrl,
+        deviceId: client.status().deviceId as string,
+        authorizationMethod: 'account',
+        account: 'stale@example.com',
+        accessToken: 'stale-cached-access-token',
+        accessTokenExpiresAt: Date.now() + 600_000,
+        refreshToken: 'stale-cached-refresh-token',
+        refreshTokenExpiresAt: Date.now() + 86_400_000,
+      })
+      await clientServer.authenticate()
+
+      await expect(handler('settings.configure', {
+        role: 'client',
+        serverUrl,
+        email: 'fresh@example.com',
+        password: 'correct horse battery staple',
+      }, signal())).resolves.toMatchObject({ ok: true, value: { status: 'authorized' } })
+      expect(registeredHostWithToken).toBe('Bearer fresh-client-access-token')
+
+      await expect(handler('devices', {}, signal())).resolves.toMatchObject({ ok: true, value: [] })
+      expect(listDevicesWithToken).toBe('Bearer fresh-client-access-token')
+    } finally {
+      await client.close()
+      await host.close()
+    }
+  })
+
+  it('recovers live via settings.legacyStorage.skip when $DSH_HOME/remote belongs to another plugin and serializes concurrent calls', async () => {
+    const home = await temporaryDirectory()
+    const originalDshHome = process.env.DSH_HOME
+    process.env.DSH_HOME = home
+    try {
+      const foreignRemote = join(home, 'remote')
+      await mkdir(join(foreignRemote, 'bin'), { recursive: true })
+      await writeFile(join(foreignRemote, 'access.json'), '{"owner":"third-party"}')
+      await writeFile(join(foreignRemote, 'machines.json'), '{"machines":[]}')
+
+      let initialError: unknown
+      try {
+        await prepareDefaultIdentityDirectory({ env: { DSH_HOME: home } })
+      } catch (error) {
+        initialError = error
+      }
+      expect(initialError).toBeDefined()
+
+      const settings = settingsBinding({ serverUrl: 'https://dsh.r2049.cn', role: 'host' })
+      const hostStatus = { deviceId: 'host-id', configured: true, online: true, reconnecting: false, authorized: false, accountRequired: true, connectedClients: [] }
+      let releaseSwitch: (() => void) | undefined
+      let markEnteredSwitch: (() => void) | undefined
+      const enteredSwitch = new Promise<void>(resolve => { markEnteredSwitch = resolve })
+      const switchServer = vi.fn(async () => {
+        markEnteredSwitch?.()
+        await new Promise<void>(resolve => { releaseSwitch = resolve })
+        await prepareDefaultIdentityDirectory({ env: { DSH_HOME: home } })
+        return {
+          host: {
+            hostStatus: () => hostStatus,
+            reconnectHost: vi.fn(),
+            clearHostAuthorization: vi.fn(),
+            authorizeHostAsOwned: vi.fn(),
+            authorizeHostWithAccount: vi.fn(),
+            authorizeHostWithCode: vi.fn(),
+          } satisfies HostAuthorizationControl,
+          client: undefined,
+        }
+      })
+
+      const runtime = new PluginControlRuntime(
+        resolveConfig(settings.get()),
+        join(home, 'ds-harness-remote'),
+        settings,
+        undefined,
+        undefined,
+        switchServer,
+        undefined,
+        true,
+      )
+      runtime.setStartupFailure(initialError, { storageAvailable: false })
+      const handler = register(runtime)
+
+      const firstSkip = handler('settings.legacyStorage.skip', {}, signal())
+      await enteredSwitch
+      const busySkip = await handler('settings.legacyStorage.skip', {}, signal())
+      expect(busySkip).toMatchObject({ ok: false, error: { details: { remoteCode: 'SERVER_SWITCH_BUSY' } } })
+      releaseSwitch?.()
+
+      const recovered = await firstSkip
+      expect(recovered).toMatchObject({ ok: true })
+      expect((recovered as { ok: true; value: { startupError?: unknown } }).value.startupError).toBeUndefined()
+      const status = await handler('status', {}, signal())
+      expect(status).toMatchObject({
+        ok: true,
+        value: {
+          host: { deviceId: 'host-id' },
+        },
+      })
+      expect((status as { ok: true; value: { startupError?: unknown } }).value.startupError).toBeUndefined()
+      expect(await readFile(join(foreignRemote, 'access.json'), 'utf8')).toBe('{"owner":"third-party"}')
+
+      const ownedHome = await temporaryDirectory()
+      process.env.DSH_HOME = ownedHome
+      await new IdentityStore({ directory: join(ownedHome, 'remote') }).loadOrCreate('Owned Host')
+      const ownedRuntime = new PluginControlRuntime(
+        resolveConfig({ serverUrl: 'https://dsh.r2049.cn', role: 'host' }),
+        join(ownedHome, 'ds-harness-remote'),
+        settingsBinding({ serverUrl: 'https://dsh.r2049.cn', role: 'host' }),
+        undefined,
+        undefined,
+        switchServer,
+        undefined,
+        true,
+      )
+      ownedRuntime.setStartupFailure(initialError, { storageAvailable: false })
+      const ownedHandler = register(ownedRuntime)
+      await expect(ownedHandler('settings.legacyStorage.skip', {}, signal())).resolves.toMatchObject({
+        ok: false,
+        error: { details: { remoteCode: 'STORAGE_CONFLICT' } },
+      })
+      await expect(stat(join(ownedHome, 'ds-harness-remote'))).rejects.toMatchObject({ code: 'ENOENT' })
+    } finally {
+      if (originalDshHome === undefined) delete process.env.DSH_HOME
+      else process.env.DSH_HOME = originalDshHome
+    }
   })
 })
 function register(runtime: PluginControlRuntime) {

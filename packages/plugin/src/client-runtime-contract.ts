@@ -5,8 +5,9 @@ import type { RtcConnectionDiagnostics, RtcIceServer } from '@dsh-remote/webrtc'
 import { AdaptiveTransport, stunOnlyIceServers } from '@dsh-remote/webrtc'
 import type { ResolvedConfig } from './config.js'
 import type { TrustedPeer } from './identity-store.js'
-import type { AccountVerification, AuthorizedPeerDevice, ServerHostDevice } from './server-api.js'
+import type { AccountVerification, AuthorizedPeerDevice, OwnedRoleSource, ServerHostDevice } from './server-api.js'
 import { AccountTwoFactorRequired } from './account-two-factor-required.js'
+import { SafeCodedError } from './safe-error.js'
 
 export interface ConnectedRemote {
   client: RemoteClientCore
@@ -19,8 +20,12 @@ export interface ConnectedRemote {
 }
 
 export interface RemoteHostFeatures {
+  dshWebService?: boolean
+  memberRelayUpload?: boolean
+  binaryUpload?: boolean
+  binaryWorkspaceDownload?: boolean
+  largeWorkspaceDownloadChunks?: boolean
   commandList: boolean
-  fileViewer: boolean
   terminal: boolean
   remoteGateway: boolean
   sessionFormat?: 3
@@ -31,8 +36,11 @@ export interface RemoteHostFeatures {
   opencode: boolean
   claude?: boolean
   hermes?: boolean
+  kimi?: boolean
   acpModelLoadsSession?: boolean
   acpOpencodeArchive?: boolean
+  acpSessionTools?: boolean
+  acpHistoryPage?: boolean
   workspaceTypes?: readonly RemoteWorkspaceTypeDescription[]
   pluginRoute: boolean
 }
@@ -155,10 +163,11 @@ export interface HostAuthorizationControl {
     capabilities: Record<string, unknown>
   }>
   hasStoredAuthorization?(): Promise<boolean>
+  hasUsableStoredAuthorization?(): Promise<boolean>
   reconnectHost(): void
   clearHostAuthorization(): Promise<void>
   localHarnessVersion?(): string | undefined
-  authorizeHostAsOwned(accessToken: string, account?: string): Promise<unknown>
+  authorizeHostAsOwned(accessToken: string, account?: string, source?: OwnedRoleSource): Promise<unknown>
   authorizeHostWithAccount(email: string, password: string, verification?: AccountVerification): Promise<unknown>
   authorizeHostWithCode(code: string): Promise<unknown>
   codexStatus?(): { available: boolean }
@@ -172,8 +181,14 @@ export interface HostAuthorizationControl {
   codexCloseStream?(input: unknown): Promise<unknown>
 }
 
-export class ClientModeError extends Error {
-  constructor(readonly code: string, message: string, readonly retryable = false) { super(message) }
+export class ClientModeError extends SafeCodedError {
+  constructor(code: string, message: string, readonly retryable = false) { super(code, message) }
+}
+
+export class UploadSizeError extends ClientModeError {
+  constructor(readonly limitBytes: number, readonly relay: boolean, message: string) {
+    super('INVALID_MESSAGE', message)
+  }
 }
 
 export function assertAuthorizedHost(listed: ServerHostDevice, descriptor: AuthorizedPeerDevice): void {
@@ -242,7 +257,9 @@ export function fail(error: unknown): ControlResult<unknown> {
       code: 'internal',
       message: source?.message ?? 'The remote-mode operation failed.',
       details: {
-        ...(remoteCode === undefined ? {} : { remoteCode, retryable }),
+        ...(remoteCode === undefined ? {} : { remoteCode }),
+        retryable,
+        ...(source instanceof UploadSizeError ? { uploadLimitBytes: source.limitBytes, relay: source.relay } : {}),
         ...(source instanceof AccountTwoFactorRequired ? { challenge: source.challenge, serverUrl: source.serverUrl } : {}),
       },
     },

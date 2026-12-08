@@ -1,7 +1,6 @@
 import type { MessageFileAttachment } from './message-file-attachment.js'
-import type { DshWebBrowserAuth } from './dsh-web-host.js'
+import { resolveDshWebRuntime } from './dsh-web-host.js'
 import type { TransferServices } from './session-transfer.js'
-import * as DshConnection from '@deepseek-ai/dsh-client-connection'
 import type { Context } from '@deepseek-ai/cordis'
 // Type-only: pulls the `ctx.settings` Context merge and the rc.1 forms type.
 import type { SettingsForms } from '@deepseek-ai/dsh-settings'
@@ -34,7 +33,6 @@ import { ServerCredentialStore } from './server-credentials.js'
 import type { LocalTypertGateway, TypertGatewayLike } from './typert-gateway-contract.js'
 import { subprocessTerminalSpawner, type HostSubprocessLike } from './codex-workspace-bridge.js'
 import { TypertGatewaySwitch } from './typert-gateway-switch.js'
-import type { FileViewerHostServiceLike } from './file-viewer-bridge.js'
 import { createPluginRouteDispatcher, type PluginRouteConnectionLike } from './plugin-route-dispatcher.js'
 import { installRemoteDiscoveryTools } from './remote-tools.js'
 import { runHmrSafe, type HmrContextLike } from './hmr-safe-settings.js'
@@ -50,8 +48,8 @@ import {
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
-    dshRemote: HostPluginRuntime
-    dshRemoteClient: ClientModeRuntime
+    dsHarnessRemote: HostPluginRuntime
+    dsHarnessRemoteClient: ClientModeRuntime
     typertGateway: TypertGatewayLike
   }
 }
@@ -329,16 +327,19 @@ async function activate(
     const nativeTypertGateway = ctx.get('typertGateway') as TypertGatewayLike
     // Only the authenticated ConnectionController callback creates per-connection
     // owner peers. Never share a browser Peer or accept a principal from the tunnel.
-    const connectionExports = DshConnection as Record<string, unknown>
+    let connectionExports: Record<string, unknown> = {}
+    try {
+      connectionExports = await import('@deepseek-ai/dsh-client-connection') as Record<string, unknown>
+    } catch {
+      // The peer is optional; the Connection Host service below provides Peer.
+    }
     // Harness 0.2.2 dereferences `peer.signal` for forwarded Remote events. Prefer
-    // the official Peer export, but fall back to the Connection Host service when a
-    // build's module shape no longer exposes it, so a local carrier never opens
-    // peerless.
-    const connectionService = ctx.get('connection', false) as OwnerPeerServiceLike | undefined
+    // the official Peer export, then the Connection Host service (resolved lazily),
+    // and finally an isolated stand-in owner Peer when neither is available.
     const createOwnerPeer = createOwnerPeerFactory(
       ctx,
       ownerPeerConstructor(connectionExports),
-      connectionService,
+      () => safeGetService(ctx, 'connection') as OwnerPeerServiceLike | undefined,
     )
     const hostConnectionPeer = createOwnerPeer()
     let fallbackPeer: OwnerPeerLike | undefined = hostConnectionPeer
@@ -351,9 +352,9 @@ async function activate(
     }, 'ds-harness-remote fallback owner peer')
     const hostGateway = new TypertGatewaySwitch(nativeTypertGateway, () => fallbackPeer)
     localTypertGateway = hostGateway.local()
-    localTypertGateway.createPeer = () => {
-      const peer = createOwnerPeer()
-      if (peer === undefined) return localTypertGateway
+    localTypertGateway.createPeer = (options) => {
+      const peer = createOwnerPeer(options)
+      if (peer === undefined) return undefined
       return {
         ...hostGateway.local(peer),
         dispose: async () => {
@@ -386,7 +387,7 @@ async function activate(
         hostIdentities,
         logger,
         localTypertGateway,
-        () => ctx.get('fileViewerHost') as FileViewerHostServiceLike | undefined,
+        undefined,
         subprocess === undefined ? undefined : subprocessTerminalSpawner(subprocess),
         peer => createPluginRouteDispatcher(
           () => ctx.get('connection') as PluginRouteConnectionLike | undefined,
@@ -400,17 +401,7 @@ async function activate(
           persistence: ctx.get('sessionPersistence', false) as TransferServices['persistence'],
           workspaces: ctx.get('workspaceRegistry', false) as TransferServices['workspaces'],
         }),
-        () => {
-          if (!ctx.get('webApp', false)) return
-          const listener = ctx.get('webServer', false) as { getOrigin?(): string } | undefined
-          const auth = ctx.get('connection', false) as DshWebBrowserAuth | undefined
-          if (typeof listener?.getOrigin !== 'function' || typeof auth?.authenticatedUrl !== 'function'
-            || typeof auth.authorizeIndex !== 'function' || typeof auth.requestRejection !== 'function') return
-          try {
-            const origin = new URL(listener.getOrigin())
-            if (['http:', 'https:'].includes(origin.protocol) && origin.href === origin.origin + '/') return { origin, auth }
-          } catch { /* The listener has not bound, or cannot provide a URL. */ }
-        },
+        () => resolveDshWebRuntime(ctx, rootContext(ctx)),
         undefined,
         ref => {
           const attachments = (safeGetService(ctx, 'attachments') ?? safeGetService(rootContext(ctx), 'attachments')) as
@@ -441,18 +432,18 @@ async function activate(
       ;({ runtime, clientRuntime } = createRuntimes(config))
     }
     const syncOptionalService = (
-      serviceName: 'dshRemote' | 'dshRemoteClient',
+      serviceName: 'dsHarnessRemote' | 'dsHarnessRemoteClient',
       value: HostPluginRuntime | ClientModeRuntime,
       owned: boolean,
     ) => {
       try {
-        if (serviceName === 'dshRemote') {
-          if (owned) ctx.dshRemote = value as HostPluginRuntime
-          else ctx.provide('dshRemote', value as HostPluginRuntime)
+        if (serviceName === 'dsHarnessRemote') {
+          if (owned) ctx.dsHarnessRemote = value as HostPluginRuntime
+          else ctx.provide('dsHarnessRemote', value as HostPluginRuntime)
         } else if (owned) {
-          ctx.dshRemoteClient = value as ClientModeRuntime
+          ctx.dsHarnessRemoteClient = value as ClientModeRuntime
         } else {
-          ctx.provide('dshRemoteClient', value as ClientModeRuntime)
+          ctx.provide('dsHarnessRemoteClient', value as ClientModeRuntime)
         }
         return true
       } catch {
@@ -490,9 +481,9 @@ async function activate(
         clientRuntime = fresh.clientRuntime
         clientActive = clientRuntime !== undefined
         controlRuntime?.clearStartupFailure()
-        hostServiceProvided = syncOptionalService('dshRemote', runtime, hostServiceProvided)
+        hostServiceProvided = syncOptionalService('dsHarnessRemote', runtime, hostServiceProvided)
         if (clientRuntime !== undefined) {
-          clientServiceProvided = syncOptionalService('dshRemoteClient', clientRuntime, clientServiceProvided)
+          clientServiceProvided = syncOptionalService('dsHarnessRemoteClient', clientRuntime, clientServiceProvided)
         }
         if (connection !== undefined) updateChecker.start()
         return { client: clientRuntime, host: runtime }
@@ -519,10 +510,10 @@ async function activate(
     }
 
     if (runtime !== undefined) {
-      hostServiceProvided = syncOptionalService('dshRemote', runtime, hostServiceProvided)
+      hostServiceProvided = syncOptionalService('dsHarnessRemote', runtime, hostServiceProvided)
     }
     if (clientRuntime !== undefined) {
-      clientServiceProvided = syncOptionalService('dshRemoteClient', clientRuntime, clientServiceProvided)
+      clientServiceProvided = syncOptionalService('dsHarnessRemoteClient', clientRuntime, clientServiceProvided)
     }
     await disableLegacyLoaderEntries(ctx, logger)
   } catch (error) {
@@ -943,13 +934,13 @@ export type { WebSocketFactory } from './server-connection.js'
 export { ServerCredentialStore, ServerCredentialsInvalidError } from './server-credentials.js'
 export type { ServerCredentials } from './server-credentials.js'
 export { HOST_CAPABILITIES, RpcError, RpcRouter } from './rpc-router.js'
+export { HostAttentionTracker } from './attention-tracker.js'
 export { HostPluginRuntime } from './service.js'
 export { ClientModeError, ClientModeRuntime } from './client-runtime.js'
 export { PluginControlRuntime } from './control-runtime.js'
 export { ClientSecureTransport } from './client-secure-transport.js'
 export { HARNESS_REMOTE_ALLOWLIST, HarnessRemoteBridge } from './harness-remote-bridge.js'
 export { RemoteTypertGateway } from './remote-typert-gateway.js'
-export { RemoteFileViewerBridge } from './file-viewer-bridge.js'
 export { CodexRemoteDomain } from './codex/domain.js'
 export { CodexPeerBridge } from './codex/peer-bridge.js'
 export { CodexAppServerClient, CodexAppServerError } from './codex/app-server.js'
@@ -958,7 +949,6 @@ export { AcpRemoteGateway } from './acp/gateway.js'
 export { AcpPeerBridge } from './acp/peer-bridge.js'
 export { CursorAcpClient, CursorAcpError } from './acp/adapters/cursor-process.js'
 export { ACP_METHOD_ALLOWLIST } from './acp/method-policy.js'
-export { createRemoteFileContentProvider } from './remote-file-content-provider.js'
 export { TypertGatewaySwitch } from './typert-gateway-switch.js'
 export { runCli } from './cli.js'
 export type { RemoteCliDependencies } from './cli.js'

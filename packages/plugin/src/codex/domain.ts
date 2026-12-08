@@ -4,12 +4,32 @@ import { readdir, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, isAbsolute, join, relative, resolve } from 'node:path'
 import { deriveCodexCwdWorkspaces } from '@dsh-remote/client-core'
-import type { CodexAppFrameData, CodexAppStreamClosedData, CodexPermissionPreset } from '@dsh-remote/protocol'
+import type {
+  CodexAppFrameData,
+  CodexAppStreamClosedData,
+  CodexPermissionPreset,
+  WorkspaceGitTurnOutcome,
+} from '@dsh-remote/protocol'
 import { createEvent, encodeMessage, MAX_SECURE_MESSAGE_BYTES } from '@dsh-remote/protocol'
-import type { ResolvedCodexConfig } from '../config.js'
+import {
+  clampDetachedApprovalGraceSec,
+  DEFAULT_DETACHED_APPROVAL_GRACE_SEC,
+  type ResolvedCodexConfig,
+} from '../config.js'
+import { codexApprovalItemId, type AttentionBackendObserver } from '../attention-tracker.js'
+import { DetachedApprovalBudget } from '../detached-approval-budget.js'
+import { raceTurnStarting, type TurnDiffLifecycleObserver } from '../workspace-turn-diff.js'
 import type { PeerConnectionContext } from '../connection-controller.js'
 import type { SafeLogger } from '../logging.js'
 import { RpcError } from '../safe-error.js'
+import { assertAllowedWorkspacePath } from '../workspace-path-guard.js'
+import {
+  projectSessionUpstreamFailure,
+  propagateSessionUpstreamFailure,
+  readSessionUpstreamFailure,
+  redactDiagnosticText,
+  sanitizeCodexTurnError,
+} from '../session-upstream-failure.js'
 import {
   normalizeVirtualHistoryTurnWindow,
   VirtualHistoryResponseTooLargeError,
@@ -33,6 +53,7 @@ import { CodexThreadLifecycle } from './thread-lifecycle.js'
 import { paginateCodexNativeHistory, projectCodexNativeHistory } from './virtual-harness.js'
 
 const APPROVAL_TTL_MS = 5 * 60_000
+const MAX_THREAD_META_ENTRIES = 256
 const DEFAULT_RESTART_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000] as const
 /** Fail closed when App Server goes silent mid-turn (e.g. HTTP 503 without turn/completed). */
 const DEFAULT_TURN_SILENCE_TIMEOUT_MS = 10 * 60_000
@@ -48,6 +69,7 @@ const MAX_STREAM_ID_PROBE = 'x'.repeat(128)
 const THREAD_METADATA_METHODS: ReadonlySet<string> = new Set([
   'thread/name/updated',
   'thread/settings/updated',
+  'dsh/goalStatus',
   'thread/status/changed',
   'thread/archived',
   'thread/unarchived',
@@ -87,10 +109,12 @@ interface BufferedCodexThread {
 
 interface PendingApproval {
   upstreamId: string | number
-  connectionId: string
+  ownerConnectionId: string | null
   threadId: string
   method: 'item/commandExecution/requestApproval' | 'item/fileChange/requestApproval'
+  params: unknown
   expiresAt: number
+  detachedExpiresAt?: number
 }
 
 interface ActiveTurnOwner {
@@ -131,7 +155,7 @@ export class CodexRemoteDomain {
   private unsubscribeUnavailable?: () => void
   private readonly peers = new Map<string, CodexPeerBridge>()
   private readonly peerThreads = new Map<string, Set<string>>()
-  private readonly threadGoals = new Map<string, { active: boolean }>()
+  private readonly threadGoals = new Map<string, { active: boolean; goalActive?: boolean }>()
   private readonly threadLifecycle = new CodexThreadLifecycle(
     threadId => this.hasSubscriber(threadId) || this.threadGoals.get(threadId)?.active === true
       || [...this.approvals.values()].some(approval => approval.threadId === threadId),
@@ -148,6 +172,8 @@ export class CodexRemoteDomain {
   private readonly approvals = new Map<string, PendingApproval>()
   private readonly permissionPresets = new Map<string, CodexPermissionPreset>()
   private readonly recentFrames = new Map<string, BufferedCodexThread>()
+  private readonly threadMeta = new Map<string, { title?: string; cwd?: string }>()
+  private readonly detachedApprovalGraceMs: number
   private nextBufferSeq = 1
   private readonly inboundChains = new Map<string, Promise<void>>()
   private readonly pendingRequestThreads = new Map<string | number, { id: string | number; threadId: string }>()
@@ -184,7 +210,13 @@ export class CodexRemoteDomain {
     private readonly restartDelaysMs: readonly number[] = DEFAULT_RESTART_DELAYS_MS,
     private readonly turnSilenceTimeoutMs: number = DEFAULT_TURN_SILENCE_TIMEOUT_MS,
     private readonly onDemandCooldownMs = 30_000,
-  ) {}
+    detachedApprovalGraceSec: number = DEFAULT_DETACHED_APPROVAL_GRACE_SEC,
+    private readonly attention?: AttentionBackendObserver,
+    private readonly detachedApprovalBudget: DetachedApprovalBudget = new DetachedApprovalBudget(),
+    private readonly turnDiff?: TurnDiffLifecycleObserver,
+  ) {
+    this.detachedApprovalGraceMs = clampDetachedApprovalGraceSec(detachedApprovalGraceSec) * 1_000
+  }
 
   private startPromise?: Promise<void>
 
@@ -261,6 +293,19 @@ export class CodexRemoteDomain {
     }
   }
 
+  /** Host-level workspace lookup (independent of a specific peer connection) for turn-diff capture. */
+  async resolveThreadWorkspaceForHost(threadId: string): Promise<string | undefined> {
+    if (this.closed) return undefined
+    const cachedCwd = this.threadMeta.get(threadId)?.cwd
+    if (cachedCwd !== undefined) return cachedCwd
+    try {
+      const known = await this.readKnownThread(threadId)
+      return known.cwd
+    } catch {
+      return undefined
+    }
+  }
+
   createPeer(context: PeerConnectionContext, publish: PublishCodexFrame): CodexPeerBridge | undefined {
     const bridge = new CodexPeerBridge(this, context, publish, this.logger)
     this.peers.set(context.connectionId, bridge)
@@ -272,13 +317,53 @@ export class CodexRemoteDomain {
     const envelope = parseCallEnvelope(input)
     const call = parseCodexCall(envelope.method, envelope.params)
     const assertCurrent = this.captureCallScope(connectionId)
-    const action = async () => {
-      const result = await this.callInternal(connectionId, call, assertCurrent)
-      assertCurrent()
-      return result
-    }
+    const diagnosticScope = { authorized: false }
     const threadId = threadIdFromParams(call.params)
+    const action = async () => {
+      try {
+        const result = await this.callInternal(connectionId, call, assertCurrent, diagnosticScope)
+        assertCurrent()
+        return result
+      } catch (error) {
+        const mapped = mapAppServerError(error)
+        const upstream = this.resolveAuthorizedUpstreamFailure(
+          connectionId,
+          threadId,
+          diagnosticScope.authorized,
+          assertCurrent,
+          mapped,
+        )
+        if (upstream !== undefined && mapped instanceof RpcError) {
+          throw new RpcError(mapped.code, mapped.message, { upstream }, mapped.retryable)
+        }
+        throw mapped
+      }
+    }
     return threadId === undefined ? action() : this.threadLifecycle.use(threadId, action)
+  }
+
+  private resolveAuthorizedUpstreamFailure(
+    connectionId: string,
+    threadId: string | undefined,
+    authorized: boolean,
+    assertCurrent: () => void,
+    mapped: Error,
+  ): Record<string, unknown> | undefined {
+    if (!authorized || !(mapped instanceof RpcError) || mapped.code !== 'CODEX_UPSTREAM_ERROR' || mapped.details !== undefined) {
+      return undefined
+    }
+    try {
+      assertCurrent()
+    } catch {
+      return undefined
+    }
+    if (threadId !== undefined) {
+      const owner = this.turnOwners.get(threadId)
+      if (owner !== undefined && owner.connectionId !== connectionId) {
+        return undefined
+      }
+    }
+    return readSessionUpstreamFailure(mapped)
   }
 
   useThread<T>(threadId: string, action: () => Promise<T>): Promise<T> {
@@ -298,20 +383,29 @@ export class CodexRemoteDomain {
     const appServer = this.requireAppServer()
     const previous = this.threadGoals.get(threadId) ?? { active: true }
     this.threadGoals.set(threadId, previous)
-    let active = true
+    const state = await this.readThreadGoal(threadId)
+    if (this.closed || this.appServer !== appServer || !this.isAvailable() || !this.threadGoals.has(threadId)) return false
+    if (this.threadGoals.get(threadId) === previous) {
+      this.threadGoals.set(threadId, { ...state, goalActive: state.goalActive ?? previous.goalActive })
+    }
+    return true
+  }
+
+  private async readThreadGoal(threadId: string): Promise<{ active: boolean; goalActive?: boolean }> {
     try {
       const result = await this.callUpstream('thread/goal/get', { threadId }, 5_000)
       if (!isRecord(result) || !('goal' in result)) {
         throw new RpcError('CODEX_INVALID_RESPONSE', 'Codex App Server returned an invalid Goal.')
       }
-      active = result.goal === null ? false : goalRetainsThread(result.goal, threadId)
+      return {
+        active: result.goal !== null && goalRetainsThread(result.goal, threadId),
+        goalActive: isActiveGoal(result.goal, threadId),
+      }
     } catch (error) {
-      if (errorCode(error) === 'CODEX_GOALS_UNAVAILABLE') active = false
-      else this.logger.warn('Codex Goal state could not be confirmed', { code: errorCode(error) })
+      if (errorCode(error) === 'CODEX_GOALS_UNAVAILABLE') return { active: false, goalActive: false }
+      this.logger.warn('Codex Goal state could not be confirmed', { code: errorCode(error) })
+      return { active: true }
     }
-    if (this.closed || this.appServer !== appServer || !this.isAvailable() || !this.threadGoals.has(threadId)) return false
-    if (this.threadGoals.get(threadId) === previous) this.threadGoals.set(threadId, { active })
-    return true
   }
 
   private rememberThread(connectionId: string, threadId: string, releaseDetached = false): void {
@@ -340,7 +434,12 @@ export class CodexRemoteDomain {
     }
   }
 
-  private async callInternal(connectionId: string, call: ReturnType<typeof parseCodexCall>, assertCurrent: () => void): Promise<unknown> {
+  private async callInternal(
+    connectionId: string,
+    call: ReturnType<typeof parseCodexCall>,
+    assertCurrent: () => void,
+    diagnosticScope: { authorized: boolean },
+  ): Promise<unknown> {
     assertCurrent()
     const attached = this.peers.has(connectionId)
 
@@ -350,11 +449,24 @@ export class CodexRemoteDomain {
     if (call.method === 'project/list') {
       return sanitizeProjectList(await this.callUpstream(call.method, call.params))
     }
+    if (call.method === 'project/update' || call.method === 'project/move' || call.method === 'project/delete') {
+      const { projectId, beforeProjectId } = call.params
+      const authority = await this.readWorkspaceAuthority()
+      if (!authority.projectIds.has(String(projectId)) ||
+          (typeof beforeProjectId === 'string' && !authority.projectIds.has(beforeProjectId))) {
+        throw new RpcError('CODEX_PROJECT_NOT_FOUND', 'The selected Codex project is no longer available.')
+      }
+      assertCurrent()
+      const result = await this.callUpstream(call.method, call.params)
+      if (call.method === 'project/update') return sanitizeProjectResponse(result)
+      if (!isRecord(result)) throw new RpcError('CODEX_INVALID_RESPONSE', 'Invalid Codex project mutation response.')
+      return {}
+    }
     if (call.method === 'project/create') {
       const roots = call.params.roots as Array<{ path: string }>
       const path = await this.requireNewCodexProjectPath(roots[0]!.path)
       assertCurrent()
-      return sanitizeProjectCreate(await this.callUpstream(call.method, {
+      return sanitizeProjectResponse(await this.callUpstream(call.method, {
         name: call.params.name,
         roots: [{ path }],
         idempotencyKey: call.params.idempotencyKey,
@@ -372,6 +484,7 @@ export class CodexRemoteDomain {
     if (call.method === 'thread/start') {
       const cwd = await this.requireCodexWorkspacePath(call.params.cwd as string)
       assertCurrent()
+      diagnosticScope.authorized = true
       const permission = codexPermission(call.params, 'workspace-write')
       const result = await this.callUpstream(call.method, {
         ...permission.params,
@@ -380,7 +493,10 @@ export class CodexRemoteDomain {
         serviceName: 'deepseek_harness_remote',
       })
       const createdId = extractThread(result)?.id
-      if (typeof createdId === 'string') this.rememberThread(connectionId, createdId, attached)
+      if (typeof createdId === 'string') {
+        this.rememberThread(connectionId, createdId, attached)
+        this.rememberThreadMeta(createdId, extractThread(result))
+      }
       assertCurrent()
       if (extractThread(result)?.id === undefined) {
         throw new RpcError('CODEX_INVALID_RESPONSE', 'Codex App Server returned an invalid thread.')
@@ -394,7 +510,9 @@ export class CodexRemoteDomain {
     if (call.method === 'dsh/sessionHistory') {
       const latestHistory = call.params.beforeSeq === undefined && call.params.throughSeq === undefined
       const watermark = latestHistory ? this.nextBufferSeq : undefined
-      const thread = await this.readThreadForHistory(connectionId, threadId!)
+      const thread = await this.readThreadForHistory(connectionId, threadId!, () => {
+        diagnosticScope.authorized = true
+      })
       assertCurrent()
       if (watermark !== undefined) this.pruneBufferedFramesAgainstHistory(threadId!, thread, watermark)
       let page: ReturnType<typeof paginateCodexNativeHistory>
@@ -422,15 +540,24 @@ export class CodexRemoteDomain {
       const activeTurnId = typeof page.activeTurnId === 'string'
         ? page.activeTurnId
         : this.turnOwners.get(threadId!)?.turnId
+      let goalActive = this.threadGoals.get(threadId!)?.goalActive
+      if (latestHistory && goalActive === undefined) {
+        const snapshot = await this.readThreadGoal(threadId!)
+        assertCurrent()
+        goalActive = this.threadGoals.get(threadId!)?.goalActive ?? snapshot.goalActive
+      }
       return {
         ...page,
+        ...(goalActive === undefined ? {} : { goalActive }),
         ...(activeTurnId === undefined ? {} : { activeTurnId }),
         permissionPreset: this.permissionPresets.get(threadId!) ?? null,
       }
     }
     if (call.method === 'dsh/sessionAttachment') {
       const attachmentId = call.params.attachmentId as string
-      const thread = await this.readThreadForHistory(connectionId, threadId!)
+      const thread = await this.readThreadForHistory(connectionId, threadId!, () => {
+        diagnosticScope.authorized = true
+      })
       const history = projectCodexNativeHistory(thread, `codex:${threadId}`)
       const found = findProjectedImageAttachment(history.entries, attachmentId)
       if (found === undefined) {
@@ -444,14 +571,21 @@ export class CodexRemoteDomain {
 
     const allowedThread = threadId === undefined ? undefined : await this.readKnownThread(threadId)
     assertCurrent()
-    if (threadId !== undefined) this.rememberThread(connectionId, threadId)
+    if (threadId !== undefined) {
+      diagnosticScope.authorized = true
+      this.rememberThread(connectionId, threadId)
+      if (allowedThread !== undefined) this.rememberThreadMeta(threadId, allowedThread.thread, allowedThread.cwd)
+    }
 
     if (call.method === 'thread/resume' && call.params.permissionPreset !== undefined) {
       const owner = this.turnOwners.get(threadId!)
       if (owner !== undefined && owner.connectionId !== connectionId) {
         throw new RpcError('CODEX_THREAD_BUSY', 'Another Remote client is writing to this CodeX thread.')
       }
-      return this.changeThreadPermission(threadId!, call.params, allowedThread!, assertCurrent)
+      if (this.hasPendingApprovalForThread(threadId!)) {
+        throw new RpcError('CODEX_THREAD_BUSY', 'Resolve pending CodeX approvals before changing permissions.')
+      }
+      return this.changeThreadPermission(connectionId, threadId!, call.params, allowedThread!, assertCurrent)
     }
 
     if (call.method === 'thread/read') {
@@ -466,7 +600,7 @@ export class CodexRemoteDomain {
           this.pruneBufferedFramesAgainstHistory(threadId!, thread, watermark)
         }
       }
-      return result
+      return sanitizeCodexThreadReadResult(result)
     }
     if (call.method === 'thread/unsubscribe') {
       const bridge = this.peers.get(connectionId)
@@ -480,6 +614,14 @@ export class CodexRemoteDomain {
     let previousOwner: ActiveTurnOwner | undefined
     let claimedOwner: ActiveTurnOwner | undefined
     if (isThreadMutation(call.method) && threadId !== undefined) {
+      if (call.method === 'turn/start' && this.hasPendingApprovalForThread(threadId)) {
+        const currentOwner = this.turnOwners.get(threadId)
+        const peerDeviceId = this.peerDeviceIds.get(connectionId) ?? connectionId
+        if (currentOwner !== undefined && currentOwner.connectionId !== connectionId && currentOwner.peerDeviceId !== peerDeviceId) {
+          throw new RpcError('CODEX_TURN_OWNED', 'Another Remote connection owns the active Codex turn.')
+        }
+        throw new RpcError('CODEX_THREAD_BUSY', 'Resolve pending CodeX approvals before starting a new turn.')
+      }
       const claim = this.claimTurn(
         threadId,
         connectionId,
@@ -489,6 +631,9 @@ export class CodexRemoteDomain {
       claimed = claim.claimed
       previousOwner = claim.previous
       claimedOwner = this.turnOwners.get(threadId)
+      if (call.method === 'turn/interrupt') {
+        this.declineApprovalsForThreadSync(threadId)
+      }
     }
     const finishStart = call.method === 'turn/start' && threadId !== undefined
       ? this.threadLifecycle.starting(threadId)
@@ -507,6 +652,7 @@ export class CodexRemoteDomain {
               ...permission.params,
               ...(allowedThread.cwd === undefined ? {} : { cwd: allowedThread.cwd }),
               ...codexThreadPermissionParams(permission),
+              excludeTurns: true,
             }
         : call.method === 'turn/start'
           ? {
@@ -515,6 +661,10 @@ export class CodexRemoteDomain {
               ...codexTurnPermissionParams(permission, allowedThread?.cwd),
             }
           : permission.params
+      if (call.method === 'turn/start' && threadId !== undefined) {
+        await raceTurnStarting(this.turnDiff, `codex:${threadId}`)
+        assertCurrent()
+      }
       let result: unknown
       try {
         result = await this.callUpstream(call.method, upstreamParams)
@@ -550,8 +700,11 @@ export class CodexRemoteDomain {
         }
       }
       if (call.method === 'turn/start' && threadId !== undefined) {
-        this.rememberTurnId(threadId, connectionId, extractTurnId(result))
+        const startedTurnId = extractTurnId(result)
+        this.rememberTurnId(threadId, connectionId, startedTurnId)
         this.armTurnWatchdog(threadId)
+        this.attention?.onSessionRunning(this.attentionSessionInfo(threadId))
+        this.turnDiff?.onTurnStarted(`codex:${threadId}`, startedTurnId)
         if (call.params.permissionPreset !== undefined) {
           await this.publishPermission(threadId, codexTurnPermissionParams(permission, allowedThread?.cwd))
         }
@@ -560,25 +713,67 @@ export class CodexRemoteDomain {
     } catch (error) {
       finishStart?.(errorCode(error) === 'CODEX_REQUEST_TIMEOUT')
       if (claimed && threadId !== undefined && this.turnOwners.get(threadId) === claimedOwner) {
-        if (previousOwner === undefined) this.turnOwners.delete(threadId)
-        else this.turnOwners.set(threadId, previousOwner)
-        if (previousOwner === undefined) this.clearTurnWatchdog(threadId)
+        if (previousOwner === undefined) {
+          this.turnOwners.delete(threadId)
+          this.clearTurnWatchdog(threadId)
+          if (call.method === 'turn/start') {
+            this.turnDiff?.onTurnEnded(`codex:${threadId}`, 'failed')
+          }
+        } else {
+          this.turnOwners.set(threadId, previousOwner)
+        }
       }
       throw mapAppServerError(error)
     }
   }
 
   async respond(connectionId: string, input: unknown): Promise<{ resolved: true }> {
-    await this.expireApprovals()
+    if (!this.peers.has(connectionId)) {
+      throw new RpcError('CODEX_CONNECTION_CLOSED', 'The Codex connection is closed.')
+    }
     const params = parseRespond(input)
     const approval = this.approvals.get(params.requestHandle)
-    if (approval === undefined || approval.connectionId !== connectionId) {
+    if (approval === undefined) {
       throw new RpcError('CODEX_APPROVAL_NOT_FOUND', 'The Codex approval is missing, expired, or belongs to another connection.')
     }
-    this.approvals.delete(params.requestHandle)
+    if (approval.expiresAt <= Date.now()) {
+      this.deleteApproval(params.requestHandle)
+      this.scheduleApprovalExpiry()
+      this.attention?.onInteractionResolved(codexApprovalItemId(params.requestHandle))
+      const staleAppServer = this.appServer
+      void staleAppServer?.respond(approval.upstreamId, { decision: 'decline' }).catch(() => undefined)
+      void this.threadLifecycle.retry(approval.threadId)
+      throw new RpcError('CODEX_APPROVAL_NOT_FOUND', 'The Codex approval is missing, expired, or belongs to another connection.')
+    }
+    if (approval.ownerConnectionId !== null && approval.ownerConnectionId !== connectionId) {
+      throw new RpcError('CODEX_APPROVAL_NOT_FOUND', 'The Codex approval is missing, expired, or belongs to another connection.')
+    }
+    if (approval.ownerConnectionId === null) {
+      const turnOwner = this.turnOwners.get(approval.threadId)
+      if (turnOwner !== undefined && turnOwner.connectionId !== connectionId && this.peers.has(turnOwner.connectionId)) {
+        throw new RpcError('CODEX_THREAD_BUSY', 'Another Remote connection owns the active Codex turn.')
+      }
+    }
+    const appServer = this.requireAppServer()
+    // True single-assignment: synchronously remove BEFORE the first await so
+    // concurrent responses or expiry timers can never double-send upstream.
+    this.deleteApproval(params.requestHandle)
     this.scheduleApprovalExpiry()
-    await this.requireAppServer().respond(approval.upstreamId, { decision: params.decision })
-    await this.threadLifecycle.retry(approval.threadId)
+    this.attention?.onInteractionResolved(codexApprovalItemId(params.requestHandle))
+    if (approval.ownerConnectionId === null && !this.turnOwners.has(approval.threadId)) {
+      this.turnOwners.set(approval.threadId, {
+        connectionId,
+        peerDeviceId: this.peerDeviceIds.get(connectionId) ?? connectionId,
+      })
+    }
+    if (!this.hasPendingApprovalForThread(approval.threadId) && this.turnOwners.has(approval.threadId)) {
+      this.armTurnWatchdog(approval.threadId)
+    }
+    try {
+      await appServer.respond(approval.upstreamId, { decision: params.decision })
+    } finally {
+      await this.threadLifecycle.retry(approval.threadId)
+    }
     return { resolved: true }
   }
 
@@ -594,12 +789,26 @@ export class CodexRemoteDomain {
       this.clearTurnWatchdog(threadId)
     }
     const appServer = this.appServer
-    const pending = [...this.approvals.entries()].filter(([, approval]) => approval.connectionId === connectionId)
+    const pending = [...this.approvals.entries()].filter(([, approval]) => approval.ownerConnectionId === connectionId)
+    const toDecline: PendingApproval[] = []
     for (const [handle, approval] of pending) {
-      this.approvals.delete(handle)
-      await appServer?.respond(approval.upstreamId, { decision: 'decline' }).catch(() => undefined)
+      if (this.detachedApprovalGraceMs > 0 && this.detachedApprovalBudget.tryAcquire(codexDetachedBudgetKey(handle))) {
+        const detachedExpiresAt = Date.now() + this.detachedApprovalGraceMs
+        approval.ownerConnectionId = null
+        approval.detachedExpiresAt = detachedExpiresAt
+        approval.expiresAt = detachedExpiresAt
+        this.attention?.onInteractionDetached(codexApprovalItemId(handle), detachedExpiresAt)
+      } else {
+        this.deleteApproval(handle)
+        this.attention?.onInteractionResolved(codexApprovalItemId(handle))
+        toDecline.push(approval)
+      }
     }
     this.scheduleApprovalExpiry()
+    for (const approval of toDecline) {
+      await appServer?.respond(approval.upstreamId, { decision: 'decline' }).catch(() => undefined)
+      if (!threadIds.has(approval.threadId)) void this.threadLifecycle.retry(approval.threadId)
+    }
     await Promise.allSettled([...threadIds].map(threadId => this.releaseThread(threadId)))
   }
 
@@ -628,9 +837,17 @@ export class CodexRemoteDomain {
       this.permissionPresets.clear()
       this.recentFrames.clear()
       this.knownThreadPromises.clear()
+      const pendingOnReconfigure = [...this.approvals.values()]
       this.approvals.clear()
+      this.detachedApprovalBudget.releasePrefix('codex:')
       if (this.approvalExpiryTimer !== undefined) clearTimeout(this.approvalExpiryTimer)
       this.approvalExpiryTimer = undefined
+      this.attention?.onBackendCleared('codex')
+      const reconfigureServer = this.appServer
+      if (pendingOnReconfigure.length > 0 && reconfigureServer !== undefined) {
+        await Promise.allSettled(pendingOnReconfigure.map(approval =>
+          reconfigureServer.respond(approval.upstreamId, { decision: 'decline' })))
+      }
       await this.disposeAppServer(this.appServer)
       this.inboundChains.clear()
       this.pendingRequestThreads.clear()
@@ -656,6 +873,17 @@ export class CodexRemoteDomain {
     this.state = this.config.enabled ? 'unavailable' : 'disabled'
     if (this.restartTimer !== undefined) clearTimeout(this.restartTimer)
     this.restartTimer = undefined
+    if (this.approvalExpiryTimer !== undefined) clearTimeout(this.approvalExpiryTimer)
+    this.approvalExpiryTimer = undefined
+    const pendingOnClose = [...this.approvals.values()]
+    this.approvals.clear()
+    this.detachedApprovalBudget.releasePrefix('codex:')
+    this.attention?.onBackendCleared('codex')
+    const closingServer = this.appServer
+    if (pendingOnClose.length > 0 && closingServer !== undefined) {
+      await Promise.allSettled(pendingOnClose.map(approval =>
+        closingServer.respond(approval.upstreamId, { decision: 'decline' })))
+    }
     for (const bridge of [...this.peers.values()]) await bridge.closeAll()
     this.peers.clear()
     this.peerDeviceIds.clear()
@@ -663,9 +891,7 @@ export class CodexRemoteDomain {
     this.turnOwners.clear()
     this.permissionPresets.clear()
     this.recentFrames.clear()
-    if (this.approvalExpiryTimer !== undefined) clearTimeout(this.approvalExpiryTimer)
-    this.approvalExpiryTimer = undefined
-    this.approvals.clear()
+    this.threadMeta.clear()
     this.inboundChains.clear()
     this.pendingRequestThreads.clear()
     this.unsubscribeInbound?.()
@@ -745,8 +971,10 @@ export class CodexRemoteDomain {
     this.permissionPresets.clear()
     this.recentFrames.clear()
     this.approvals.clear()
+    this.detachedApprovalBudget.releasePrefix('codex:')
     if (this.approvalExpiryTimer !== undefined) clearTimeout(this.approvalExpiryTimer)
     this.approvalExpiryTimer = undefined
+    this.attention?.onBackendCleared('codex')
     await Promise.all([...this.peers.values()].map(peer => peer.failStreams('failed')))
     if (this.closed || generation !== this.lifecycleGeneration) return
     await this.disposeAppServer(appServer)
@@ -815,8 +1043,16 @@ export class CodexRemoteDomain {
     if (threadId !== undefined && (message.method === 'thread/goal/updated' || message.method === 'thread/goal/cleared')) {
       const active = message.method !== 'thread/goal/cleared'
         && (!isRecord(message.params) || goalRetainsThread(message.params.goal, threadId))
-      this.threadGoals.set(threadId, { active })
+      const goal = isRecord(message.params) ? message.params.goal : undefined
+      const goalActive = message.method === 'thread/goal/cleared' ? false : isActiveGoal(goal, threadId)
+      this.threadGoals.set(threadId, { active, goalActive })
       void this.threadLifecycle.retry(threadId)
+      await this.publishToThread(threadId, { method: 'dsh/goalStatus', params: { threadId, goalActive } }, receivedAt)
+      return
+    }
+    if (message.method === 'thread/name/updated' && threadId !== undefined && isRecord(message.params)) {
+      const name = typeof message.params.name === 'string' ? message.params.name : undefined
+      if (name !== undefined && name.trim().length > 0) this.rememberThreadMeta(threadId, { name })
     }
     if (message.method === 'thread/settings/updated' && threadId !== undefined) {
       this.rememberPermission(threadId, message.params)
@@ -826,13 +1062,34 @@ export class CodexRemoteDomain {
       this.permissionPresets.delete(threadId)
       this.turnOwners.delete(threadId)
       this.clearTurnWatchdog(threadId)
+      this.declineApprovalsForThreadSync(threadId)
       this.threadLifecycle.closed(threadId)
+      this.attention?.onSessionRemoved('codex', `codex:${threadId}`)
       if (!releasing) this.recentFrames.delete(threadId)
     }
+    const sanitizedParams = sanitizeCodexInboundParams(message.method, message.params)
     if (message.method === 'turn/completed' && threadId !== undefined) {
       this.turnOwners.delete(threadId)
       this.clearTurnWatchdog(threadId)
       this.threadLifecycle.active(threadId, false)
+      const turn = isRecord(sanitizedParams) && isRecord(sanitizedParams.turn) ? sanitizedParams.turn : undefined
+      const turnId = extractTurnId(sanitizedParams)
+      const turnStatus = typeof turn?.status === 'string' ? turn.status : undefined
+      if (turnStatus === 'interrupted' || turnStatus === 'cancelled' || turnStatus === 'canceled' || turnStatus === 'aborted') {
+        this.turnDiff?.onTurnEnded(`codex:${threadId}`, 'stopped', turnId)
+        this.attention?.onSessionCancelled('codex', `codex:${threadId}`)
+      } else {
+        const failed = turnStatus === 'failed'
+        this.turnDiff?.onTurnEnded(`codex:${threadId}`, failed ? 'failed' : 'completed', turnId)
+        const errorMessage = failed && isRecord(turn?.error) && typeof turn.error.message === 'string'
+          ? turn.error.message
+          : undefined
+        this.attention?.onSessionCompleted({
+          ...this.attentionSessionInfo(threadId),
+          failed,
+          ...(errorMessage === undefined ? {} : { summary: errorMessage }),
+        })
+      }
     }
     if (message.method === 'thread/status/changed' && threadId !== undefined
       && isTerminalThreadStatus(message.params)) {
@@ -840,15 +1097,21 @@ export class CodexRemoteDomain {
       // Thread status and omit turn/completed. Release the Host-side writer
       // lease as soon as the authoritative status is no longer active, or a
       // later Prompt can be rejected as owned by a dead connection.
+      const wasActive = this.turnOwners.has(threadId) || this.threadLifecycle.isActive(threadId)
       this.turnOwners.delete(threadId)
       this.clearTurnWatchdog(threadId)
-      for (const [handle, approval] of this.approvals) {
-        if (approval.threadId !== threadId) continue
-        this.approvals.delete(handle)
-        void this.appServer?.respond(approval.upstreamId, { decision: 'decline' }).catch(() => undefined)
-      }
-      this.scheduleApprovalExpiry()
+      this.declineApprovalsForThreadSync(threadId)
       this.threadLifecycle.active(threadId, false)
+      if (wasActive) {
+        const statusType = isRecord(message.params) && isRecord(message.params.status) && typeof message.params.status.type === 'string'
+          ? message.params.status.type
+          : undefined
+        const failed = statusType === 'systemError' || statusType === 'failed'
+        this.turnDiff?.onTurnEnded(`codex:${threadId}`, failed ? 'failed' : 'stopped')
+        if (failed) {
+          this.attention?.onSessionCompleted({ ...this.attentionSessionInfo(threadId), failed: true })
+        }
+      }
     }
     if (message.method === 'turn/started' && threadId !== undefined) {
       this.threadLifecycle.active(threadId, true)
@@ -858,6 +1121,10 @@ export class CodexRemoteDomain {
         this.turnOwners.set(threadId, { ...owner, ...(turnId === undefined ? {} : { turnId }) })
       }
       this.armTurnWatchdog(threadId)
+      this.attention?.onSessionRunning(this.attentionSessionInfo(threadId))
+      // Remote-initiated `turn/start` already awaited `raceTurnStarting` above; desktop/external
+      // CodeX turns have no pre-dispatch hook so `turn/started` captures a best-effort baseline.
+      this.turnDiff?.onTurnStarted(`codex:${threadId}`, turnId)
     }
     if (message.method === 'thread/status/changed' && threadId !== undefined
       && isRecord(message.params) && isRecord(message.params.status) && message.params.status.type === 'active') {
@@ -884,8 +1151,40 @@ export class CodexRemoteDomain {
     if (this.turnOwners.has(threadId)) this.armTurnWatchdog(threadId)
     await this.publishToThread(threadId, {
       method: message.method,
-      params: message.params,
+      params: sanitizedParams,
     }, receivedAt)
+  }
+
+  /** Synthesize live pending approvals for a newly attached stream without polluting `recentFrames`. */
+  async deliverPendingApprovals(
+    connectionId: string,
+    streamId: string,
+    threadId: string,
+  ): Promise<void> {
+    const peer = this.peers.get(connectionId)
+    if (peer === undefined) return
+    const expired = this.expireApprovalsSync()
+    if (expired.length > 0) {
+      const appServer = this.appServer
+      for (const approval of expired) {
+        void appServer?.respond(approval.upstreamId, { decision: 'decline' }).catch(() => undefined)
+        void this.threadLifecycle.retry(approval.threadId)
+      }
+    }
+    const turnOwner = this.turnOwners.get(threadId)
+    const ownedByOtherLivePeer = turnOwner !== undefined
+      && turnOwner.connectionId !== connectionId
+      && this.peers.has(turnOwner.connectionId)
+    const liveApprovals = [...this.approvals.values()].filter(approval =>
+      approval.threadId === threadId
+      && (approval.ownerConnectionId === connectionId
+        || (approval.ownerConnectionId === null && !ownedByOtherLivePeer)))
+    for (const approval of liveApprovals) {
+      await peer.publishReplayFrame(streamId, {
+        method: approval.method,
+        params: approval.params,
+      })
+    }
   }
 
   /** Replay buffered real-time frames missed while no stream was subscribed. */
@@ -947,9 +1246,13 @@ export class CodexRemoteDomain {
 
   private async publishToThread(
     threadId: string,
-    frame: { method: string; params: unknown },
+    rawFrame: { method: string; params: unknown },
     receivedAt = Date.now(),
   ): Promise<void> {
+    const frame = {
+      method: rawFrame.method,
+      params: sanitizeCodexInboundParams(rawFrame.method, rawFrame.params),
+    }
     const subscribers = [...this.peers.values()].filter(peer => peer.hasThreadSubscription(threadId))
     if (subscribers.length === 0) {
       this.bufferFrame(threadId, frame, receivedAt)
@@ -1117,11 +1420,19 @@ export class CodexRemoteDomain {
   }
 
   private async changeThreadPermission(
+    connectionId: string,
     threadId: string,
     params: Record<string, unknown>,
     allowed: { thread: Record<string, unknown>; cwd?: string },
     assertCurrent: () => void,
   ): Promise<unknown> {
+    const assertCanMutate = () => {
+      assertCurrent()
+      const owner = this.turnOwners.get(threadId)
+      if (owner !== undefined && owner.connectionId !== connectionId) {
+        throw new RpcError('CODEX_THREAD_BUSY', 'Another Remote client is writing to this CodeX thread.')
+      }
+    }
     const permission = codexPermission(params)
     const settings: Record<string, unknown> = {
       ...codexTurnPermissionParams(permission, allowed.cwd),
@@ -1131,10 +1442,10 @@ export class CodexRemoteDomain {
     try {
       // Loaded threads can reject resume or ignore its configuration overrides.
       await this.callUpstream('thread/settings/update', { threadId, ...settings })
-      assertCurrent()
+      assertCanMutate()
       result = { thread: allowed.thread, ...settings, sandbox: settings.sandboxPolicy }
     } catch (error) {
-      assertCurrent()
+      assertCanMutate()
       // Threads created in this App Server process may not be persisted yet;
       // the resume contract rejects them even though the thread is usable.
       // Treating that as a loaded thread keeps new-session permission changes
@@ -1152,19 +1463,19 @@ export class CodexRemoteDomain {
           ...codexThreadPermissionParams(permission),
           excludeTurns: true,
         })
-        assertCurrent()
+        assertCanMutate()
       } catch (resumeError) {
-        assertCurrent()
+        assertCanMutate()
         if (isUnpersistedThreadError(resumeError)) {
           return { thread: allowed.thread, ...settings, sandbox: settings.sandboxPolicy }
         }
         throw resumeError
       }
       await this.assertResultThreadAllowed(result)
-      assertCurrent()
+      assertCanMutate()
       if (codexPermissionPresetFromResponse(result) !== params.permissionPreset) {
         await this.callUpstream('thread/settings/update', { threadId, ...settings })
-        assertCurrent()
+        assertCanMutate()
         result = { ...(isRecord(result) ? result : {}), ...settings, sandbox: settings.sandboxPolicy }
       }
     }
@@ -1193,29 +1504,80 @@ export class CodexRemoteDomain {
     const threadId = extractThreadId(message.params)
     const owner = threadId === undefined ? undefined : this.turnOwners.get(threadId)
     const peer = owner === undefined ? undefined : this.peers.get(owner.connectionId)
-    if (threadId === undefined || owner === undefined || peer === undefined || !peer.hasThreadSubscription(threadId)) {
-      await appServer.respond(message.id, { decision: 'decline' })
+    const hasLiveOwner = threadId !== undefined && owner !== undefined && peer !== undefined && peer.hasThreadSubscription(threadId)
+    if (!hasLiveOwner) {
+      const requestHandle = randomUUID()
+      const canDetach = threadId !== undefined
+        && this.threadLifecycle.isActive(threadId)
+        && this.detachedApprovalGraceMs > 0
+        && this.detachedApprovalBudget.tryAcquire(codexDetachedBudgetKey(requestHandle))
+      if (!canDetach) {
+        await appServer.respond(message.id, { decision: 'decline' })
+        return
+      }
+      const sanitizedParams = sanitizeApprovalParams(message.params, requestHandle)
+      const detachedExpiresAt = Date.now() + this.detachedApprovalGraceMs
+      this.approvals.set(requestHandle, {
+        upstreamId: message.id,
+        ownerConnectionId: null,
+        threadId,
+        method: message.method,
+        params: sanitizedParams,
+        expiresAt: detachedExpiresAt,
+        detachedExpiresAt,
+      })
+      this.clearTurnWatchdog(threadId)
+      this.scheduleApprovalExpiry()
+      this.attention?.onInteractionPending({
+        ...this.attentionSessionInfo(threadId),
+        id: codexApprovalItemId(requestHandle),
+        status: 'waiting_approval',
+        detachedExpiresAt,
+        ...(codexApprovalSummary(message.method, message.params) === undefined
+          ? {}
+          : { summary: codexApprovalSummary(message.method, message.params) }),
+      })
       return
     }
     const requestHandle = randomUUID()
+    const sanitizedParams = sanitizeApprovalParams(message.params, requestHandle)
     this.approvals.set(requestHandle, {
       upstreamId: message.id,
-      connectionId: owner.connectionId,
+      ownerConnectionId: owner.connectionId,
       threadId,
       method: message.method,
+      params: sanitizedParams,
       expiresAt: Date.now() + APPROVAL_TTL_MS,
     })
+    // Pause silence watchdog while approval is pending so failSilentTurn never
+    // kills an active approval mid-wait.
+    this.clearTurnWatchdog(threadId)
     this.scheduleApprovalExpiry()
-    this.armTurnWatchdog(threadId)
+    this.attention?.onInteractionPending({
+      ...this.attentionSessionInfo(threadId),
+      id: codexApprovalItemId(requestHandle),
+      status: 'waiting_approval',
+      ...(codexApprovalSummary(message.method, message.params) === undefined
+        ? {}
+        : { summary: codexApprovalSummary(message.method, message.params) }),
+    })
     try {
       await peer.publishInbound(threadId, {
         method: message.method,
-        params: sanitizeApprovalParams(message.params, requestHandle),
+        params: sanitizedParams,
       })
     } catch (error) {
-      this.approvals.delete(requestHandle)
-      this.scheduleApprovalExpiry()
-      await appServer.respond(message.id, { decision: 'decline' }).catch(() => undefined)
+      const current = this.approvals.get(requestHandle)
+      if (current !== undefined && current.ownerConnectionId === owner.connectionId) {
+        this.deleteApproval(requestHandle)
+        this.scheduleApprovalExpiry()
+        this.attention?.onInteractionResolved(codexApprovalItemId(requestHandle))
+        if (!this.hasPendingApprovalForThread(threadId) && this.turnOwners.has(threadId)) {
+          this.armTurnWatchdog(threadId)
+        }
+        await appServer.respond(message.id, { decision: 'decline' }).catch(() => undefined)
+        await this.threadLifecycle.retry(threadId)
+      }
       throw error
     }
   }
@@ -1251,8 +1613,13 @@ export class CodexRemoteDomain {
     return { thread, ...(typeof thread.cwd === 'string' && thread.cwd.length > 0 ? { cwd: thread.cwd } : {}) }
   }
 
-  private async readThreadForHistory(connectionId: string, threadId: string): Promise<Record<string, unknown>> {
+  private async readThreadForHistory(
+    connectionId: string,
+    threadId: string,
+    onAuthorized?: () => void,
+  ): Promise<Record<string, unknown>> {
     const { thread: metadata } = await this.readKnownThread(threadId)
+    onAuthorized?.()
     try {
       return { ...metadata, turns: await this.readThreadTurns(connectionId, threadId, 'full') }
     } catch (fullError) {
@@ -1501,23 +1868,109 @@ export class CodexRemoteDomain {
     const matches = this.findMatchingApprovals(params)
     if (matches.length === 0) return matches
     for (const match of matches) {
-      this.approvals.delete(match.handle)
+      this.deleteApproval(match.handle)
+      this.attention?.onInteractionResolved(codexApprovalItemId(match.handle))
       void this.threadLifecycle.retry(match.threadId)
     }
     this.scheduleApprovalExpiry()
     return matches
   }
 
-  private async expireApprovals(): Promise<void> {
+  private expireApprovalsSync(): PendingApproval[] {
     const now = Date.now()
-    const appServer = this.appServer
-    for (const [handle, approval] of this.approvals) {
+    const expired: PendingApproval[] = []
+    for (const [handle, approval] of [...this.approvals.entries()]) {
       if (approval.expiresAt > now) continue
-      this.approvals.delete(handle)
+      // True single-assignment: delete synchronously before any await.
+      this.deleteApproval(handle)
+      this.attention?.onInteractionResolved(codexApprovalItemId(handle))
+      expired.push(approval)
+    }
+    if (expired.length > 0) {
+      this.scheduleApprovalExpiry()
+      for (const approval of expired) {
+        if (!this.hasPendingApprovalForThread(approval.threadId) && this.turnOwners.has(approval.threadId)) {
+          this.armTurnWatchdog(approval.threadId)
+        }
+      }
+    }
+    return expired
+  }
+
+  private async expireApprovals(): Promise<void> {
+    const appServer = this.appServer
+    const expired = this.expireApprovalsSync()
+    for (const approval of expired) {
       await appServer?.respond(approval.upstreamId, { decision: 'decline' }).catch(() => undefined)
+      // Must NOT await retry() here: expireApprovals() runs inside inboundChains,
+      // and retry() waits for thread/closed arriving on the same thread chain.
       void this.threadLifecycle.retry(approval.threadId)
     }
+  }
+
+  private declineApprovalsForThreadSync(threadId: string): void {
+    const removed: PendingApproval[] = []
+    for (const [handle, approval] of [...this.approvals.entries()]) {
+      if (approval.threadId !== threadId) continue
+      this.deleteApproval(handle)
+      this.attention?.onInteractionResolved(codexApprovalItemId(handle))
+      removed.push(approval)
+    }
+    if (removed.length === 0) return
     this.scheduleApprovalExpiry()
+    const appServer = this.appServer
+    for (const approval of removed) {
+      void appServer?.respond(approval.upstreamId, { decision: 'decline' }).catch(() => undefined)
+    }
+    void this.threadLifecycle.retry(threadId)
+  }
+
+  private deleteApproval(handle: string): boolean {
+    const removed = this.approvals.delete(handle)
+    this.detachedApprovalBudget.release(codexDetachedBudgetKey(handle))
+    return removed
+  }
+
+  private hasPendingApprovalForThread(threadId: string): boolean {
+    for (const approval of this.approvals.values()) {
+      if (approval.threadId === threadId) return true
+    }
+    return false
+  }
+
+  private rememberThreadMeta(threadId: string, thread: Record<string, unknown> | undefined, cwd?: string): void {
+    const prev = this.threadMeta.get(threadId)
+    const rawTitle = typeof thread?.name === 'string' && thread.name.trim().length > 0
+      ? thread.name.trim()
+      : typeof thread?.preview === 'string' && thread.preview.trim().length > 0
+        ? thread.preview.trim()
+        : undefined
+    const resolvedCwd = cwd ?? (typeof thread?.cwd === 'string' && thread.cwd.length > 0 ? thread.cwd : undefined)
+    const next = {
+      title: rawTitle ?? prev?.title,
+      cwd: resolvedCwd ?? prev?.cwd,
+    }
+    if (next.title === undefined && next.cwd === undefined) return
+    this.threadMeta.delete(threadId)
+    this.threadMeta.set(threadId, next)
+    while (this.threadMeta.size > MAX_THREAD_META_ENTRIES) {
+      const oldest = this.threadMeta.keys().next().value
+      if (oldest === undefined) break
+      this.threadMeta.delete(oldest)
+    }
+  }
+
+  private attentionSessionInfo(threadId: string) {
+    const meta = this.threadMeta.get(threadId)
+    const workspaceLabel = meta?.cwd === undefined ? undefined : (basename(meta.cwd) || meta.cwd)
+    return {
+      backend: 'codex' as const,
+      mode: 'agent' as const,
+      sessionId: `codex:${threadId}`,
+      ...(meta?.title === undefined ? {} : { sessionTitle: meta.title }),
+      ...(meta?.cwd === undefined ? {} : { workspaceId: `codex:cwd:${meta.cwd}` }),
+      ...(workspaceLabel === undefined ? {} : { workspaceLabel }),
+    }
   }
 
   private scheduleApprovalExpiry(): void {
@@ -1536,6 +1989,10 @@ export class CodexRemoteDomain {
 
   private armTurnWatchdog(threadId: string): void {
     if (this.closed || this.turnSilenceTimeoutMs <= 0 || !this.turnOwners.has(threadId)) return
+    if (this.hasPendingApprovalForThread(threadId)) {
+      this.clearTurnWatchdog(threadId)
+      return
+    }
     this.clearTurnWatchdog(threadId)
     const timer = setTimeout(() => {
       this.turnWatchdogs.delete(threadId)
@@ -1565,16 +2022,18 @@ export class CodexRemoteDomain {
    * leave the forever-"thinking" state.
    */
   private async failSilentTurn(threadId: string): Promise<void> {
+    if (this.hasPendingApprovalForThread(threadId)) return
     const owner = this.turnOwners.get(threadId)
     this.clearTurnWatchdog(threadId)
     if (owner === undefined || this.closed) return
     this.turnOwners.delete(threadId)
-    for (const [handle, approval] of this.approvals) {
-      if (approval.threadId !== threadId) continue
-      this.approvals.delete(handle)
-      void this.appServer?.respond(approval.upstreamId, { decision: 'decline' }).catch(() => undefined)
-    }
-    this.scheduleApprovalExpiry()
+    this.declineApprovalsForThreadSync(threadId)
+    this.turnDiff?.onTurnEnded(`codex:${threadId}`, 'failed', owner.turnId)
+    this.attention?.onSessionCompleted({
+      ...this.attentionSessionInfo(threadId),
+      failed: true,
+      summary: TURN_SILENCE_MESSAGE,
+    })
     const turn = {
       id: owner.turnId ?? `silence:${threadId}`,
       status: 'failed',
@@ -1728,8 +2187,17 @@ export class CodexRemoteDomain {
     try {
       const canonical = await realpath(resolve(path))
       if (!(await stat(canonical)).isDirectory()) throw new Error('not a directory')
+      await assertAllowedWorkspacePath(path, {
+        invalidCode: 'CODEX_PATH_NOT_ALLOWED',
+        deniedCode: 'CODEX_PATH_NOT_ALLOWED',
+      })
+      await assertAllowedWorkspacePath(canonical, {
+        invalidCode: 'CODEX_PATH_NOT_ALLOWED',
+        deniedCode: 'CODEX_PATH_NOT_ALLOWED',
+      })
       return canonical
-    } catch {
+    } catch (error) {
+      if (error instanceof RpcError) throw error
       throw new RpcError('CODEX_PATH_NOT_ALLOWED', 'The CodeX project directory must be an existing absolute directory.')
     }
   }
@@ -2031,10 +2499,10 @@ function sanitizeProjectList(result: unknown): unknown {
   }
 }
 
-function sanitizeProjectCreate(result: unknown): unknown {
+function sanitizeProjectResponse(result: unknown): unknown {
   const project = isRecord(result) ? sanitizeProject(result.project) : undefined
   if (project === undefined) {
-    throw new RpcError('CODEX_INVALID_RESPONSE', 'Codex App Server returned an invalid created project.')
+    throw new RpcError('CODEX_INVALID_RESPONSE', 'Codex App Server returned an invalid project.')
   }
   return { project }
 }
@@ -2087,6 +2555,10 @@ function extractThreadId(params: unknown): string | undefined {
   if (isRecord(params.thread) && typeof params.thread.id === 'string') return params.thread.id
   if (isRecord(params.turn) && typeof params.turn.threadId === 'string') return params.turn.threadId
   return undefined
+}
+
+function isActiveGoal(goal: unknown, threadId: string): boolean {
+  return isRecord(goal) && goal.threadId === threadId && goal.status === 'active'
 }
 
 function goalRetainsThread(goal: unknown, threadId: string): boolean {
@@ -2172,15 +2644,171 @@ function sanitizeApprovalParams(params: unknown, requestHandle: string): unknown
   return safe
 }
 
+function codexApprovalSummary(
+  method: 'item/commandExecution/requestApproval' | 'item/fileChange/requestApproval',
+  params: unknown,
+): string | undefined {
+  if (isRecord(params)) {
+    if (typeof params.command === 'string' && params.command.trim().length > 0) return params.command.trim()
+    if (typeof params.reason === 'string' && params.reason.trim().length > 0) return params.reason.trim()
+    if (typeof params.path === 'string' && params.path.trim().length > 0) return params.path.trim()
+  }
+  return method === 'item/fileChange/requestApproval' ? 'File change approval' : 'Command execution approval'
+}
+
 function mapAppServerError(error: unknown): Error {
   if (error instanceof RpcError) return error
   if (error instanceof CodexAppServerError) {
     if (error.code === 'CODEX_UPSTREAM_ERROR' && isActiveWriterMessage(error.message)) {
       return new RpcError('CODEX_THREAD_BUSY', 'The selected CodeX thread is already active in another CodeX client.')
     }
-    return new RpcError(error.code, error.message, undefined, error.code === 'CODEX_REQUEST_TIMEOUT')
+    const mapped = new RpcError(error.code, error.message, undefined, error.code === 'CODEX_REQUEST_TIMEOUT')
+    if (error.code === 'CODEX_UPSTREAM_ERROR') {
+      propagateSessionUpstreamFailure(mapped, error)
+    }
+    return mapped
   }
   return new RpcError('CODEX_UPSTREAM_ERROR', 'Codex App Server could not complete the request.')
+}
+
+function sanitizeCodexThreadReadResult(result: unknown): unknown {
+  if (!isRecord(result) || !isRecord(result.thread) || !Array.isArray(result.thread.turns)) {
+    return result
+  }
+  return {
+    ...result,
+    thread: {
+      ...result.thread,
+      turns: result.thread.turns.map(rawTurn => sanitizeCodexTurn(rawTurn)),
+    },
+  }
+}
+
+function sanitizeCodexInboundParams(method: string, params: unknown): unknown {
+  if (!isRecord(params)) return params
+  if (method === 'turn/completed' && isRecord(params.turn)) {
+    return {
+      ...params,
+      turn: sanitizeCodexTurn(params.turn),
+    }
+  }
+  if ((method === 'item/completed' || method === 'item/started') && isRecord(params.item) && params.item.type === 'error') {
+    return {
+      ...params,
+      item: sanitizeCodexErrorItem(params.item),
+    }
+  }
+  return params
+}
+
+function sanitizeCodexTurn(rawTurn: unknown): unknown {
+  if (!isRecord(rawTurn)) return rawTurn
+  const hasError = rawTurn.error !== undefined && rawTurn.error !== null
+  const sanitizedError = hasError ? sanitizeCodexTurnError(rawTurn.error) : undefined
+  const items = Array.isArray(rawTurn.items)
+    ? rawTurn.items.map(item => (isRecord(item) && item.type === 'error' ? sanitizeCodexErrorItem(item) : item))
+    : undefined
+  if (!hasError && items === undefined) return rawTurn
+  return {
+    ...rawTurn,
+    ...(hasError ? { error: sanitizedError } : {}),
+    ...(items !== undefined ? { items } : {}),
+  }
+}
+
+const CODEX_ERROR_ITEM_EXPLICIT_KEYS = new Set([
+  'id',
+  'type',
+  'status',
+  'createdAt',
+  'updatedAt',
+  'text',
+  'message',
+  'content',
+  'summary',
+  'output',
+  'aggregatedOutput',
+  'error',
+])
+
+function sanitizeCodexErrorDisplayText(raw: string): string {
+  const safe = redactDiagnosticText(raw)
+  return safe.length > 0 ? safe : 'CodeX reported an error.'
+}
+
+function sanitizeCodexErrorItem(item: Record<string, unknown>): Record<string, unknown> {
+  const next: Record<string, unknown> = { type: 'error' }
+  if (typeof item.id === 'string') next.id = item.id
+  if (typeof item.status === 'string') next.status = item.status
+  for (const timeKey of ['createdAt', 'updatedAt'] as const) {
+    const value = item[timeKey]
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      next[timeKey] = value
+    } else if (typeof value === 'string') {
+      const safeTime = redactDiagnosticText(value)
+      if (safeTime.length > 0) next[timeKey] = safeTime
+    }
+  }
+  for (const textKey of ['text', 'message', 'output', 'aggregatedOutput'] as const) {
+    const value = item[textKey]
+    if (typeof value === 'string') {
+      next[textKey] = sanitizeCodexErrorDisplayText(value)
+    }
+  }
+  if (typeof item.content === 'string') {
+    next.content = sanitizeCodexErrorDisplayText(item.content)
+  } else if (Array.isArray(item.content)) {
+    next.content = item.content.flatMap<string | Record<string, unknown>>(part => {
+      if (typeof part === 'string') {
+        return [sanitizeCodexErrorDisplayText(part)]
+      }
+      if (!isRecord(part)) return []
+      const sanitizedPart: Record<string, unknown> = {}
+      if (typeof part.type === 'string') sanitizedPart.type = part.type
+      for (const partKey of ['text', 'content', 'message'] as const) {
+        if (typeof part[partKey] === 'string') {
+          sanitizedPart[partKey] = sanitizeCodexErrorDisplayText(part[partKey])
+        }
+      }
+      return Object.keys(sanitizedPart).length > 0 ? [sanitizedPart] : []
+    })
+  }
+  if (Array.isArray(item.summary)) {
+    next.summary = item.summary
+      .filter((entry): entry is string => typeof entry === 'string')
+      .map(entry => redactDiagnosticText(entry))
+      .filter(entry => entry.length > 0)
+  }
+  if (item.error !== undefined && item.error !== null) {
+    next.error = sanitizeCodexTurnError(item.error)
+  }
+  const extra: Record<string, unknown> = {}
+  let hasExtra = false
+  for (const key of Object.keys(item)) {
+    if (CODEX_ERROR_ITEM_EXPLICIT_KEYS.has(key)) continue
+    Object.defineProperty(extra, key, {
+      value: item[key],
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    })
+    hasExtra = true
+  }
+  if (hasExtra) {
+    const projectedExtra = projectSessionUpstreamFailure(extra)
+    if (projectedExtra !== undefined) {
+      for (const key of Object.keys(projectedExtra)) {
+        if (Object.prototype.hasOwnProperty.call(next, key)) continue
+        Object.defineProperty(next, key, {
+          value: projectedExtra[key],
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        })
+      }
+    }
+  }
+  return next
 }
 
 function errorCode(error: unknown): string {
@@ -2269,4 +2897,8 @@ function isUnmaterializedThreadError(error: unknown): boolean {
 
 function isRetryableCodexStartError(error: unknown): boolean {
   return !['CODEX_BINARY_UNAVAILABLE', 'CODEX_AUTH_REQUIRED', 'CODEX_CLOSED'].includes(errorCode(error))
+}
+
+function codexDetachedBudgetKey(handle: string): string {
+  return `codex:${handle}`
 }

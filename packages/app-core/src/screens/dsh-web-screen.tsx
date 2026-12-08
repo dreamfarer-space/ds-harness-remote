@@ -1,3 +1,4 @@
+import { strings } from '../locales/i18n'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ActivityIndicator, Modal, Platform, StyleSheet, Text, View } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
@@ -5,6 +6,7 @@ import WebView from 'react-native-webview'
 import { dshWebGrantSchema, type DshWebGrant } from '@dsh-remote/protocol'
 import { useAppStore } from '../state/store'
 import { ErrorBanner, TopBar } from '../ui/components'
+import { spacing } from '../ui/theme'
 import { useTheme } from '../ui/theme-context'
 
 type LanWebSession = DshWebGrant & { close(): Promise<void> }
@@ -37,10 +39,17 @@ export function isFatalDshWebHttpError(
   }
 }
 
-export function DshWebScreen({ rpc, hostName, onClose }: {
+// These replies come from a Host that rejected the open or finished cleaning up.
+const DSH_WEB_OPEN_WITHOUT_LEASE = new Set([
+  'WEB_ENTITLEMENT_REQUIRED', 'MEMBERSHIP_REQUIRED', 'CONNECTION_NOT_FOUND',
+  'LOOPBACK_PORT_DENIED', 'TUNNEL_UNAVAILABLE',
+])
+
+export function DshWebScreen({ rpc, hostName, onClose, port }: {
   rpc: Rpc
   hostName: string
   onClose: () => void
+  port?: number
 }) {
   const chinese = useAppStore(state => state.language)?.startsWith('zh')
   const { colors } = useTheme()
@@ -61,7 +70,7 @@ export function DshWebScreen({ rpc, hostName, onClose }: {
     const openTunnel = () => {
       if (abort.signal.aborted) return
       shouldClose = true
-      void rpc('dsh.web.open', {}, abort.signal).then(
+      void rpc('dsh.web.open', port === undefined ? {} : { port }, abort.signal).then(
         result => {
           if (abort.signal.aborted) return
           try {
@@ -75,9 +84,11 @@ export function DshWebScreen({ rpc, hostName, onClose }: {
             setFailed(true)
           }
         },
-        () => {
+        (error: unknown) => {
           if (abort.signal.aborted) return
-          shouldClose = false
+          // Timeouts and lost responses can leave a lease active on the Host.
+          if (error instanceof Error && 'code' in error && typeof error.code === 'string'
+            && DSH_WEB_OPEN_WITHOUT_LEASE.has(error.code)) shouldClose = false
           setFailed(true)
         },
       )
@@ -85,6 +96,7 @@ export function DshWebScreen({ rpc, hostName, onClose }: {
 
     const startOpen = () => {
       if (abort.signal.aborted) return
+      if (port !== undefined) { openTunnel(); return }
       try {
         local = rpc.openLanWeb?.(() => { if (!abort.signal.aborted) setFailed(true) })
       } catch { setFailed(true); return }
@@ -135,7 +147,7 @@ export function DshWebScreen({ rpc, hostName, onClose }: {
         pendingCloseRef.current = tracked
       }
     }
-  }, [rpc, attempt])
+  }, [rpc, attempt, port])
 
   const retry = () => {
     setFailed(false)
@@ -162,20 +174,22 @@ export function DshWebScreen({ rpc, hostName, onClose }: {
         </form><script>document.forms[0].submit()</script>`,
     }
   }, [grant, grantUrl])
-  const openTitle = chinese ? '打开 DSH Web' : 'Open DSH Web'
+  const openTitle = port === undefined ? strings.dshWeb.open : `Web · ${port}`
   const title = loaded && !failed && grant
     ? `${hostName} · ${'close' in grant ? 'LAN' : 'CF Worker'}`
     : openTitle
   const loadingMessage = grant
-    ? (chinese ? '正在验证访问并加载页面…' : 'Verifying access and loading the page…')
-    : (chinese ? '正在建立 DSH Web 连接…' : 'Establishing the DSH Web connection…')
+    ? strings.dshWeb.verifying
+    : strings.dshWeb.connecting
   return (
     <Modal visible onRequestClose={onClose} animationType="slide">
-      <SafeAreaView style={[styles.fill, { backgroundColor: colors.background }]}>
+      {/* TopBar pads the top inset itself; keeping the top edge here would double it. */}
+      <SafeAreaView edges={['left', 'right', 'bottom']} style={[styles.fill, { backgroundColor: colors.background }]}>
         <TopBar title={title} onBack={onClose} />
         {failed ? <ErrorBanner
           message={chinese ? '无法打开 DSH Web，请重试。' : 'Could not open DSH Web. Please try again.'}
           onRetry={retry}
+          style={styles.errorBanner}
         />
           : <View style={styles.fill}>
               {source && grantUrl && sessionUri && <WebView
@@ -211,6 +225,7 @@ export function DshWebScreen({ rpc, hostName, onClose }: {
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },
+  errorBanner: { marginHorizontal: spacing.lg, marginTop: spacing.sm },
   loading: {
     alignItems: 'center',
     justifyContent: 'center',

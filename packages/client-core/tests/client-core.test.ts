@@ -1,13 +1,15 @@
 import { runScenarios } from '../../../scripts/test-scenarios.mjs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createEvent, createRpcError, createRpcResponse, encodeMessage, REMOTE_COMPACTION_CAPABILITY } from '@dsh-remote/protocol'
+import { createEvent, createRpcError, createRpcResponse, decodeMessage, encodeMessage, NEGOTIATED_SECURE_MESSAGE_BYTES, REMOTE_COMPACTION_CAPABILITY } from '@dsh-remote/protocol'
 import { BaseTransport } from '@dsh-remote/webrtc'
 import {
   CodexRemoteClient,
   HarnessAlphaClient,
   RemoteClientCore,
   RemoteClientError,
+  RemoteGatewayError,
   RemoteTypertGateway,
+  canReplayOversizedResponse,
   probeRemoteHostFeatures,
 } from '../src/index.js'
 
@@ -39,6 +41,24 @@ const cleanupContract1 = () => {
 afterEach(cleanupContract1)
 
 describe('RemoteClientCore', () => {
+  it.each([false, true])('negotiates larger messages only when the Host accepts: %s', async supported => {
+    const transport = Object.assign(new LoopbackTransport(), { enableLargeSecureMessages: vi.fn() })
+    const client = new RemoteClientCore(transport)
+    await client.connect()
+    const pending = client.negotiateSecureMessageLimit()
+    const request = decodeMessage(transport.sent[0]!)
+    expect(request.payload).toEqual({
+      method: 'remote.secure.negotiate', params: { maxMessageBytes: NEGOTIATED_SECURE_MESSAGE_BYTES },
+    })
+    expect(transport.enableLargeSecureMessages).not.toHaveBeenCalled()
+    transport.push(encodeMessage(supported
+      ? createRpcResponse(request.id, { maxMessageBytes: NEGOTIATED_SECURE_MESSAGE_BYTES })
+      : createRpcError(request.id, 'METHOD_NOT_FOUND', 'Unsupported')))
+    await pending
+    expect(transport.enableLargeSecureMessages.mock.calls).toEqual(supported ? [['incoming'], ['outgoing']] : [])
+    await client.close()
+  })
+
   it('preserves terminal close reasons for recovery and notifies only once', async () => {
     const transport = new LoopbackTransport()
     const client = new RemoteClientCore(transport)
@@ -59,6 +79,43 @@ describe('RemoteClientCore', () => {
     const request = JSON.parse(new TextDecoder().decode(transport.sent[0]!))
     transport.push(encodeMessage(createRpcResponse(request.id, { ok: true })))
     await expect(call).resolves.toEqual({ ok: true })
+  })
+
+  it('preserves rpc.error details and retryable across RemoteClientCore.rpc and RemoteTypertGateway.call', async () => {
+    const transport = new LoopbackTransport()
+    const client = new RemoteClientCore(transport)
+    const gateway = new RemoteTypertGateway(client)
+    await client.connect()
+
+    const directCall = client.rpc('harness.remote.call', { endpoint: 'workspaceFiles/readBytes', payload: { args: {} } })
+    const directRequest = JSON.parse(new TextDecoder().decode(transport.sent[0]!))
+    transport.push(encodeMessage(createRpcError(
+      directRequest.id,
+      'WORKSPACE_PATH_DENIED',
+      'The requested workspace path is outside the workspace.',
+      { reason: 'outside-root' },
+      false,
+    )))
+    await expect(directCall).rejects.toMatchObject({
+      code: 'WORKSPACE_PATH_DENIED',
+      details: { reason: 'outside-root' },
+      retryable: false,
+    })
+
+    const gatewayCall = gateway.call('workspaceFiles/readBytes', { args: {} })
+    const gatewayRequest = JSON.parse(new TextDecoder().decode(transport.sent[1]!))
+    transport.push(encodeMessage(createRpcError(
+      gatewayRequest.id,
+      'WORKSPACE_PATH_DENIED',
+      'The requested workspace path is outside the workspace.',
+      { reason: 'outside-root' },
+      false,
+    )))
+    await expect(gatewayCall).rejects.toMatchObject({
+      code: 'WORKSPACE_PATH_DENIED',
+      details: { reason: 'outside-root' },
+      retryable: false,
+    })
   })
 
   it('terminates pending RPCs with the correct close reason', async () => {
@@ -314,6 +371,49 @@ describe('RemoteClientCore', () => {
     transport.push(encodeMessage(createRpcResponse(request.id, { late: true })))
   })
 
+  it('isolates throwing event and close handlers without breaking other subscribers or the transport', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const transport = new LoopbackTransport()
+    const client = new RemoteClientCore(transport)
+    await client.connect()
+
+    const received: string[] = []
+    let unsubscribeSecond!: () => void
+    client.onEvent(() => {
+      unsubscribeSecond()
+      throw new ReferenceError('subscriber failure')
+    })
+    unsubscribeSecond = client.onEvent(() => {
+      received.push('unsubscribed-mid-dispatch')
+    })
+    client.onEvent(event => {
+      received.push(event.event)
+    })
+
+    expect(() => {
+      transport.push(encodeMessage(createEvent('agent.acp.stream.closed', { streamId: 's1', reason: 'failed' })))
+    }).not.toThrow()
+    expect(received).toEqual(['agent.acp.stream.closed'])
+
+    const closeCalls: string[] = []
+    let unsubscribeSecondClose!: () => void
+    client.onClose(() => {
+      unsubscribeSecondClose()
+      throw new Error('close subscriber failure')
+    })
+    unsubscribeSecondClose = client.onClose(() => {
+      closeCalls.push('unsubscribed-close')
+    })
+    client.onClose(() => {
+      closeCalls.push('second')
+    })
+
+    expect(() => transport.drop()).not.toThrow()
+    expect(closeCalls).toEqual(['second'])
+    expect(errorSpy).toHaveBeenCalledWith('[dsh-remote] event handler error:', 'ReferenceError')
+    expect(errorSpy).toHaveBeenCalledWith('[dsh-remote] close handler error:', 'Error')
+  })
+
 })
 
 describe('Remote Host feature probing', () => {
@@ -409,7 +509,6 @@ describe('Remote Host feature probing', () => {
       apiProxy: true,
       remoteGateway: false,
       commandList: true,
-      fileViewer: true,
     })
   })
 
@@ -872,6 +971,14 @@ describe('RemoteTypertGateway', () => {
     await closing
   })
 
+  it('preserves the original size error after a mutation without submitting a second call', async () => {
+    const error = Object.assign(new Error('response too large'), { code: 'RESPONSE_TOO_LARGE' })
+    const rpc = vi.fn().mockRejectedValue(error)
+    const client = { rpc } as unknown as RemoteClientCore
+    await expect(new RemoteTypertGateway(client).call('session/prompt', { args: {} })).rejects.toBe(error)
+    expect(rpc).toHaveBeenCalledTimes(1)
+  })
+
   it('applies a 3-minute default timeout to speech/transcribe with upload headroom while honoring explicit overrides', async () => {
     await runScenarios(
       [
@@ -1010,6 +1117,28 @@ describe('RemoteTypertGateway', () => {
             )
           },
         },
+        {
+          name: 'defaults direct session/list timeout to 60_000ms and preserves explicit override without affecting transfer deadlines',
+          run: async () => {
+            const rpc = vi.fn(async () => ({ ok: true, value: { items: [] } }))
+            const gateway = new RemoteTypertGateway({ rpc } as unknown as RemoteClientCore)
+            const payload = { args: { _request: {} } }
+            await expect(gateway.dispatch('session/list', payload)).resolves.toEqual({ ok: true, value: { items: [] } })
+            expect(rpc).toHaveBeenLastCalledWith(
+              'harness.remote.call',
+              { endpoint: 'session/list', payload },
+              expect.any(AbortSignal),
+              { timeoutMs: 60_000 },
+            )
+            await gateway.dispatch('session/list', payload, undefined, { timeoutMs: 90_000 })
+            expect(rpc).toHaveBeenLastCalledWith(
+              'harness.remote.call',
+              { endpoint: 'session/list', payload },
+              expect.any(AbortSignal),
+              { timeoutMs: 90_000 },
+            )
+          },
+        },
       ],
       async () => {
         await cleanupContract1()
@@ -1116,6 +1245,59 @@ class ScriptedCore {
 }
 
 describe('HarnessAlphaClient', () => {
+  it('requires workspaceId or cwd on sessionCreate and rejects empty payloads locally', async () => {
+    await runScenarios([
+      { name: 'no arguments', args: [] as [string?, string?] },
+      { name: 'empty workspaceId', args: [''] as [string?, string?] },
+      { name: 'whitespace workspaceId and cwd', args: ['   ', '   '] as [string?, string?] },
+    ].map(({ name, args }) => ({
+      name: `rejects ${name}`,
+      run: async () => {
+        const core = new ScriptedCore()
+        const rpc = vi.spyOn(core, 'rpc')
+        const client = new HarnessAlphaClient(core as unknown as RemoteClientCore)
+        await expect(client.sessionCreate(...args)).rejects.toSatisfy(
+          (err: unknown) => err instanceof RemoteGatewayError && err.code === 'INVALID_MESSAGE',
+        )
+        expect(rpc).not.toHaveBeenCalled()
+        await client.close()
+      },
+    })))
+
+    const core = new ScriptedCore()
+    const rpc = vi.spyOn(core, 'rpc')
+      .mockResolvedValueOnce({ ok: true, value: { sessionId: 's-ws' } })
+      .mockResolvedValueOnce({ ok: true, value: { sessionId: 's-cwd' } })
+    const client = new HarnessAlphaClient(core as unknown as RemoteClientCore)
+    await expect(client.sessionCreate('ws-1')).resolves.toEqual({ sessionId: 's-ws' })
+    await expect(client.sessionCreate(undefined, '/repo')).resolves.toEqual({ sessionId: 's-cwd' })
+    expect(rpc.mock.calls.map(([method, params]) => [method, params])).toEqual([
+      ['harness.remote.call', { endpoint: 'session/create', payload: { args: { request: { workspaceId: 'ws-1' } } } }],
+      ['harness.remote.call', { endpoint: 'session/create', payload: { args: { request: { cwd: '/repo' } } } }],
+    ])
+    await client.close()
+  })
+
+  it('sets schedule activity through the official edit request and rejects conflicts', async () => {
+    const core = new ScriptedCore()
+    const updatedAt = '2026-10-29T08:00:00.000Z'
+    const paused = { id: 'task-1', status: 'paused', updatedAt }
+    const rpc = vi.spyOn(core, 'rpc')
+      .mockResolvedValueOnce({ ok: true, value: paused })
+      .mockResolvedValueOnce({ ok: true, value: { id: 'task-1', code: 'schedule_conflict' } })
+    const client = new HarnessAlphaClient(core as unknown as RemoteClientCore)
+
+    await expect(client.scheduleSetActive('task-1', false, null)).resolves.toEqual(paused)
+    await expect(client.scheduleSetActive('task-1', true, updatedAt)).resolves.toBeUndefined()
+    expect(rpc.mock.calls.map(([method, params]) => [method, params])).toEqual(
+      [[false, null], [true, updatedAt]].map(([active, expectedUpdatedAt]) => [
+        'harness.remote.call',
+        { endpoint: 'schedule/edit', payload: { args: { request: { id: 'task-1', action: 'update', patch: { active }, expectedUpdatedAt } } } },
+      ]),
+    )
+    await client.close()
+  })
+
   it('ignores a superseded follow snapshot and restores only the latest subscription', async () => {
     const core = new ScriptedCore()
     const frames: Array<{ rpcId: string; payload: Record<string, unknown> }> = []
@@ -1686,6 +1868,205 @@ describe('HarnessAlphaClient', () => {
 
     await client.close()
   })
+
+  it('reads another session read-only via session/page without closing an active sessionFollow', async () => {
+    const core = new ScriptedCore()
+    const frames: Array<{ rpcId: string; payload: Record<string, unknown> }> = []
+    const client = new HarnessAlphaClient(core as unknown as RemoteClientCore, {}, frame => frames.push(frame))
+    const originalRpc = core.rpc.bind(core)
+    vi.spyOn(core, 'rpc').mockImplementation(async (method, params) => {
+      if (method === 'harness.remote.call' && (params as { endpoint?: string }).endpoint === 'session/page') {
+        await originalRpc(method, params)
+        const req = (params as { payload?: { args?: { request?: Record<string, unknown> } } }).payload?.args?.request
+        if ((req?.address as { sessionId?: string } | undefined)?.sessionId === 'other-session') {
+          return {
+            ok: true,
+            value: {
+              records: [
+                { type: 'event', event: { type: 'user/message', seq: 1, time: 100, data: { content: 'hi' } } },
+                { type: 'chunks', event: { type: 'chunkrow/text-chunks', seq: 2, time: 110, data: { turn: 1, step: 1, index: 0, dt: [4], texts: ['he', 'y'] } } },
+              ],
+              hasMore: true,
+            },
+          }
+        }
+        return { ok: true, value: { records: [], hasMore: false } }
+      }
+      return await originalRpc(method, params)
+    })
+
+    const activeHistory = client.sessionHistory('active-session')
+    await vi.waitFor(() => expect(core.streamIdFor('session/follow')).toBeTruthy())
+    const activeStreamId = core.streamIdFor('session/follow')
+    core.emit({
+      event: 'harness.remote.frame',
+      data: {
+        streamId: activeStreamId,
+        hasValue: true,
+        value: { type: 'snapshot', cursor: 4, records: [], hasMore: false, projections: { asOfSeq: 4, values: {} } },
+      },
+    })
+    await expect(activeHistory).resolves.toEqual({ events: [], hasMore: false, throughSeq: 4 })
+
+    const readOnly = await client.sessionReadOnlyHistory('other-session', 60)
+    expect(readOnly).toEqual({
+      events: [
+        { event: { type: 'user/message', seq: 1, time: 100, data: { content: 'hi' } } },
+        { event: { type: 'assistant/chunk', seq: 2, time: 110, data: { turn: 1, step: 1, chunk: { type: 'text-delta', index: 0, text: 'he' } } } },
+        { event: { type: 'assistant/chunk', seq: 3, time: 114, data: { turn: 1, step: 1, chunk: { type: 'text-delta', index: 0, text: 'y' } } } },
+      ],
+      hasMore: true,
+      throughSeq: 3,
+    })
+
+    // Active sessionFollow must remain open and still receive live frames.
+    expect(core.rpcCalls.filter(call => call.method === 'harness.remote.stream.close')).toHaveLength(0)
+    expect(core.rpcCalls.filter(call => call.method === 'harness.remote.stream.open')).toHaveLength(1)
+    core.emit({
+      event: 'harness.remote.frame',
+      data: {
+        streamId: activeStreamId,
+        hasValue: true,
+        value: { type: 'event', event: { type: 'user/message', seq: 5, time: 200, data: { content: 'still live' } } },
+      },
+    })
+    await vi.waitFor(() => expect(frames).toContainEqual({
+      rpcId: '',
+      payload: {
+        type: 'session/event',
+        sessionId: 'active-session',
+        event: { type: 'user/message', seq: 5, time: 200, data: { content: 'still live' } },
+      },
+    }))
+
+    // Active session pagination still sees its preserved followCursor.
+    await client.sessionHistory('active-session', 2, 20)
+    const activePageCall = core.rpcCalls.findLast(call => call.method === 'harness.remote.call'
+      && (call.params as { endpoint?: string }).endpoint === 'session/page')
+    expect((activePageCall?.params as { payload?: unknown })?.payload).toEqual({
+      args: { request: { address: { kind: 'session', sessionId: 'active-session' }, throughSeq: 4, beforeSeq: 2, maxMessages: 20 } },
+    })
+    await client.close()
+  })
+
+  it('falls back to session/events and slices maxMessages when session/page returns METHOD_NOT_FOUND', async () => {
+    const core = new ScriptedCore()
+    const client = new HarnessAlphaClient(core as unknown as RemoteClientCore)
+    const originalRpc = core.rpc.bind(core)
+    vi.spyOn(core, 'rpc').mockImplementation(async (method, params) => {
+      if (method === 'harness.remote.call') {
+        const request = params as { endpoint?: string; payload?: unknown }
+        if (request.endpoint === 'session/page') {
+          return { ok: false, error: { code: 'METHOD_NOT_FOUND', message: 'session/page unsupported', details: {} } }
+        }
+        if (request.endpoint === 'session/events') {
+          expect(request.payload).toEqual({
+            args: {
+              request: {
+                address: { kind: 'subagent', parentSessionId: 'parent-1', childSessionId: 'child-1', mode: 'unknown' },
+              },
+            },
+          })
+          return {
+            ok: true,
+            value: {
+              events: [
+                { type: 'user/message', seq: 1, time: 100, data: { content: 'old' } },
+                { type: 'assistant/message', seq: 2, time: 105, data: { content: 'mid' } },
+                { type: 'user/message', seq: 3, time: 110, data: { content: 'new' } },
+              ],
+            },
+          }
+        }
+      }
+      return await originalRpc(method, params)
+    })
+
+    const page = await client.sessionReadOnlyHistory('child-1', 2, 'parent-1')
+    expect(page).toEqual({
+      events: [
+        { event: { type: 'assistant/message', seq: 2, time: 105, data: { content: 'mid' } } },
+        { event: { type: 'user/message', seq: 3, time: 110, data: { content: 'new' } } },
+      ],
+      hasMore: true,
+      throughSeq: 3,
+    })
+    await client.close()
+  })
+
+  it('preserves user prompt and complete chunked assistant stream (>60 chunks) on session/events fallback', async () => {
+    const core = new ScriptedCore()
+    const client = new HarnessAlphaClient(core as unknown as RemoteClientCore)
+    const originalRpc = core.rpc.bind(core)
+    const texts = Array.from({ length: 75 }, (_, idx) => `tok-${idx} `)
+    vi.spyOn(core, 'rpc').mockImplementation(async (method, params) => {
+      if (method === 'harness.remote.call') {
+        const request = params as { endpoint?: string }
+        if (request.endpoint === 'session/page') {
+          return { ok: false, error: { code: 'gateway/arguments-invalid', message: 'invalid page args', details: {} } }
+        }
+        if (request.endpoint === 'session/events') {
+          return {
+            ok: true,
+            value: {
+              records: [
+                { type: 'event', event: { type: 'user/message', seq: 1, time: 100, data: { content: 'keep this goal' } } },
+                {
+                  type: 'chunks',
+                  event: {
+                    type: 'chunkrow/text-chunks',
+                    seq: 2,
+                    time: 101,
+                    data: { turn: 1, step: 1, index: 0, texts, dt: texts.slice(1).map(() => 1) },
+                  },
+                },
+                { type: 'event', event: { type: 'turn/end', seq: 80, time: 200, data: { turn: 1 } } },
+              ],
+            },
+          }
+        }
+      }
+      return await originalRpc(method, params)
+    })
+
+    const page = await client.sessionReadOnlyHistory('chunked-1', 60)
+    expect(page.hasMore).toBe(false)
+    expect(page.throughSeq).toBe(80)
+    expect(page.events[0]).toEqual({
+      event: { type: 'user/message', seq: 1, time: 100, data: { content: 'keep this goal' } },
+    })
+    const chunkEntries = page.events.filter(entry => entry.event.type === 'assistant/chunk')
+    expect(chunkEntries).toHaveLength(75)
+    expect(page.events.at(-1)).toEqual({
+      event: { type: 'turn/end', seq: 80, time: 200, data: { turn: 1 } },
+    })
+    await client.close()
+  })
+
+  it('returns empty session/page records without calling session/events fallback', async () => {
+    const core = new ScriptedCore()
+    const client = new HarnessAlphaClient(core as unknown as RemoteClientCore)
+    const originalRpc = core.rpc.bind(core)
+    const eventsCalled = vi.fn()
+    vi.spyOn(core, 'rpc').mockImplementation(async (method, params) => {
+      if (method === 'harness.remote.call') {
+        const request = params as { endpoint?: string }
+        if (request.endpoint === 'session/page') {
+          return { ok: true, value: { records: [], hasMore: false } }
+        }
+        if (request.endpoint === 'session/events') {
+          eventsCalled()
+          return { ok: false, error: { code: 'INTERNAL_ERROR', message: 'should not be called', details: {} } }
+        }
+      }
+      return await originalRpc(method, params)
+    })
+
+    const page = await client.sessionReadOnlyHistory('empty-session', 60)
+    expect(page).toEqual({ events: [], hasMore: false })
+    expect(eventsCalled).not.toHaveBeenCalled()
+    await client.close()
+  })
 })
 
 
@@ -2099,5 +2480,193 @@ describe('HarnessAlphaClient live session events and control changes', () => {
     })
 
     await client.close()
+  })
+
+  it('deduplicates concurrent sessionList calls and invalidates stale in-flight cache updates on mutations or close', async () => {
+    const core = new ScriptedCore()
+    let releaseFirst!: (value: unknown) => void
+    let releaseSecond!: (value: unknown) => void
+    let listCallCount = 0
+    const originalRpc = core.rpc.bind(core)
+    vi.spyOn(core, 'rpc').mockImplementation(async (method, params) => {
+      if (method === 'harness.remote.call' && (params as { endpoint?: string }).endpoint === 'session/list') {
+        listCallCount += 1
+        if (listCallCount === 1) return await new Promise(resolve => { releaseFirst = resolve })
+        return await new Promise(resolve => { releaseSecond = resolve })
+      }
+      return await originalRpc(method, params)
+    })
+    const client = new HarnessAlphaClient(core as unknown as RemoteClientCore)
+
+    const p1 = client.sessionList()
+    const desc = client.hostDescribe()
+    expect(listCallCount).toBe(1)
+
+    // A mutation invalidates the in-flight list epoch so stale results are not cached.
+    await client.sessionRename('s1', 'Renamed')
+    const p2 = client.sessionList()
+    expect(listCallCount).toBe(2)
+
+    releaseFirst({ ok: true, value: { items: [{ sessionId: 'stale', updatedAt: 1, running: false, blank: false }] } })
+    releaseSecond({ ok: true, value: { items: [{ sessionId: 'fresh', updatedAt: 2, running: false, blank: false }] } })
+
+    const [firstList, described, secondList] = await Promise.all([p1, desc, p2])
+    expect(firstList).not.toBe(secondList)
+    expect(firstList.map(item => item.sessionId)).toEqual(['stale'])
+    expect(secondList.map(item => item.sessionId)).toEqual(['fresh'])
+    expect(described.attachedSessions).toBe(1)
+
+    await client.close()
+  })
+
+  it('bounds sessionList burst coalescing to 5s and invalidates in-flight cache updates on permission and agent-team mutations', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] })
+    try {
+      const transport = new LoopbackTransport()
+      const core = new RemoteClientCore(transport)
+      await core.connect()
+      const client = new HarnessAlphaClient(core)
+
+      const firstOutcome = client.sessionList().then(
+        items => ({ ok: true as const, items }),
+        (error: unknown) => ({ ok: false as const, error }),
+      )
+      expect(transport.sent).toHaveLength(1)
+
+      // Within the 5s burst window, a concurrent call coalesces onto the first RPC.
+      await vi.advanceTimersByTimeAsync(1_000)
+      const coalescedOutcome = client.sessionList().then(
+        items => ({ ok: true as const, items }),
+        (error: unknown) => ({ ok: false as const, error }),
+      )
+      expect(transport.sent).toHaveLength(1)
+
+      // Outside the 5s burst window (at t=59s), a fresh RPC is issued with its own full 60s budget.
+      await vi.advanceTimersByTimeAsync(58_000)
+      const latePromise = client.sessionList()
+      expect(transport.sent).toHaveLength(2)
+
+      // At t=60s, the first RPC times out, while the late RPC remains active.
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(await firstOutcome).toMatchObject({ ok: false, error: { code: 'RPC_TIMEOUT' } })
+      expect(await coalescedOutcome).toMatchObject({ ok: false, error: { code: 'RPC_TIMEOUT' } })
+
+      // At t=62s, the Host responds to the second RPC and the late caller succeeds.
+      await vi.advanceTimersByTimeAsync(2_000)
+      const secondRequest = JSON.parse(new TextDecoder().decode(transport.sent[1]!))
+      transport.push(encodeMessage(createRpcResponse(secondRequest.id, {
+        ok: true,
+        value: { items: [{ sessionId: 'fresh-after-burst', updatedAt: 10, running: false, blank: false }] },
+      })))
+      const lateItems = await latePromise
+      expect(lateItems.map(item => item.sessionId)).toEqual(['fresh-after-burst'])
+      await client.close()
+    } finally {
+      vi.useRealTimers()
+    }
+
+    // Verify agentTeamSetEnabled and sessionSelectPermission invalidate in-flight sessionList cache updates.
+    const core2 = new ScriptedCore()
+    let releaseFirst!: (value: unknown) => void
+    let releaseSecond!: (value: unknown) => void
+    let releaseThird!: (value: unknown) => void
+    let listCall = 0
+    const originalRpc = core2.rpc.bind(core2)
+    vi.spyOn(core2, 'rpc').mockImplementation(async (method, params) => {
+      if (method === 'harness.remote.call' && (params as { endpoint?: string }).endpoint === 'session/list') {
+        listCall += 1
+        if (listCall === 1) return await new Promise(resolve => { releaseFirst = resolve })
+        if (listCall === 2) return await new Promise(resolve => { releaseSecond = resolve })
+        return await new Promise(resolve => { releaseThird = resolve })
+      }
+      return await originalRpc(method, params)
+    })
+    const client2 = new HarnessAlphaClient(core2 as unknown as RemoteClientCore)
+
+    const p1 = client2.sessionList()
+    await client2.agentTeamSetEnabled('s1', true)
+    const p2 = client2.sessionList()
+    await client2.sessionSelectPermission('s1', 'workspace-write')
+    const p3 = client2.sessionList()
+    expect(listCall).toBe(3)
+
+    releaseFirst({ ok: true, value: { items: [{ sessionId: 'stale-1', updatedAt: 1, running: false, blank: false }] } })
+    releaseSecond({ ok: true, value: { items: [{ sessionId: 'stale-2', updatedAt: 2, running: false, blank: false }] } })
+    releaseThird({ ok: true, value: { items: [{ sessionId: 'fresh-3', updatedAt: 3, running: false, blank: false }] } })
+    await Promise.all([p1, p2, p3])
+    expect((await client2.hostDescribe()).attachedSessions).toBe(1)
+    await client2.close()
+  })
+
+  it('toggles agent team collaboration fail-closed and emits agentTeam projection updates', async () => {
+    await runScenarios([
+      {
+        name: 'sends agentTeams/setEnabled for valid arguments and rejects oversized replay',
+        run: async () => {
+          const core = new ScriptedCore()
+          const client = new HarnessAlphaClient(core as unknown as RemoteClientCore)
+          await expect(client.agentTeamSetEnabled('s1', true)).resolves.toBeUndefined()
+          await expect(client.agentTeamSetEnabled('s1', false)).resolves.toBeUndefined()
+          expect(core.rpcCalls).toEqual([
+            {
+              method: 'harness.remote.call',
+              params: { endpoint: 'agentTeams/setEnabled', payload: { args: { agentId: 's1', enabled: true } } },
+            },
+            {
+              method: 'harness.remote.call',
+              params: { endpoint: 'agentTeams/setEnabled', payload: { args: { agentId: 's1', enabled: false } } },
+            },
+          ])
+          expect(canReplayOversizedResponse('agentTeams/setEnabled')).toBe(false)
+        },
+      },
+      {
+        name: 'fails closed on invalid agentTeamSetEnabled arguments without dispatching RPC',
+        run: async () => {
+          const core = new ScriptedCore()
+          const client = new HarnessAlphaClient(core as unknown as RemoteClientCore)
+          await expect(client.agentTeamSetEnabled('', true)).rejects.toMatchObject({ code: 'INVALID_MESSAGE' })
+          await expect(client.agentTeamSetEnabled('   ', false)).rejects.toMatchObject({ code: 'INVALID_MESSAGE' })
+          await expect(client.agentTeamSetEnabled('s1', 'yes' as unknown as boolean)).rejects.toMatchObject({ code: 'INVALID_MESSAGE' })
+          expect(core.rpcCalls).toHaveLength(0)
+        },
+      },
+      {
+        name: 'forwards agentTeam projection updates from session/control',
+        run: async () => {
+          const core = new ScriptedCore()
+          const frames: Array<{ rpcId: string; payload: Record<string, unknown> }> = []
+          const client = new HarnessAlphaClient(core as unknown as RemoteClientCore, {}, frame => frames.push(frame))
+          client.start()
+          await vi.waitFor(() => expect(core.streamIdFor('session/control')).toBeTruthy())
+          core.emit({
+            event: 'harness.remote.frame',
+            data: {
+              streamId: core.streamIdFor('session/control'),
+              hasValue: true,
+              value: {
+                type: 'projection',
+                sessionId: 's1',
+                seq: 3,
+                changes: [{ key: 'agentTeam', val: { enabled: true, tasks: [] } }],
+              },
+            },
+          })
+          await vi.waitFor(() => {
+            expect(frames).toContainEqual({
+              rpcId: '',
+              payload: {
+                type: 'session/projection',
+                sessionId: 's1',
+                key: 'agentTeam',
+                value: { enabled: true, tasks: [] },
+                seq: 3,
+              },
+            })
+          })
+          await client.close()
+        },
+      },
+    ], cleanupContract1)
   })
 })

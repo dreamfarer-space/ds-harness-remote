@@ -47,7 +47,7 @@ export class AndroidRemoteRuntime {
       if (generation !== this.generation) throw new Error('The connection attempt was superseded.')
       this.connected = true
       this.recovering = false
-      await this.updateForeground(generation, true, 'connected')
+      await this.updateForeground(generation, true, 'connected', host.name, host.deviceId)
     } catch (error) {
       if (generation === this.generation && !this.recovering) {
         await this.updateForeground(generation, false).catch(() => undefined)
@@ -57,6 +57,9 @@ export class AndroidRemoteRuntime {
   }
 
   supportsBinaryUpload(): boolean { return this.connected && this.client.supportsBinaryUpload?.() === true }
+  supportsPushWake(): boolean { return this.connected && this.client.supportsPushWake?.() === true }
+  hasAttentionInbox(): boolean { return this.connected && this.client.hasAttentionInbox?.() === true }
+  getAttentionClient() { return this.connected ? this.client.getAttentionClient?.() : undefined }
 
   /** A file upload must not continue against a replacement Host/carrier. */
   createRpcCaller() {
@@ -69,6 +72,7 @@ export class AndroidRemoteRuntime {
       return this.client.openLanWeb(onFailure)
     }, supportsBinaryUpload: this.supportsBinaryUpload(),
     supportsDshWeb: this.connected && this.client.supportsDshWeb(),
+    supportsDshWebService: this.connected && this.client.supportsDshWebService(),
     supportsDshWebTunnel: this.connected && this.client.supportsDshWebTunnel() })
   }
 
@@ -86,6 +90,7 @@ export class AndroidRemoteRuntime {
   requireSessionTools(sessionId?: string) { return this.client.requireSessionTools(sessionId) }
   hasSessionEvents() { return typeof this.client.hasSessionEvents === 'function' ? this.client.hasSessionEvents() : false }
   hasWorkspaceGit() { return typeof this.client.hasWorkspaceGit === 'function' ? this.client.hasWorkspaceGit() : false }
+  hasWorkspaceGitTurns() { return typeof this.client.hasWorkspaceGitTurns === 'function' ? this.client.hasWorkspaceGitTurns() : false }
   hasCodex() { return this.client.hasCodex() }
   requireCursor() { return this.client.requireCursor() }
   hasCursor() { return this.client.hasCursor() }
@@ -99,6 +104,8 @@ export class AndroidRemoteRuntime {
   hasClaude() { return this.client.hasClaude() }
   requireHermes() { return this.client.requireHermes() }
   hasHermes() { return this.client.hasHermes() }
+  requireKimi() { return this.client.requireKimi() }
+  hasKimi() { return this.client.hasKimi() }
   acpBackendIds() { return this.client.acpBackendIds?.() ?? [] }
   customAcpBackends() { return this.client.customAcpBackends?.() ?? [] }
   hasAcpBackend(backend: string) { return this.client.hasAcpBackend?.(backend) ?? false }
@@ -126,7 +133,7 @@ export class AndroidRemoteRuntime {
     await this.updateForeground(this.generation, false)
   }
 
-  private updateForeground(generation: number, active: boolean, status: 'connecting' | 'connected' | 'reconnecting' = 'connecting'): Promise<void> {
+  private updateForeground(generation: number, active: boolean, status: 'connecting' | 'connected' | 'reconnecting' = 'connecting', hostName = '', hostId = ''): Promise<void> {
     // A native start/permission prompt is asynchronous. Serialize it with stop
     // and fence retired connection callbacks before touching the shared service.
     const task = this.foregroundTail.then(async () => {
@@ -136,7 +143,7 @@ export class AndroidRemoteRuntime {
         else await foregroundService.stop()
         this.foreground = active
       }
-      if (active) await foregroundService.setStatus(status)
+      if (active) await foregroundService.setStatus(status, hostName, hostId)
     })
     this.foregroundTail = task.catch(() => undefined)
     return task

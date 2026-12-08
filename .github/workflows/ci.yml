@@ -47,6 +47,39 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Detect changes for haru acceptance
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'liguobao/ds-harness-remote'
+        id: haru
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          if ! git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+            echo "required=true" >> "$GITHUB_OUTPUT"
+          elif git diff --quiet "$BEFORE_SHA" "$GITHUB_SHA" -- \
+            apps/server packages/{plugin,tui,tui-plugin,client-core,crypto,protocol,webrtc} \
+            fixtures/{crypto,pairing,protocol} patches package.json pnpm-lock.yaml \
+            pnpm-workspace.yaml tsconfig.base.json index.js cordis.patch.yml dsh-plugin.json \
+            ':(exclude,glob)**/*.md'; then
+            echo "required=false" >> "$GITHUB_OUTPUT"
+          else
+            status=$?
+            [[ "$status" == 1 ]] || exit "$status"
+            echo "required=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Mark this CI run for haru acceptance
+        if: steps.haru.outputs.required == 'true'
+        run: echo "$GITHUB_SHA" > "$RUNNER_TEMP/haru-target"
+
+      - name: Publish haru acceptance marker
+        if: steps.haru.outputs.required == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: haru-required-${{ github.sha }}
+          path: ${{ runner.temp }}/haru-target
+          overwrite: true
+          if-no-files-found: error
+
       - name: Detect client changes
         id: detect
         env:
@@ -120,7 +153,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: 24.9.0
+          node-version: 24.22.3
           cache: pnpm
 
       - name: Install dependencies
@@ -154,6 +187,11 @@ jobs:
       - name: Verify GitHub plugin bundle
         run: |
           node scripts/verify-dsh-plugin.mjs
+
+      - name: Check repository contracts and static architecture
+        run: |
+          node scripts/check-repository-contracts.mjs
+          node --test scripts/check-repository-contracts.test.mjs
 
       - name: Run tests
         run: pnpm -r test
@@ -192,7 +230,7 @@ jobs:
           version: 9.15.4
       - uses: actions/setup-node@v7
         with:
-          node-version: 24.9.0
+          node-version: 24.22.3
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter './packages/**' -r build
@@ -230,7 +268,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: 24.9.0
+          node-version: 24.22.3
           cache: pnpm
 
       - name: Install dependencies
@@ -295,7 +333,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: 24.9.0
+          node-version: 24.22.3
           cache: pnpm
 
       - name: Set up Java
@@ -394,7 +432,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: 24.9.0
+          node-version: 24.22.3
           cache: pnpm
 
       - name: Install dependencies

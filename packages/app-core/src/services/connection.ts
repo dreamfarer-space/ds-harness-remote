@@ -1,9 +1,40 @@
-import { dshWebLanGrantSchema, DSH_WEB_LAN_CAPABILITY, DSH_WEB_LAN_IPV6_CAPABILITY, DSH_WEB_CAPABILITY, WORKSPACE_GIT_CAPABILITY, sameLinkIpv6PairSchema } from '@dsh-remote/protocol'
+import { MEMBER_RELAY_UPLOAD_CAPABILITY } from '@dsh-remote/protocol'
+import {
+  WORKSPACE_GIT_CAPABILITY,
+  WORKSPACE_GIT_TURN_CAPABILITY,
+  ATTENTION_INBOX_CAPABILITY,
+  ATTENTION_SIGNAL_CAPABILITY,
+  DSH_WEB_CAPABILITY,
+  DSH_WEB_SERVICE_CAPABILITY,
+  DSH_WEB_LAN_CAPABILITY,
+  DSH_WEB_LAN_IPV6_CAPABILITY,
+  LAN_UPLOAD_CAPABILITY,
+  PUSH_WAKE_CAPABILITY,
+  RELAY_RESUME_CAPABILITY,
+  TRANSPORT_UPGRADE_CAPABILITY,
+  WEBRTC_RESUME_CAPABILITY,
+  classifyControlClose,
+  dshWebLanGrantSchema,
+  sameLinkIpv6PairSchema,
+  wireFromTransportTier,
+} from '@dsh-remote/protocol'
 import { LanUploadRoutes } from './lan-upload'
 import { nativeWebSocketSender } from './native-websocket-binary'
-import { AgentAcpClient, ClientLiveTransportUpgrader, CodexRemoteClient, HarnessAlphaClient, RemoteClientCore, RemoteTypertGateway, probeRemoteHostFeatures, remoteWorkspaceTypeAvailable, type RemoteHostFeatures } from '@dsh-remote/client-core'
-import { LAN_UPLOAD_CAPABILITY, TRANSPORT_UPGRADE_CAPABILITY, classifyControlClose, wireFromTransportTier } from '@dsh-remote/protocol'
-import { AdaptiveTransport, type RtcIceServer } from '@dsh-remote/webrtc'
+import {
+  AgentAcpClient,
+  ClientLiveTransportUpgrader,
+  CodexRemoteClient,
+  HarnessAlphaClient,
+  RemoteClientCore,
+  RemoteTypertGateway,
+  createAttentionRpcTransport,
+  createRemoteAttentionClient,
+  probeRemoteHostFeatures,
+  remoteWorkspaceTypeAvailable,
+  type RemoteAttentionClient,
+  type RemoteHostFeatures,
+} from '@dsh-remote/client-core'
+import { AdaptiveTransport, type AdaptiveConnectionDetails, type RtcIceServer } from '@dsh-remote/webrtc'
 import { websocketUrl } from '../lib/server-url'
 import { registerAcpBackendId } from '../lib/session-backend'
 import { connectionFailure, connectionLog } from './connection-log'
@@ -30,7 +61,7 @@ function getIpv6Pair(path: NonNullable<ConnectionNetworkDetails['webRtc']>) {
 }
 
 export type MuxFrameHandler = (frame: MuxStreamFrame) => void
-export type CloseHandler = (options?: { retryable: boolean; lastTransport?: 'lan' | 'p2p' | 'turn' | 'relay' }) => void
+export type CloseHandler = (options?: { retryable: boolean; rediscoverGateway?: boolean; lastTransport?: 'lan' | 'p2p' | 'turn' | 'relay' }) => void
 type RemoteHarnessClient = HarnessAlphaClient
 
 export interface AndroidConnectionOptions {
@@ -49,16 +80,23 @@ export interface AndroidConnectionOptions {
 
 export class AndroidRemoteConnection {
   private compactHistorySupported = false
+  private memberRelayUpload = false
   private binaryUploads = false
   private lanWeb = false
   private lanWebIpv6 = false
   private sameLinkIpv6Endpoints: readonly string[] = []
   private sameLinkIpv6PairProbe = false
   private dshWeb = false
+  private dshWebService = false
   private lanUploads?: LanUploadRoutes
   private sessionEventsSupported = false
   private workspaceGitSupported = false
+  private workspaceGitTurnsSupported = false
   private pluginRouteSupported = false
+  private attentionInboxSupported = false
+  private pushWakeSupported = false
+  private attentionClient?: RemoteAttentionClient
+  private botClient?: { core: RemoteClientCore; proxy: RemoteHarnessClient; client: BotRemoteClient }
   private core?: RemoteClientCore
   private proxy?: RemoteHarnessClient
   private codex?: CodexRemoteClient
@@ -102,6 +140,7 @@ export class AndroidRemoteConnection {
     this.muxHandler = onFrame
     let webRtcFallback = false
     let retryableClose = true
+    let rediscoverGateway = false
     let lastTransport: 'lan' | 'p2p' | 'turn' | 'relay' | undefined
     const createTransport = () => new AdaptiveTransport(websocketUrl(baseUrl), {
       role: 'client',
@@ -110,6 +149,19 @@ export class AndroidRemoteConnection {
       accessToken,
       refreshAccessToken: options.refreshAccessToken,
       targetDeviceId: host.deviceId,
+      capabilities: [
+        WEBRTC_RESUME_CAPABILITY,
+        RELAY_RESUME_CAPABILITY,
+        'transport.lan',
+        'transport.p2p',
+        'transport.turn',
+        'transport.relay',
+        'transport.relay.attach',
+        'gateway.discovery.v1',
+        'harness.api.v1',
+        ATTENTION_SIGNAL_CAPABILITY,
+        PUSH_WAKE_CAPABILITY,
+      ],
       forceRelay: options.forceRelay === true,
       preferredTransports: options.forceRelay
         ? ['relay']
@@ -124,6 +176,7 @@ export class AndroidRemoteConnection {
       iceServersTimeoutMs: 5_000,
       fetchIceServers: options.fetchIceServers,
       onDisconnect: event => {
+        rediscoverGateway = event.rediscoverGateway === true
         // Refused/replaced credentials, protocol errors and malformed frames
         // need manual recovery; do not automatically compete for ownership.
         const retryableControlClose = event.closeCode !== undefined
@@ -190,11 +243,15 @@ export class AndroidRemoteConnection {
         this.codex = undefined
         this.sessionEventsSupported = false
         this.workspaceGitSupported = false
-    this.codexAvailable = false
+        this.workspaceGitTurnsSupported = false
+        this.attentionInboxSupported = false
+        this.pushWakeSupported = false
+        this.attentionClient = undefined
+        this.codexAvailable = false
         this.cursor = undefined
         this.acpBackends.clear()
         this.sessionTools = undefined
-        options.onClose?.({ retryable: retryableClose, ...(lastTransport !== undefined ? { lastTransport } : {}) })
+        options.onClose?.({ retryable: retryableClose, ...(rediscoverGateway && { rediscoverGateway }), ...(lastTransport !== undefined ? { lastTransport } : {}) })
       })
       await core.connect()
       if (attempt !== this.connectionAttempt || this.core !== core) throw new Error('The connection attempt was superseded.')
@@ -206,6 +263,11 @@ export class AndroidRemoteConnection {
       // second relay-only connection doubled every fallback into two full
       // handshakes and added 10s+ to mobile connections.
       const core = await connectCore()
+      const initialDetails = typeof this.transport?.connectionDetails === 'function'
+        ? await this.transport.connectionDetails().catch(() => undefined)
+        : undefined
+      this.pushWakeSupported = Array.isArray(initialDetails?.negotiatedCapabilities)
+        && initialDetails.negotiatedCapabilities.includes(PUSH_WAKE_CAPABILITY)
       const features = await probeRemoteHostFeatures(core, host.clientVersion)
       if (attempt !== this.connectionAttempt || this.core !== core) throw new Error('The connection attempt was superseded.')
       // Only Relay fallback needs an in-band upgrade. Initial WebRTC legs use
@@ -253,6 +315,7 @@ export class AndroidRemoteConnection {
         this.muxHandler?.(frame)
       }
       this.compactHistorySupported = features.capabilities.includes('remote.history.compact.v1')
+      this.memberRelayUpload = features.capabilities.includes(MEMBER_RELAY_UPLOAD_CAPABILITY)
       this.binaryUploads = features.capabilities.includes('workspace.upload.v1') && features.capabilities.includes('workspace.upload.binary.v1')
       const sender = this.binaryUploads && features.capabilities.includes(LAN_UPLOAD_CAPABILITY) ? nativeWebSocketSender() : undefined
       const carrier = this.transport
@@ -310,17 +373,22 @@ export class AndroidRemoteConnection {
   private applyBackendFeatures(core: RemoteClientCore, features: RemoteHostFeatures): void {
     this.sessionEventsSupported = features.sessionEvents
     this.workspaceGitSupported = features.capabilities.includes(WORKSPACE_GIT_CAPABILITY)
+    this.workspaceGitTurnsSupported = features.capabilities.includes(WORKSPACE_GIT_TURN_CAPABILITY)
     this.pluginRouteSupported = features.pluginRoute
+    if (!this.pluginRouteSupported) this.botClient = undefined
     this.lanWeb = features.capabilities.includes(DSH_WEB_LAN_CAPABILITY)
     this.lanWebIpv6 = features.capabilities.includes(DSH_WEB_LAN_IPV6_CAPABILITY)
     this.sameLinkIpv6Endpoints = features.sameLinkIpv6Endpoints?.map(endpoint => endpoint.toLowerCase()) ?? []
     this.sameLinkIpv6PairProbe = features.sameLinkIpv6PairProbe === true
+    this.attentionInboxSupported = features.capabilities.includes(ATTENTION_INBOX_CAPABILITY)
+    this.attentionClient = createRemoteAttentionClient(createAttentionRpcTransport(core))
     this.dshWeb = features.capabilities.includes(DSH_WEB_CAPABILITY)
+    this.dshWebService = features.capabilities.includes(DSH_WEB_SERVICE_CAPABILITY)
     this.codexAvailable = features.capabilities.includes('codex.appserver.transfer.v1')
       && remoteWorkspaceTypeAvailable(features.capabilities, features.workspaceTypes, 'codex', 'codex.appserver.v1')
     if (this.codexAvailable) this.codex ??= new CodexRemoteClient(core, true)
     this.acpBackends.clear()
-    const candidateBackends = new Set<string>(['cursor', 'antigravity', 'pi', 'opencode', 'claude', 'hermes'])
+    const candidateBackends = new Set<string>(['cursor', 'antigravity', 'pi', 'opencode', 'claude', 'hermes', 'kimi'])
     for (const wt of features.workspaceTypes ?? []) {
       if (wt.id !== 'codex' && wt.id !== 'harness') candidateBackends.add(wt.id)
     }
@@ -377,15 +445,47 @@ export class AndroidRemoteConnection {
     const proxy = this.proxy
     if (core === undefined || proxy === undefined) throw new Error(strings.runtime.connectHostFirst)
     if (!this.pluginRouteSupported) throw new Error(strings.bots.unsupported)
+    if (this.botClient !== undefined && this.botClient.core === core && this.botClient.proxy === proxy) {
+      return this.botClient.client
+    }
     const current = () => {
       if (this.core !== core || this.proxy !== proxy) throw new Error(strings.runtime.connectHostFirst)
       if (!this.pluginRouteSupported) throw new Error(strings.bots.unsupported)
     }
-    return new BotRemoteClient(
+    const gateway = new RemoteTypertGateway(core)
+    const client = new BotRemoteClient(
       (body, signal) => { current(); return core.rpc('plugin.route.call', { route: 'api/bot', body }, signal) },
       () => { current(); return proxy.sessionList() },
       current,
+      {
+        call: (endpoint, payload, signal) => {
+          current()
+          return gateway.call('dsBot/call', { args: { endpoint, payload: payload ?? {} } }, signal, {
+            maxResponseBytes: 32 * 1024 * 1024,
+          })
+        },
+        openFeed: async signal => {
+          current()
+          const stream = await gateway.open('dsBot/feed', { args: {} }, signal)
+          return (async function* () {
+            try {
+              for await (const frame of stream) {
+                current()
+                if (typeof frame !== 'object' || frame === null || !('event' in frame)) continue
+                const record = frame as { event?: unknown; data?: unknown }
+                if (typeof record.event === 'string') {
+                  yield { event: record.event, data: record.data }
+                }
+              }
+            } finally {
+              await stream.close()
+            }
+          })()
+        },
+      },
     )
+    this.botClient = { core, proxy, client }
+    return client
   }
 
   openLanWeb(onFailure: () => void) {
@@ -420,9 +520,17 @@ export class AndroidRemoteConnection {
     return this.core !== undefined && (this.dshWeb || (this.lanWeb && (mode === 'LAN' || (this.lanWebIpv6 && mode === 'P2P'))))
   }
 
+  supportsDshWebService(): boolean { return this.core !== undefined && this.dshWebService }
+
   supportsDshWebTunnel(): boolean { return this.core !== undefined && this.dshWeb }
 
   supportsBinaryUpload(): boolean { return this.core !== undefined && this.binaryUploads }
+
+  supportsPushWake(): boolean { return this.core !== undefined && this.pushWakeSupported }
+
+  hasAttentionInbox(): boolean { return this.core !== undefined && this.attentionInboxSupported }
+
+  getAttentionClient(): RemoteAttentionClient | undefined { return this.core !== undefined ? this.attentionClient : undefined }
 
   async rpc<T = unknown>(method: string, params: unknown, signal?: AbortSignal): Promise<T> {
     if (this.core === undefined) throw new Error(strings.runtime.connectHostFirst)
@@ -450,7 +558,7 @@ export class AndroidRemoteConnection {
   }
 
   customAcpBackends(): string[] {
-    return [...this.acpBackends].filter(id => !['cursor', 'antigravity', 'pi', 'opencode', 'claude', 'hermes'].includes(id))
+    return [...this.acpBackends].filter(id => !['cursor', 'antigravity', 'pi', 'opencode', 'claude', 'hermes', 'kimi'].includes(id))
   }
 
   hasAcpBackend(backend: string): boolean {
@@ -462,6 +570,7 @@ export class AndroidRemoteConnection {
       const messages: Record<string, string> = {
         claude: strings.runtime.claudeUnavailable,
         hermes: strings.runtime.hermesUnavailable,
+        kimi: strings.runtime.kimiUnavailable,
         opencode: strings.runtime.opencodeUnavailable,
         pi: strings.runtime.piUnavailable,
         antigravity: strings.runtime.antigravityUnavailable,
@@ -480,70 +589,43 @@ export class AndroidRemoteConnection {
     return this.workspaceGitSupported
   }
 
+  hasWorkspaceGitTurns(): boolean {
+    return this.workspaceGitTurnsSupported
+  }
+
   hasCodex(): boolean {
     return this.codex !== undefined && this.codexAvailable
   }
 
   /** Optional Agent ACP client (Cursor UI backend); available when the Host advertises agent.acp.cursor.v1. */
-  requireCursor(): AgentAcpClient {
-    if (this.cursor === undefined || !this.acpBackends.has('cursor')) throw new Error(strings.runtime.cursorUnavailable)
-    return this.cursor
-  }
-
-  hasCursor(): boolean {
-    return this.cursor !== undefined && this.acpBackends.has('cursor')
-  }
+  requireCursor(): AgentAcpClient { return this.requireAcpBackend('cursor') }
+  hasCursor(): boolean { return this.hasAcpBackend('cursor') }
 
   /** Optional Agent ACP client (Antigravity UI backend); available when the Host advertises agent.acp.antigravity.v1. */
-  requireAntigravity(): AgentAcpClient {
-    if (this.cursor === undefined || !this.acpBackends.has('antigravity')) throw new Error(strings.runtime.antigravityUnavailable)
-    return this.cursor
-  }
+  requireAntigravity(): AgentAcpClient { return this.requireAcpBackend('antigravity') }
+  hasAntigravity(): boolean { return this.hasAcpBackend('antigravity') }
 
-  hasAntigravity(): boolean {
-    return this.cursor !== undefined && this.acpBackends.has('antigravity')
-  }
-
-  requirePi(): AgentAcpClient {
-    if (this.cursor === undefined || !this.acpBackends.has('pi')) throw new Error(strings.runtime.piUnavailable)
-    return this.cursor
-  }
-
-  hasPi(): boolean {
-    return this.cursor !== undefined && this.acpBackends.has('pi')
-  }
+  requirePi(): AgentAcpClient { return this.requireAcpBackend('pi') }
+  hasPi(): boolean { return this.hasAcpBackend('pi') }
 
   /** Optional Agent ACP client (OpenCode UI backend); available when the Host advertises agent.acp.opencode.v1. */
-  requireOpencode(): AgentAcpClient {
-    if (this.cursor === undefined || !this.acpBackends.has('opencode')) throw new Error(strings.runtime.opencodeUnavailable)
-    return this.cursor
-  }
+  requireOpencode(): AgentAcpClient { return this.requireAcpBackend('opencode') }
+  hasOpencode(): boolean { return this.hasAcpBackend('opencode') }
 
-  hasOpencode(): boolean {
-    return this.cursor !== undefined && this.acpBackends.has('opencode')
-  }
-
-  requireClaude(): AgentAcpClient {
-    if (this.cursor === undefined || !this.acpBackends.has('claude')) throw new Error(strings.runtime.claudeUnavailable)
-    return this.cursor
-  }
-
-  hasClaude(): boolean {
-    return this.cursor !== undefined && this.acpBackends.has('claude')
-  }
+  requireClaude(): AgentAcpClient { return this.requireAcpBackend('claude') }
+  hasClaude(): boolean { return this.hasAcpBackend('claude') }
 
   /** Optional Agent ACP client (Hermes Agent UI backend); available when the Host advertises agent.acp.hermes.v1. */
-  requireHermes(): AgentAcpClient {
-    if (this.cursor === undefined || !this.acpBackends.has('hermes')) throw new Error(strings.runtime.hermesUnavailable)
-    return this.cursor
-  }
+  requireHermes(): AgentAcpClient { return this.requireAcpBackend('hermes') }
+  hasHermes(): boolean { return this.hasAcpBackend('hermes') }
 
-  hasHermes(): boolean {
-    return this.cursor !== undefined && this.acpBackends.has('hermes')
-  }
+  /** Optional Agent ACP client (Kimi Code UI backend); available when the Host advertises agent.acp.kimi.v1. */
+  requireKimi(): AgentAcpClient { return this.requireAcpBackend('kimi') }
+  hasKimi(): boolean { return this.hasAcpBackend('kimi') }
 
   getStats() {
-    return this.core?.getStats()
+    const stats = this.core?.getStats()
+    return stats && this.memberRelayUpload ? { ...stats, memberRelayUpload: true } : stats
   }
 
   /** A locally open socket can be half-open after Android suspends networking. */
@@ -648,6 +730,7 @@ export class AndroidRemoteConnection {
     this.sameLinkIpv6Endpoints = []
     this.sameLinkIpv6PairProbe = false
     this.lanWebIpv6 = false
+    this.memberRelayUpload = false
     this.binaryUploads = false
     const upgrader = this.upgrader
     this.upgrader = undefined
@@ -665,9 +748,15 @@ export class AndroidRemoteConnection {
     this.unsubscribeArchived = undefined
     this.transport = undefined
     this.proxy = undefined
+    this.pluginRouteSupported = false
+    this.botClient = undefined
     this.codex = undefined
     this.codexAvailable = false
     this.workspaceGitSupported = false
+    this.workspaceGitTurnsSupported = false
+    this.attentionInboxSupported = false
+    this.pushWakeSupported = false
+    this.attentionClient = undefined
     this.cursor = undefined
     this.acpBackends.clear()
     this.sessionTools = undefined

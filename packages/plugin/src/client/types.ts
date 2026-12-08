@@ -1,6 +1,5 @@
 import type { AcpAuthDiagnostic } from '@dsh-remote/protocol'
 import type { LocaleKey } from '../client-locale.js'
-import type { RemoteFileContentProvider } from '../remote-file-content-provider.js'
 
 export interface ControlResult<T = unknown> {
   ok: boolean
@@ -8,9 +7,6 @@ export interface ControlResult<T = unknown> {
   error?: { code?: string; message?: string; details?: Record<string, unknown> }
 }
 
-export interface FileViewerClientServiceLike {
-  registerContentProvider(provider: RemoteFileContentProvider): () => void
-}
 
 export type RemoteTransportPreference = 'lan' | 'p2p' | 'turn' | 'relay'
 
@@ -21,6 +17,7 @@ export interface RemoteStatus {
   workspaceSelection?: RemoteWorkspaceSelection
   available: boolean
   controlUnavailable?: boolean
+  remoteToolsEnabled?: boolean
   startupError?: {
     code: string
     message: string
@@ -29,6 +26,7 @@ export interface RemoteStatus {
   deviceId?: string
   serverUrl?: string
   connected?: boolean
+  binaryWorkspaceDownload?: boolean
   recoveryGeneration?: number
   clientAuthRequired?: boolean
   connectedTargetDeviceId?: string
@@ -41,7 +39,6 @@ export interface RemoteStatus {
   }
   remoteFeatures?: {
     commandList: boolean
-    fileViewer: boolean
     terminal?: boolean
     pluginRoute?: boolean
     codex?: boolean
@@ -51,6 +48,7 @@ export interface RemoteStatus {
     opencode?: boolean
     claude?: boolean
     hermes?: boolean
+    kimi?: boolean
     workspaceTypes?: ReadonlyArray<{ id: string; name: string; capability: string; available: boolean }>
   }
   network?: RemoteNetworkDetails
@@ -240,6 +238,17 @@ export interface SidebarEntryPreference {
   read: () => SidebarEntryStyle
   subscribe: (listener: () => void) => () => void
   publish: (style: SidebarEntryStyle) => void
+}
+
+/**
+ * Whether Remote Tools injection (and thus the `@` Host mention source) is
+ * enabled. `undefined` before the initial settings read or preference publish
+ * settles. Owned by the client entry point.
+ */
+export interface RemoteToolsPreference {
+  read: () => boolean | undefined
+  subscribe: (listener: () => void) => () => void
+  publish: (enabled: boolean) => void
 }
 
 /** `ReactDOM.createPortal`, resolved once by the ModuleLoader factory. */

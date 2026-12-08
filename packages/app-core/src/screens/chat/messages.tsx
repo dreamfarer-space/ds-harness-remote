@@ -1,7 +1,9 @@
 import { heartbeatMessageBody } from '../../ui/heartbeat-message'
 import { ChatImageView } from '../../ui/chat-image'
-import { ArrowUp, Bot, Check, CircleCheck, ChevronDown, ChevronRight, ChevronUp, Code2, FilePenLine, FileSearch, ListTree, RefreshCw, ShieldAlert, Sparkles, Terminal, Wrench, User, X } from 'lucide-react-native'
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { ArrowRightLeft, ArrowUp, Bot, Check, CircleCheck, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Code2, FilePenLine, FileSearch, GitCompareArrows, HelpCircle, ListTree, RefreshCw, ShieldAlert, Sparkles, Terminal, Wrench, User, X } from 'lucide-react-native'
+import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import type { WorkspaceGitTurnSummary } from '@dsh-remote/protocol'
+import { matchTurnSummaryForSection } from '../../lib/turn-diff-matching'
 import {
   AccessibilityInfo,
   ActivityIndicator,
@@ -18,7 +20,10 @@ import {
 import { Alert } from '../../ui/alert'
 import * as Clipboard from 'expo-clipboard'
 import { triggerLightHaptic } from '../../ui/haptics'
+import { tabularNumsStyle } from '../../ui/platform-style'
 import Svg, { Path } from 'react-native-svg'
+import { parseHandoffMessage, type ParsedHandoffMessage } from '../../lib/handoff-context'
+import { parseDiffReviewPrompt, type ParsedDiffReviewPrompt } from '../../lib/unified-diff'
 import { strings as zhCN } from '../../locales/i18n'
 import { foldHistory, hasVisibleMessageText } from '../../state/event-reducer'
 import { readToolHistoryDetail, useAppStore } from '../../state/store'
@@ -36,14 +41,17 @@ import type {
 } from '../../types'
 import { Button, IconButton } from '../../ui/components'
 import { FISH_LOGO_PATH, FISH_LOGO_VIEWBOX } from '../../ui/fish-logo'
-import { NativeMarkdown, useWorkspaceFilePress } from '../../ui/markdown'
+import { NativeMarkdown, parseMarkdownBlocks, useWorkspaceFilePress } from '../../ui/markdown'
 import { parseMessageQuotes, QuoteMarkIcon, QuotePreview } from '../../ui/quote-preview'
-import { PresentedFileGroup } from '../../ui/file-card'
+import { PresentedFileGroup, type PresentedFileItem } from '../../ui/file-card'
 import { extractUserSubmittedFiles } from './submitted-files'
 import { SubmittedFileStack } from './submitted-file-stack'
+import { SubmittedReviewCard } from '../../ui/review-card'
+import { COLOR_PALETTES, getUserBubblePalettes, hexToRgba } from '../../ui/theme'
+export { getUserBubblePalettes, type UserBubblePalettes } from '../../ui/theme'
 import { useTheme, type ThemeColors } from '../../ui/theme-context'
 import { useThemedStyles } from '../../ui/use-themed-styles'
-import { DARK_CODE_PALETTE, highlightCode, LIGHT_CODE_PALETTE } from '../../ui/syntax-highlight'
+import { highlightCode, syntaxPaletteForTheme } from '../../ui/syntax-highlight'
 import { parseBotReplyPayload } from '../bot/replies'
 import { BotReplies } from '../bot/reply-view'
 import type { BotObject } from '../../services/bot-catalog'
@@ -51,11 +59,53 @@ import type { ProcessActivity, ProcessSegment } from '../chat-process'
 import { aggregateTurnUsage, processSummary, processDetail, processSegments, sameUsage, shouldShowTurnResponseActions, toolActivity, toolDisplayName } from '../chat-process'
 import { MessageActions } from '../message-actions'
 import { IntelligentUiCard } from '../intelligent-ui-card'
+import { harnessDisplayName, handoffPresetLabel } from './handoff-modal'
 import { createStyles } from './styles'
 import type { MarkdownChunkSection } from './transcript-chunks'
+import {
+  countChatMessageMatches,
+  pagedUserBoundary,
+  resolvePagedUserMatchLocation,
+  splitHighlightRuns,
+  USER_MESSAGE_INLINE_LIMIT,
+  USER_MESSAGE_PAGE_SIZE,
+  type SearchHighlightState,
+} from './chat-search'
 
-function collectEditedFiles(items: readonly ChatItem[]): { path: string; name?: string; action?: 'created' | 'edited' }[] {
-  const files: { path: string; name?: string; action?: 'created' | 'edited' }[] = []
+function sameSearchHighlight(a: SearchHighlightState | undefined, b: SearchHighlightState | undefined): boolean {
+  if (a === b) return true
+  if (a === undefined || b === undefined) return false
+  return a.query === b.query && a.activeLocalIndex === b.activeLocalIndex
+}
+
+function renderPlainSearchRuns(
+  text: string,
+  highlight: SearchHighlightState | undefined,
+  keyPrefix: string,
+) {
+  if (highlight === undefined || text.length === 0) return text
+  const runs = splitHighlightRuns(text, highlight.query)
+  if (runs.length === 1 && runs[0]!.matchOffset === null) return text
+  return runs.map((run, idx) => {
+    if (run.matchOffset === null) return run.text
+    const isActive = highlight.activeLocalIndex === run.matchOffset
+    return (
+      <Text
+        key={`${keyPrefix}:hl:${run.matchOffset}:${idx}`}
+        style={{
+          backgroundColor: isActive ? COLOR_PALETTES.amber.scale[400] : COLOR_PALETTES.amber.scale[200],
+          color: COLOR_PALETTES.paper.scale[900],
+          fontWeight: isActive ? '700' : undefined,
+        }}
+      >
+        {run.text}
+      </Text>
+    )
+  })
+}
+
+function collectEditedFiles(items: readonly ChatItem[]): PresentedFileItem[] {
+  const files: PresentedFileItem[] = []
   const seen = new Set<string>()
   for (const item of items) {
     if (item.kind !== 'tool' || item.state !== 'finished') continue
@@ -63,6 +113,23 @@ function collectEditedFiles(items: readonly ChatItem[]): { path: string; name?: 
     if (!item.arguments) continue
     try {
       const args = JSON.parse(item.arguments) as Record<string, unknown>
+      if (name === 'present' || name === 'present_files') {
+        if (!Array.isArray(args.files)) continue
+        for (const entry of args.files) {
+          if (typeof entry !== 'object' || entry === null || typeof entry.path !== 'string' || !entry.path.trim()) continue
+          const path = entry.path.trim()
+          const file: PresentedFileItem = {
+            path,
+            action: 'presented',
+            description: typeof entry.description === 'string' ? entry.description : undefined,
+          }
+          const existing = files.findIndex(file => file.path === path)
+          if (existing >= 0) files[existing] = file
+          else files.push(file)
+          seen.add(path)
+        }
+        continue
+      }
       let path: string | undefined
       let action: 'created' | 'edited' = 'edited'
       if (name === 'write' || name === 'write_file') {
@@ -94,9 +161,103 @@ function collectUnavailableUi(items: readonly ChatItem[], availableUiIds: Readon
       || (item.uiResultMeta as { ok?: unknown }).ok !== false))
 }
 
+interface TurnDiffContextValue {
+  turns: readonly WorkspaceGitTurnSummary[]
+  onOpenTurnDiff?: (turnId?: string) => void
+}
+
+const EMPTY_TURN_DIFFS: readonly WorkspaceGitTurnSummary[] = []
+const TurnDiffContext = createContext<TurnDiffContextValue>({ turns: EMPTY_TURN_DIFFS })
+
+export function TurnDiffProvider({
+  turns,
+  onOpenTurnDiff,
+  children,
+}: {
+  turns: readonly WorkspaceGitTurnSummary[]
+  onOpenTurnDiff?: (turnId?: string) => void
+  children: ReactNode
+}) {
+  const value = useMemo<TurnDiffContextValue>(
+    () => ({ turns, onOpenTurnDiff }),
+    [turns, onOpenTurnDiff],
+  )
+  return <TurnDiffContext.Provider value={value}>{children}</TurnDiffContext.Provider>
+}
+
+function TurnDiffChip({
+  summary,
+  onPress,
+}: {
+  summary: WorkspaceGitTurnSummary
+  onPress: () => void
+}) {
+  const { colors } = useTheme()
+  // Flat footer meta row, same visual language as the `PresentedFileGroup` row:
+  // no border/elevation, muted icon + label, full-width 44pt hit target.
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`${zhCN.tools.changesTurnChip(summary.totalFiles)} +${summary.totalAdditions} -${summary.totalDeletions}`}
+      onPress={() => {
+        triggerLightHaptic()
+        onPress()
+      }}
+      style={({ pressed }) => [
+        turnDiffChipStyles.chip,
+        { backgroundColor: pressed ? colors.surfaceStrong : 'transparent' },
+      ]}
+    >
+      <GitCompareArrows size={17} color={colors.muted} />
+      <Text style={[turnDiffChipStyles.label, { color: colors.muted }]} numberOfLines={1}>
+        {zhCN.tools.changesTurnChip(summary.totalFiles)}
+      </Text>
+      {summary.totalAdditions > 0 && (
+        <Text style={[turnDiffChipStyles.stat, { color: colors.success }]}>
+          +{summary.totalAdditions}
+        </Text>
+      )}
+      {summary.totalDeletions > 0 && (
+        <Text style={[turnDiffChipStyles.stat, { color: colors.danger }]}>
+          -{summary.totalDeletions}
+        </Text>
+      )}
+      <ChevronRight size={16} color={colors.muted} style={turnDiffChipStyles.chevron} />
+    </Pressable>
+  )
+}
+
+const turnDiffChipStyles = StyleSheet.create({
+  chip: {
+    minHeight: 44,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 6,
+    borderRadius: 8,
+  },
+  // Stats hug the label (as in the design mock); the chevron stays pinned to the
+  // trailing edge like `PresentedFileGroup`.
+  chevron: {
+    marginLeft: 'auto',
+  },
+  label: {
+    flexShrink: 1,
+    fontSize: 13,
+    lineHeight: 18,
+    fontWeight: '400',
+  },
+  stat: {
+    fontSize: 11.5,
+    fontWeight: '500',
+    ...tabularNumsStyle,
+  },
+})
+
 /** Only activity ranges fold; completing a turn must never hide spoken replies. */
-export const ChatProcessGroup = memo(function ChatProcessGroup({ items, artifacts, updatedArtifacts, availableUiIds, busyAction, isTurnRunning = false, turnUsage, hiddenResponseItemId, onApproval, onQuestion }: {
+export const ChatProcessGroup = memo(function ChatProcessGroup({ items, turn, artifacts, updatedArtifacts, availableUiIds, busyAction, isTurnRunning = false, turnUsage, hiddenResponseItemId, searchHighlight, turnDiffs, onOpenTurnDiff, onApproval, onQuestion }: {
   items: ChatItem[]
+  turn?: string
   artifacts: UiArtifact[]
   updatedArtifacts: UiArtifact[]
   availableUiIds: ReadonlySet<string>
@@ -105,11 +266,17 @@ export const ChatProcessGroup = memo(function ChatProcessGroup({ items, artifact
   turnUsage?: ChatMessage['usage']
   /** When the final assistant response is split into markdown-chunk FlatList rows, hide it here. */
   hiddenResponseItemId?: string
-  onApproval: (itemId: string, outcome: 'allowed-once' | 'rejected') => Promise<void>
+  searchHighlight?: SearchHighlightState
+  turnDiffs?: readonly WorkspaceGitTurnSummary[]
+  onOpenTurnDiff?: (turnId?: string) => void
+  onApproval: (itemId: string, outcome: 'allowed-once' | 'rejected', sessionId: string) => Promise<void>
   onQuestion: (itemId: string, selected: Record<string, string[]>, custom?: Record<string, string>) => Promise<void>
 }) {
   const { colors } = useTheme()
   const styles = useThemedStyles(createStyles)
+  const turnDiffCtx = useContext(TurnDiffContext)
+  const resolvedTurnDiffs = turnDiffs ?? turnDiffCtx.turns
+  const resolvedOpenTurnDiff = onOpenTurnDiff ?? turnDiffCtx.onOpenTurnDiff
   const backend = useAppStore(state => state.selectedSession?.backend)
   const last = items.at(-1)
   const hasActiveItem = items.some(isActiveChatItem)
@@ -117,6 +284,23 @@ export const ChatProcessGroup = memo(function ChatProcessGroup({ items, artifact
     && last?.kind === 'message' && last.role === 'assistant'
   const end = items.find(item => item.turnEnd !== undefined)?.turnEnd
     ?? (codexClosed ? { reason: 'completed' as const, time: 0 } : undefined)
+  const sectionTurn = turn
+    ?? items.find(item => item.turn !== undefined)?.turn
+    ?? items.find((item): item is ChatMessage => item.kind === 'message' && item.replyGroup !== undefined)?.replyGroup
+    ?? items.find((item): item is ChatMessage => item.kind === 'message' && item.codexTurnId !== undefined)?.codexTurnId
+  const matchedTurnDiff = useMemo(
+    () => (
+      hiddenResponseItemId === undefined
+      && !isTurnRunning
+      && !hasActiveItem
+      && end !== undefined
+      && resolvedOpenTurnDiff !== undefined
+      && resolvedTurnDiffs.length > 0
+        ? matchTurnSummaryForSection(resolvedTurnDiffs, sectionTurn, end.time, end.turnId)
+        : undefined
+    ),
+    [hiddenResponseItemId, isTurnRunning, hasActiveItem, end, resolvedOpenTurnDiff, resolvedTurnDiffs, sectionTurn],
+  )
   const fallbackTurnUsage = useMemo(() => aggregateTurnUsage(items), [items])
   const resolvedTurnUsage = turnUsage ?? fallbackTurnUsage
   const segments = useMemo(() => processSegments(items).flatMap((segment):
@@ -155,6 +339,29 @@ export const ChatProcessGroup = memo(function ChatProcessGroup({ items, artifact
     [hiddenResponseItemId, items],
   )
   const lastResponseIndex = segments.map(s => s.kind).lastIndexOf('response')
+  const responseHighlights = useMemo(() => {
+    if (searchHighlight === undefined) return undefined
+    const map = new Map<number, SearchHighlightState>()
+    let offset = 0
+    for (let index = 0; index < segments.length; index += 1) {
+      const segment = segments[index]!
+      if (segment.kind !== 'response') continue
+      if (hiddenResponseItemId !== undefined && segment.item.id === hiddenResponseItemId && index === lastResponseIndex) {
+        continue
+      }
+      const count = countChatMessageMatches(segment.item, searchHighlight.query, parseMarkdownBlocks)
+      if (count > 0) {
+        const activeLocalIndex = searchHighlight.activeLocalIndex !== null
+          && searchHighlight.activeLocalIndex >= offset
+          && searchHighlight.activeLocalIndex < offset + count
+          ? searchHighlight.activeLocalIndex - offset
+          : null
+        map.set(index, { query: searchHighlight.query, activeLocalIndex })
+      }
+      offset += count
+    }
+    return map
+  }, [searchHighlight, segments, hiddenResponseItemId, lastResponseIndex])
   return <View style={styles.processGroup}>
     {end !== undefined && !(end.reason === 'completed' && (hasGroupRelayReplies || hasToolSummary)) && <View style={styles.turnProcessHeader}>
       <Text style={styles.turnProcessLabel}>{label}{end.reason !== 'completed' && end.detail !== undefined ? ` · ${end.detail}` : ''}</Text>
@@ -181,6 +388,7 @@ export const ChatProcessGroup = memo(function ChatProcessGroup({ items, artifact
             artifacts={index === lastResponseIndex ? artifacts : undefined}
             editedFiles={index === lastResponseIndex ? editedFiles : undefined}
             onFilePress={onFilePress}
+            searchHighlight={responseHighlights?.get(index)}
           />
         )
       }
@@ -197,6 +405,9 @@ export const ChatProcessGroup = memo(function ChatProcessGroup({ items, artifact
       )
     })}
     {hiddenResponseItemId === undefined && lastResponseIndex === -1 && <PresentedFileGroup files={editedFiles} onFilePress={onFilePress} />}
+    {hiddenResponseItemId === undefined && matchedTurnDiff !== undefined && matchedTurnDiff.totalFiles > 0 && resolvedOpenTurnDiff !== undefined && (
+      <TurnDiffChip summary={matchedTurnDiff} onPress={() => resolvedOpenTurnDiff(matchedTurnDiff.turnId)} />
+    )}
     {hiddenResponseItemId === undefined && lastResponseIndex === -1 && artifacts.map(ui => <IntelligentUiCard key={ui.hostId + ':' + ui.sessionId + ':' + ui.uiId} artifact={ui} />)}
     {hiddenResponseItemId === undefined && updatedArtifacts.map(ui => <Text key={'updated:' + ui.uiId} style={[styles.pickerHint, { marginTop: 6 }]}>{ui.title || 'Interactive UI'} updated to version {ui.version}; see its original card above.</Text>)}
     {hiddenResponseItemId === undefined && unavailableUi.map(item => <Text key={'ui-missing:' + item.id} style={[styles.pickerHint, { color: colors.danger, marginTop: 6 }]}>Interactive UI could not be restored from this Host result. Check the original tool output and history metadata.</Text>)}
@@ -205,6 +416,8 @@ export const ChatProcessGroup = memo(function ChatProcessGroup({ items, artifact
   // Every field below is a reference that streaming rebuilds, so compare their
   // contents: a group whose text did not change keeps its rendered subtree.
   if (prev.hiddenResponseItemId !== next.hiddenResponseItemId) return false
+  if (prev.turn !== next.turn || prev.turnDiffs !== next.turnDiffs || prev.onOpenTurnDiff !== next.onOpenTurnDiff) return false
+  if (!sameSearchHighlight(prev.searchHighlight, next.searchHighlight)) return false
   if (prev.busyAction !== next.busyAction) {
     const needsBusy = next.items.some(
       item => (item.kind === 'approval' || item.kind === 'question') && item.outcome === undefined,
@@ -239,16 +452,25 @@ export const MarkdownChunkRow = memo(function MarkdownChunkRow({
   updatedArtifacts,
   availableUiIds,
   turnUsage,
+  searchHighlight,
+  turnDiffs,
+  onOpenTurnDiff,
 }: {
   section: MarkdownChunkSection
   artifacts: UiArtifact[]
   updatedArtifacts: UiArtifact[]
   availableUiIds: ReadonlySet<string>
   turnUsage?: ChatMessage['usage']
+  searchHighlight?: SearchHighlightState
+  turnDiffs?: readonly WorkspaceGitTurnSummary[]
+  onOpenTurnDiff?: (turnId?: string) => void
 }) {
   const { colors } = useTheme()
   const styles = useThemedStyles(createStyles)
   const onFilePress = useWorkspaceFilePress()
+  const turnDiffCtx = useContext(TurnDiffContext)
+  const resolvedTurnDiffs = turnDiffs ?? turnDiffCtx.turns
+  const resolvedOpenTurnDiff = onOpenTurnDiff ?? turnDiffCtx.onOpenTurnDiff
   const { item, nodes, referencedFiles, chunkIndex, chunkCount, compact, showActions, isProcessSection, processItems } = section
   const isFirst = chunkIndex === 0
   const isLast = chunkIndex === chunkCount - 1
@@ -266,6 +488,27 @@ export const MarkdownChunkRow = memo(function MarkdownChunkRow({
   const unavailableUi = useMemo(
     () => (isLast && isProcessSection && processItems !== undefined ? collectUnavailableUi(processItems, availableUiIds) : []),
     [isLast, isProcessSection, processItems, availableUiIds],
+  )
+  const turnEnd = useMemo(
+    () => (isLast ? (processItems?.find(entry => entry.turnEnd !== undefined)?.turnEnd ?? item.turnEnd) : undefined),
+    [isLast, processItems, item.turnEnd],
+  )
+  const matchedTurnDiff = useMemo(
+    () => (
+      isLast
+      && !item.streaming
+      && (turnEnd !== undefined || isProcessSection)
+      && resolvedOpenTurnDiff !== undefined
+      && resolvedTurnDiffs.length > 0
+        ? matchTurnSummaryForSection(
+            resolvedTurnDiffs,
+            section.turn ?? item.replyGroup ?? item.codexTurnId,
+            turnEnd?.time,
+            turnEnd?.turnId,
+          )
+        : undefined
+    ),
+    [isLast, item.streaming, item.replyGroup, item.codexTurnId, turnEnd, isProcessSection, resolvedOpenTurnDiff, resolvedTurnDiffs, section.turn],
   )
   const actionsItem = resolvedTurnUsage === undefined || resolvedTurnUsage === item.usage
     ? item
@@ -287,12 +530,16 @@ export const MarkdownChunkRow = memo(function MarkdownChunkRow({
           preparsedNodes={nodes}
           suppressReferencedFiles={!isLast}
           referencedFilesOverride={isLast ? referencedFiles : undefined}
+          searchHighlight={searchHighlight}
         />
       </View>
       {isLast && artifacts.map(ui => (
         <IntelligentUiCard key={ui.hostId + ':' + ui.sessionId + ':' + ui.uiId} artifact={ui} />
       ))}
       {isLast && editedFiles.length > 0 && onFilePress ? <PresentedFileGroup files={editedFiles} onFilePress={onFilePress} /> : null}
+      {isLast && matchedTurnDiff !== undefined && matchedTurnDiff.totalFiles > 0 && resolvedOpenTurnDiff !== undefined && (
+        <TurnDiffChip summary={matchedTurnDiff} onPress={() => resolvedOpenTurnDiff(matchedTurnDiff.turnId)} />
+      )}
       {isLast && showActions && !item.streaming && <MessageActions item={actionsItem} />}
       {isLast && updatedArtifacts.map(ui => (
         <Text key={'updated:' + ui.uiId} style={[styles.pickerHint, { marginTop: 6 }]}>
@@ -308,6 +555,8 @@ export const MarkdownChunkRow = memo(function MarkdownChunkRow({
   )
 }, (prev, next) => {
   if (prev.section !== next.section) return false
+  if (prev.turnDiffs !== next.turnDiffs || prev.onOpenTurnDiff !== next.onOpenTurnDiff) return false
+  if (!sameSearchHighlight(prev.searchHighlight, next.searchHighlight)) return false
   if (prev.section.chunkIndex !== prev.section.chunkCount - 1) return true
   if (!sameUsage(prev.turnUsage, next.turnUsage)) return false
   if (prev.artifacts !== next.artifacts) return false
@@ -326,7 +575,7 @@ export const ChatActivityGroup = memo(function ChatActivityGroup({ items, closed
   closed: boolean
   dense?: boolean
   busyAction?: string
-  onApproval: (itemId: string, outcome: 'allowed-once' | 'rejected') => Promise<void>
+  onApproval: (itemId: string, outcome: 'allowed-once' | 'rejected', sessionId: string) => Promise<void>
   onQuestion: (itemId: string, selected: Record<string, string[]>, custom?: Record<string, string>) => Promise<void>
 }) {
   const { colors } = useTheme()
@@ -365,7 +614,7 @@ export const ChatActivityGroup = memo(function ChatActivityGroup({ items, closed
       style={({ pressed }) => [styles.processHeader, dense && { minHeight: 32 }, pressed && styles.reasoningHeaderPressed]}>
       <View style={styles.processIcon}><ActivityIcon size={15} color={running ? colors.primary : colors.muted} /></View>
       <Text style={styles.processLabel} numberOfLines={1} ellipsizeMode="clip">{label}</Text>
-      {expanded ? <ChevronUp size={16} color={colors.muted} /> : <ChevronDown size={16} color={colors.muted} />}
+      {!pending && (expanded ? <ChevronUp size={16} color={colors.muted} /> : <ChevronDown size={16} color={colors.muted} />)}
     </Pressable>
     {(latestTool !== undefined || running) && !expanded && <View style={styles.processCurrent} accessibilityLiveRegion="polite">
       {latestTool === undefined || (!closed && latestTool.state === 'running')
@@ -376,6 +625,7 @@ export const ChatActivityGroup = memo(function ChatActivityGroup({ items, closed
     {expanded && <ScrollView ref={body} style={[{ maxHeight: Math.min(400, height / 2) }, styles.processScroll, running && styles.processScrollActive]} nestedScrollEnabled
       keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
       onLayout={() => { if (running || pending) body.current?.scrollToEnd({ animated: false }) }}
+      onContentSizeChange={() => { if (pending) body.current?.scrollToEnd({ animated: false }) }}
       contentContainerStyle={styles.processBody}>
       {items.map(item => item.kind === 'message' && item.role === 'assistant' && !hasVisibleMessageText(item.text) && !item.images?.length
         ? <View key={item.id} style={styles.activityReasoning}><NativeMarkdown text={item.reasoning ?? ''} /></View>
@@ -384,7 +634,7 @@ export const ChatActivityGroup = memo(function ChatActivityGroup({ items, closed
   </View>
 })
 
-export const ChatItemView = memo(function ChatItemView({ item, busyAction, compact, showActions, turnUsage, onApproval, onQuestion, artifacts, onSendPrompt, userBubble }: {
+export const ChatItemView = memo(function ChatItemView({ item, busyAction, compact, showActions, turnUsage, onApproval, onQuestion, artifacts, onSendPrompt, userBubble, searchHighlight }: {
   item: ChatItem
   busyAction?: string
   compact: boolean
@@ -392,10 +642,11 @@ export const ChatItemView = memo(function ChatItemView({ item, busyAction, compa
   turnUsage?: ChatMessage['usage']
   /** Paint the user's own message as a bubble on the inverse surface (group chats). */
   userBubble?: boolean
-  onApproval: (itemId: string, outcome: 'allowed-once' | 'rejected') => Promise<void>
+  onApproval: (itemId: string, outcome: 'allowed-once' | 'rejected', sessionId: string) => Promise<void>
   onQuestion: (itemId: string, selected: Record<string, string[]>, custom?: Record<string, string>) => Promise<void>
   artifacts?: UiArtifact[]
   onSendPrompt?: (text: string) => Promise<boolean>
+  searchHighlight?: SearchHighlightState
 }) {
   if (item.kind === 'approval') {
     return (
@@ -421,7 +672,7 @@ export const ChatItemView = memo(function ChatItemView({ item, busyAction, compa
     && !hasArtifacts
     && !hasVisibleMessageText(item.text) && !item.images?.length
     && hasVisibleMessageText(item.reasoning ?? '')) return <ReasoningDisclosure item={item} />
-  return <MessageBubble item={item} compact={compact} showActions={showActions} turnUsage={turnUsage} artifacts={artifacts} onSendPrompt={onSendPrompt} userBubble={userBubble} />
+  return <MessageBubble item={item} compact={compact} showActions={showActions} turnUsage={turnUsage} artifacts={artifacts} onSendPrompt={onSendPrompt} userBubble={userBubble} searchHighlight={searchHighlight} />
 })
 
 /** Retry affordance for a kept failed/unconfirmed row, with guarded resend. */
@@ -460,12 +711,12 @@ function UserRowResend({ item, status }: { item: ChatMessage; status: string }) 
     </Pressable>
   )
 }
-function HeartbeatMessage({ text, body }: { text: string; body: string }) {
+function HeartbeatMessage({ text, body, searchHighlight }: { text: string; body: string; searchHighlight?: SearchHighlightState }) {
   const [expanded, setExpanded] = useState(false)
   const { colors } = useTheme()
   const styles = useThemedStyles(createStyles)
   return <View>
-    <NativeMarkdown text={body} />
+    <NativeMarkdown text={body} searchHighlight={searchHighlight} />
     <Pressable accessibilityRole="button" accessibilityState={{ expanded }}
       onPress={() => setExpanded(value => !value)} style={styles.reasoningHeader}>
       <Code2 size={16} color={colors.muted} />
@@ -482,51 +733,179 @@ function HeartbeatMessage({ text, body }: { text: string; body: string }) {
  * When text is selected, floating callout menu [询问智能体] [拷贝] appears
  * right above the selection.
  */
-function AssistantMessageCallout({ item }: { item: ChatMessage }) {
+function AssistantMessageCallout({ item, searchHighlight }: { item: ChatMessage; searchHighlight?: SearchHighlightState }) {
   const styles = useThemedStyles(createStyles)
   const body = heartbeatMessageBody(item.text, 'assistant')
   return (
     <View style={styles.assistantProseWrap}>
-      {body === undefined ? <NativeMarkdown text={item.text} /> : <HeartbeatMessage text={item.text} body={body} />}
+      {body === undefined
+        ? <NativeMarkdown text={item.text} searchHighlight={searchHighlight} />
+        : <HeartbeatMessage text={item.text} body={body} searchHighlight={searchHighlight} />}
     </View>
   )
 }
 
-interface UserBubblePalettes {
-  bubble: ThemeColors
-  solid: ThemeColors
-  soft: ThemeColors
+function HandoffContextCard({
+  parsed,
+  userBubble,
+  isSolid,
+  solidText,
+  palette,
+  hasTrailingBody,
+}: {
+  parsed: ParsedHandoffMessage
+  userBubble: boolean
+  isSolid: boolean
+  solidText: string
+  palette: ReturnType<typeof useTheme>['colors']
+  hasTrailingBody: boolean
+}) {
+  const { colors, scheme } = useTheme()
+  const styles = useThemedStyles(createStyles)
+  const [expanded, setExpanded] = useState(true)
+  const { meta } = parsed
+  const darkSolidText = isSolid && !/^#(?:fff|ffffff)$/iu.test(solidText.trim())
+  const cardBg = userBubble
+    ? hexToRgba(colors.onInverse, scheme === 'dark' ? 0.08 : 0.12)
+    : isSolid
+      ? hexToRgba(solidText, darkSolidText ? 0.08 : 0.14)
+      : colors.surface
+  const cardBorder = userBubble
+    ? hexToRgba(colors.onInverse, scheme === 'dark' ? 0.16 : 0.22)
+    : isSolid
+      ? hexToRgba(solidText, darkSolidText ? 0.14 : 0.24)
+      : palette.surfaceStrong
+  const chipBg = userBubble
+    ? hexToRgba(colors.onInverse, scheme === 'dark' ? 0.12 : 0.18)
+    : isSolid
+      ? (darkSolidText ? hexToRgba(solidText, 0.12) : palette.surfaceStrong)
+      : colors.primarySoft
+  const chipText = userBubble || isSolid ? palette.ink : colors.primary
+  const bodyBg = userBubble
+    ? hexToRgba(colors.onInverse, scheme === 'dark' ? 0.08 : 0.16)
+    : isSolid
+      ? hexToRgba(solidText, darkSolidText ? 0.08 : 0.14)
+      : (colors.codeSurface ?? colors.surfaceStrong)
+  const stats = meta.filesCount > 0
+    ? zhCN.handoff.cardStats(meta.turnsCount, meta.filesCount)
+    : zhCN.handoff.cardStatsNoFiles(meta.turnsCount)
+  const title = zhCN.handoff.cardTitle(
+    harnessDisplayName(meta.sourceBackend),
+    harnessDisplayName(meta.targetBackend),
+  )
+
+  return (
+    <View
+      style={[
+        styles.handoffCard,
+        hasTrailingBody && styles.handoffCardSpacing,
+        { backgroundColor: cardBg, borderColor: cardBorder },
+      ]}
+    >
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={expanded ? zhCN.handoff.collapseContext : zhCN.handoff.expandContext}
+        accessibilityState={{ expanded }}
+        onPress={() => setExpanded(value => !value)}
+        style={styles.handoffCardHeader}
+      >
+        <View style={styles.handoffCardTitleRow}>
+          <ArrowRightLeft size={14} color={userBubble || isSolid ? palette.ink : palette.primary} />
+          <Text style={[styles.handoffCardTitle, { color: palette.ink }]} numberOfLines={2}>
+            {title}
+          </Text>
+          {meta.preset !== 'custom' && (
+            <View style={[styles.handoffCardPresetChip, { backgroundColor: chipBg }]}>
+              <Text style={[styles.handoffCardPresetText, { color: chipText }]}>
+                {handoffPresetLabel(meta.preset)}
+              </Text>
+            </View>
+          )}
+        </View>
+        <View style={styles.handoffCardMetaRow}>
+          <Text
+            style={[styles.handoffCardStats, { color: palette.muted }, (userBubble || isSolid) && { opacity: 0.82 }]}
+            numberOfLines={1}
+          >
+            {stats}
+          </Text>
+          {expanded
+            ? <ChevronUp size={15} color={palette.muted} />
+            : <ChevronDown size={15} color={palette.muted} />}
+        </View>
+      </Pressable>
+      {expanded && (
+        <View style={[styles.handoffCardBody, { borderTopColor: cardBorder, backgroundColor: bodyBg }]}>
+          <ScrollView style={styles.handoffCardBodyScroll} nestedScrollEnabled showsVerticalScrollIndicator>
+            <Text selectable style={[styles.handoffCardBodyText, { color: palette.ink }]}>
+              {parsed.contextBody}
+            </Text>
+          </ScrollView>
+        </View>
+      )}
+    </View>
+  )
 }
 
-const userBubblePaletteCache = new WeakMap<ThemeColors, UserBubblePalettes>()
-
-export function getUserBubblePalettes(colors: ThemeColors): UserBubblePalettes {
-  const cached = userBubblePaletteCache.get(colors)
-  if (cached !== undefined) return cached
-  const solidText = colors.onPrimary ?? colors.white
-  const palettes: UserBubblePalettes = {
-    bubble: { ...colors, ink: colors.onInverse, muted: colors.onInverse, subtle: colors.onInverse, surfaceStrong: colors.inverse },
-    solid: { ...colors, ink: solidText, muted: solidText, subtle: solidText, primary: solidText, surfaceStrong: 'rgba(255,255,255,0.18)' },
-    soft: { ...colors, surfaceStrong: colors.border },
-  }
-  userBubblePaletteCache.set(colors, palettes)
-  return palettes
+function PagedUserText({
+  text,
+  tint,
+  searchHighlight,
+}: {
+  text: string
+  tint: string
+  searchHighlight?: SearchHighlightState
+}) {
+  const styles = useThemedStyles(createStyles)
+  const [selectedPage, setSelectedPage] = useState(0)
+  const count = Math.ceil(text.length / USER_MESSAGE_PAGE_SIZE)
+  const matchLoc = useMemo(
+    () => (searchHighlight !== undefined && searchHighlight.activeLocalIndex !== null
+      ? resolvePagedUserMatchLocation(text, searchHighlight.query, searchHighlight.activeLocalIndex)
+      : undefined),
+    [text, searchHighlight],
+  )
+  useEffect(() => {
+    if (matchLoc !== undefined && matchLoc.pageLocalActiveIndex !== null) {
+      setSelectedPage(matchLoc.page)
+    }
+  }, [matchLoc])
+  const page = Math.min(selectedPage, count - 1)
+  const slice = text.slice(pagedUserBoundary(text, page), pagedUserBoundary(text, page + 1))
+  const pageHighlight: SearchHighlightState | undefined = searchHighlight === undefined
+    ? undefined
+    : {
+        query: searchHighlight.query,
+        activeLocalIndex: matchLoc !== undefined && matchLoc.page === page ? matchLoc.pageLocalActiveIndex : null,
+      }
+  return <View>
+    <Text selectable style={[styles.userMessageInlineText, { color: tint }]}>
+      {renderPlainSearchRuns(slice, pageHighlight, `paged:${page}`)}
+    </Text>
+    <View style={styles.userTextPagination}>
+      <IconButton dense label={zhCN.tools.previous} icon={ChevronLeft} tint={tint} disabled={page === 0} onPress={() => setSelectedPage(page - 1)} />
+      <Text style={[styles.userTextPaginationLabel, { color: tint }]}>{page + 1} / {count}</Text>
+      <IconButton dense label={zhCN.tools.next} icon={ChevronRight} tint={tint} disabled={page + 1 === count} onPress={() => setSelectedPage(page + 1)} />
+    </View>
+  </View>
 }
 
-function MessageBubble({ item, compact, showActions = true, turnUsage, artifacts, editedFiles, onFilePress, onSendPrompt, userBubble }: {
+function MessageBubble({ item, compact, showActions = true, turnUsage, artifacts, editedFiles, onFilePress, onSendPrompt, userBubble, searchHighlight }: {
   item: ChatMessage
   compact: boolean
   showActions?: boolean
   turnUsage?: ChatMessage['usage']
   userBubble?: boolean
   artifacts?: UiArtifact[]
-  editedFiles?: { path: string; name?: string; action?: 'created' | 'edited' }[]
+  editedFiles?: PresentedFileItem[]
   onFilePress?: (path: string) => void
   onSendPrompt?: (text: string) => Promise<boolean>
+  searchHighlight?: SearchHighlightState
 }) {
   const { colors, appearance } = useTheme()
   const styles = useThemedStyles(createStyles)
   const fallbackFilePress = useWorkspaceFilePress()
+  const turnDiffCtx = useContext(TurnDiffContext)
   const resolvedFilePress = onFilePress ?? fallbackFilePress
   const user = item.role === 'user'
   const remote = item.role === 'assistant'
@@ -537,23 +916,38 @@ function MessageBubble({ item, compact, showActions = true, turnUsage, artifacts
   const hasArtifacts = artifacts !== undefined && artifacts.length > 0
   const userMessageParts = useMemo(() => {
     if (!user) return undefined
-    const heartbeatBody = heartbeatMessageBody(item.text, 'user')
-    const { quotes, body } = parseMessageQuotes(item.text)
+    const parsedHandoff = parseHandoffMessage(item.text)
+    const heartbeatBody = parsedHandoff === undefined ? heartbeatMessageBody(item.text, 'user') : undefined
+    const effectiveMessageText = parsedHandoff !== undefined ? parsedHandoff.instruction : item.text
+    const { quotes, body } = parseMessageQuotes(effectiveMessageText)
     const extracted = heartbeatBody === undefined
       ? extractUserSubmittedFiles(body, item.files)
       : { files: [], displayText: body }
-    return { heartbeatBody, quotes, extracted }
+    const parsedReview: ParsedDiffReviewPrompt | undefined =
+      parsedHandoff === undefined && heartbeatBody === undefined
+        ? parseDiffReviewPrompt(extracted.displayText)
+        : undefined
+    return { parsedHandoff, heartbeatBody, quotes, extracted, parsedReview }
   }, [user, item.text, item.files])
 
   // Harness renders assistant prose directly on the conversation canvas.
   if (remote) {
     const actionsItem = turnUsage === undefined || turnUsage === item.usage ? item : { ...item, usage: turnUsage }
+    const standaloneTurnDiff = !compact && showActions && !item.streaming && item.turnEnd !== undefined
+      && turnDiffCtx.onOpenTurnDiff !== undefined && turnDiffCtx.turns.length > 0
+      ? matchTurnSummaryForSection(
+          turnDiffCtx.turns,
+          item.turn ?? item.replyGroup ?? item.codexTurnId,
+          item.turnEnd.time,
+          item.turnEnd.turnId,
+        )
+      : undefined
     return (
       <View style={styles.assistantBlock}>
         {showReasoning && <ReasoningDisclosure item={item} />}
         {showImages && <ChatImages images={item.images!} />}
         {showText && (
-          <AssistantMessageCallout item={item} />
+          <AssistantMessageCallout item={item} searchHighlight={searchHighlight} />
         )}
         {showStreaming && (
           <View style={styles.assistantText}>
@@ -564,6 +958,9 @@ function MessageBubble({ item, compact, showActions = true, turnUsage, artifacts
           <IntelligentUiCard key={ui.hostId + ':' + ui.sessionId + ':' + ui.uiId} artifact={ui} onSendPrompt={onSendPrompt} />
         ))}
         {editedFiles?.length && onFilePress ? <PresentedFileGroup files={editedFiles} onFilePress={onFilePress} /> : null}
+        {standaloneTurnDiff !== undefined && standaloneTurnDiff.totalFiles > 0 && turnDiffCtx.onOpenTurnDiff !== undefined && (
+          <TurnDiffChip summary={standaloneTurnDiff} onPress={() => turnDiffCtx.onOpenTurnDiff!(standaloneTurnDiff.turnId)} />
+        )}
         {showActions && !item.streaming && (showText || hasArtifacts) && <MessageActions item={actionsItem} />}
       </View>
     )
@@ -572,14 +969,21 @@ function MessageBubble({ item, compact, showActions = true, turnUsage, artifacts
   if (user && userMessageParts !== undefined) {
     const undelivered = item.sendState === 'failed' || item.sendState === 'unconfirmed'
     const status = item.sendError ?? (item.sendState === 'failed' ? zhCN.chat.sendFailed : zhCN.chat.sendUnconfirmed)
-    const { heartbeatBody, quotes, extracted } = userMessageParts
+    const { parsedHandoff, heartbeatBody, quotes, extracted, parsedReview } = userMessageParts
     const submittedFiles = extracted.files
     const displayBody = extracted.displayText
-    const hasBubbleText = heartbeatBody !== undefined || quotes.length > 0 || hasVisibleMessageText(displayBody)
+    const hasBubbleText = parsedHandoff !== undefined
+      || heartbeatBody !== undefined
+      || quotes.length > 0
+      || (parsedReview === undefined && hasVisibleMessageText(displayBody))
     const showBubbleContent = hasBubbleText || showImages
     const solidText = colors.onPrimary ?? colors.white
     const isSolid = !userBubble && appearance.bubbleStyle === 'solid'
     const userPalettes = getUserBubblePalettes(colors)
+    const activePalette = userBubble ? userPalettes.bubble : isSolid ? userPalettes.solid : userPalettes.soft
+    const pagedBody = displayBody.length > USER_MESSAGE_INLINE_LIMIT
+      ? <PagedUserText key={item.id} text={displayBody} tint={activePalette.ink} searchHighlight={searchHighlight} />
+      : undefined
     const userBubbleStyle = userBubble
       ? styles.userBubble
       : !hasBubbleText
@@ -591,15 +995,34 @@ function MessageBubble({ item, compact, showActions = true, turnUsage, artifacts
             : appearance.bubbleStyle === 'minimal'
               ? styles.userMinimalBubble
               : styles.userSoftBubble
-    const quoteTint = userBubble ? colors.onInverse : isSolid ? solidText : colors.primary
-    return <View style={styles.userBlock}>
+    const quoteTint = userBubble ? colors.onInverse : isSolid ? solidText : colors.accent
+    const hasTrailingInstruction = quotes.length > 0 || hasVisibleMessageText(displayBody)
+    const hasWideMarkdownBlock = parsedHandoff === undefined
+      && heartbeatBody === undefined
+      && quotes.length === 0
+      && pagedBody === undefined
+      && /```|~~~|^\|.+\|/mu.test(displayBody)
+    return <View style={[styles.userBlock, (hasWideMarkdownBlock || parsedReview !== undefined) && styles.wideUserMessageBlock, parsedHandoff !== undefined && styles.handoffMessageBlock]}>
       {submittedFiles.length > 0 && (
         <SubmittedFileStack files={submittedFiles} sessionId={item.sessionId} onFilePress={resolvedFilePress} />
       )}
+      {parsedReview !== undefined && (
+        <SubmittedReviewCard parsed={parsedReview} />
+      )}
       {showBubbleContent && (
-        <View style={[styles.userContent, userBubbleStyle]}>
+        <View style={[styles.userContent, userBubbleStyle, hasWideMarkdownBlock && styles.wideUserMessageContent, parsedHandoff !== undefined && styles.handoffMessageContent]}>
           {showImages && <ChatImages images={item.images!} alignEnd />}
-          {heartbeatBody !== undefined ? <HeartbeatMessage text={item.text} body={heartbeatBody} /> : quotes.length > 0 ? (
+          {parsedHandoff !== undefined && (
+            <HandoffContextCard
+              parsed={parsedHandoff}
+              userBubble={Boolean(userBubble)}
+              isSolid={isSolid}
+              solidText={solidText}
+              palette={activePalette}
+              hasTrailingBody={hasTrailingInstruction}
+            />
+          )}
+          {heartbeatBody !== undefined ? <HeartbeatMessage text={item.text} body={heartbeatBody} searchHighlight={searchHighlight} /> : quotes.length > 0 ? (
             <View style={styles.userMessageInlineWrap}>
               {quotes.map((quoteText, index) => (
                 <View key={`quote:${index}`} style={styles.composerInlineQuoteBadge}>
@@ -610,13 +1033,17 @@ function MessageBubble({ item, compact, showActions = true, turnUsage, artifacts
                 </View>
               ))}
               {hasVisibleMessageText(displayBody) && (
-                <Text selectable style={[styles.userMessageInlineText, userBubble && { color: colors.onInverse }, isSolid && { color: solidText }]}>{displayBody}</Text>
+                pagedBody ?? (
+                  <Text selectable style={[styles.userMessageInlineText, userBubble && { color: colors.onInverse }, isSolid && { color: solidText }]}>
+                    {renderPlainSearchRuns(displayBody, searchHighlight, `uquotes:${item.id}`)}
+                  </Text>
+                )
               )}
             </View>
           ) : (
             hasVisibleMessageText(displayBody) && (
               <View style={styles.userMarkdownWrap}>
-                <NativeMarkdown text={displayBody} colors={userBubble ? userPalettes.bubble : isSolid ? userPalettes.solid : userPalettes.soft} />
+                {pagedBody ?? <NativeMarkdown text={displayBody} colors={activePalette} searchHighlight={searchHighlight} />}
               </View>
             )
           )}
@@ -636,7 +1063,7 @@ function MessageBubble({ item, compact, showActions = true, turnUsage, artifacts
     <View style={[styles.messageRow, user && styles.messageRowUser]}>
       <View style={[styles.avatar, user ? styles.avatarUser : styles.avatarAssistant]}>
         {user ? (
-          <User size={16} color={colors.white} />
+          <User size={16} color={colors.onPrimary ?? colors.white} />
         ) : (
           <Bot size={17} color={colors.primary} />
         )}
@@ -644,7 +1071,7 @@ function MessageBubble({ item, compact, showActions = true, turnUsage, artifacts
       <View style={[styles.messageBody, user && styles.messageBodyUser]}>
         <Text style={styles.messageLabel}>{user ? zhCN.chat.you : zhCN.chat.system}</Text>
         {showImages && <ChatImages images={item.images!} alignEnd={user} />}
-        {showText && <NativeMarkdown text={item.text} />}
+        {showText && <NativeMarkdown text={item.text} searchHighlight={searchHighlight} />}
         {showStreaming && <StreamingCursor />}
       </View>
     </View>
@@ -772,10 +1199,11 @@ export function ChatImages({ images, alignEnd = false, tool = false }: { images:
 }
 
 function ToolDetailView({ label, detail }: { label: string; detail: ToolDisplayDetail }) {
-  const { scheme, appearance } = useTheme()
+  const { colors, scheme, paletteId, appearance } = useTheme()
   const styles = useThemedStyles(createStyles)
   const useDarkCode = appearance.codeTheme === 'dark' || (appearance.codeTheme === 'auto' && scheme === 'dark')
-  const palette = useDarkCode ? DARK_CODE_PALETTE : LIGHT_CODE_PALETTE
+  const codeScheme = useDarkCode ? 'dark' : 'light'
+  const palette = syntaxPaletteForTheme(colors, codeScheme, codeScheme === scheme ? undefined : paletteId)
   const trimmed = detail.text.trimStart()
   const likelyJson = detail.format !== 'markdown' && (trimmed.startsWith('{') || trimmed.startsWith('['))
   const tokens = useMemo(
@@ -813,7 +1241,7 @@ function compactActivityText(value: string | undefined): string | undefined {
 function ApprovalCard({ item, busy, onRespond }: {
   item: ApprovalActivity
   busy?: boolean
-  onRespond: (itemId: string, outcome: 'allowed-once' | 'rejected') => Promise<void>
+  onRespond: (itemId: string, outcome: 'allowed-once' | 'rejected', sessionId: string) => Promise<void>
 }) {
   const { colors } = useTheme()
   const styles = useThemedStyles(createStyles)
@@ -833,21 +1261,21 @@ function ApprovalCard({ item, busy, onRespond }: {
   return (
     <View style={styles.permissionCard} accessibilityRole="alert">
       <View style={styles.permissionHeader}>
-        <View style={styles.permissionIcon}><ShieldAlert size={20} color={colors.warning} /></View>
+        <View style={styles.permissionIcon}><ShieldAlert size={18} color={colors.ink} strokeWidth={1.9} /></View>
         <View style={styles.permissionHeaderCopy}>
           <Text style={styles.permissionTitle}>{zhCN.chat.permissionTitle}</Text>
           <Text style={styles.permissionKind}>{zhCN.chat.hostOperation(item.toolName)}</Text>
         </View>
       </View>
-      {item.reason !== undefined && (
+      {item.reason !== undefined && item.reason.trim().length > 0 && (
         <View style={styles.permissionDetail}>
           <Text selectable style={styles.permissionText}>{item.reason}</Text>
         </View>
       )}
       <Text style={styles.permissionScope}>{zhCN.chat.permissionScope}</Text>
       <View style={styles.permissionActions}>
-        <Button label={zhCN.chat.allowOnce} onPress={() => void onRespond(item.id, 'allowed-once')} loading={isBusy} />
-        <Button label={zhCN.chat.deny} variant="quiet" onPress={() => void onRespond(item.id, 'rejected')} disabled={isBusy} />
+        <Button label={zhCN.chat.allowOnce} variant="inverse" onPress={() => void onRespond(item.id, 'allowed-once', item.sessionId)} loading={isBusy} />
+        <Button label={zhCN.chat.deny} variant="secondary" onPress={() => void onRespond(item.id, 'rejected', item.sessionId)} disabled={isBusy} />
       </View>
     </View>
   )
@@ -902,7 +1330,7 @@ function QuestionCard({ item, busy, onRespond }: {
   return (
     <View style={styles.questionCard} accessibilityRole="alert">
       <View style={styles.permissionHeader}>
-        <View style={styles.permissionIcon}><ShieldAlert size={20} color={colors.accent} /></View>
+        <View style={styles.permissionIcon}><HelpCircle size={18} color={colors.ink} strokeWidth={1.9} /></View>
         <View style={styles.permissionHeaderCopy}>
           <Text style={styles.permissionTitle}>{zhCN.chat.questionTitle}</Text>
           <Text style={styles.permissionKind}>{item.questionState === 'continued' ? zhCN.chat.questionContinued : remaining === undefined ? zhCN.chat.answerToContinue : zhCN.chat.questionRemaining(remaining)}</Text>
@@ -911,7 +1339,7 @@ function QuestionCard({ item, busy, onRespond }: {
       {item.questions.map(question => (
         <View key={question.id} style={styles.questionBlock}>
           <Text style={styles.questionText}>{question.question}</Text>
-          {question.detail !== undefined && <Text selectable style={styles.questionDetail}>{question.detail}</Text>}
+          {question.detail !== undefined && question.detail.trim().length > 0 && <Text selectable style={styles.questionDetail}>{question.detail}</Text>}
           {(question.options ?? []).map(option => {
             const chosen = (selected[question.id] ?? []).includes(option.label)
             return (
@@ -922,10 +1350,10 @@ function QuestionCard({ item, busy, onRespond }: {
                 onPress={() => toggle(question.id, option.label, question.multiSelect === true)}
                 style={[styles.optionRow, chosen && styles.optionChosen]}
               >
-                <View style={[styles.optionDot, chosen && styles.optionDotChosen]}>{chosen && <Check size={12} color={colors.white} />}</View>
+                <View style={[styles.optionDot, chosen && styles.optionDotChosen]}>{chosen && <Check size={11} color={colors.onInverse} strokeWidth={2.5} />}</View>
                 <View style={{ flex: 1 }}>
                   <Text style={styles.optionLabel}>{option.label}</Text>
-                  {option.description !== undefined && (
+                  {option.description !== undefined && option.description.trim().length > 0 && (
                     <Text style={styles.optionDescription}>{option.description}</Text>
                   )}
                 </View>
@@ -950,7 +1378,7 @@ function QuestionCard({ item, busy, onRespond }: {
           />
         </View>
       ))}
-      <Button label={zhCN.chat.submitAnswer} onPress={() => void onRespond(item.id, selected, custom)} loading={isBusy} disabled={!allAnswered || (item.questionState === 'open' && remaining === 0)} />
+      <Button label={zhCN.chat.submitAnswer} variant="inverse" onPress={() => void onRespond(item.id, selected, custom)} loading={isBusy} disabled={!allAnswered || (item.questionState === 'open' && remaining === 0)} />
     </View>
   )
 }

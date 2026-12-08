@@ -36,7 +36,7 @@ Harness keeps running on your work computer, with the same workspaces, tools, an
 
 The DeepSeek Harness desktop edition is supported. Install the latest release:
 
-`ds-harness-remote@0.6.5`
+`ds-harness-remote`
 
 ## Features
 
@@ -73,10 +73,10 @@ Several clients can connect to the same Host at once; RPC calls and streams are 
 Open **Extensions / Plugin management** in DeepSeek Harness Desktop, choose installation
 from npm, and enter this package:
 
-`ds-harness-remote@0.6.5`
+`ds-harness-remote`
 
-Restart Desktop afterward. Its official `dsh` launcher can also install the pinned package
-with `dsh plugin --profile desktop add -w ds-harness-remote@0.6.5`.
+Restart Desktop afterward. Its official `dsh` launcher can also install the package
+with `dsh plugin --profile desktop add -w ds-harness-remote`.
 
 On DSH 0.2.2+, npm installations support version checks and updates in Plugin management, with an attempt to restore the previous version if hot updating fails. GitHub and local link installations must switch to npm first; see [online updates](docs/installation.md#online-updates-in-dsh-plugin-management).
 
@@ -103,7 +103,7 @@ After installing the ds-harness-remote plugin in DSH Go on your phone, you can a
 ## Quick start
 
 1. Open **Remote** from the DeepSeek Harness sidebar.
-2. Choose Zhihu, GitHub, or Google authorization, or sign in with an account and password. Account registration requires an invitation code; email the repository author to request one.
+2. Sign in with Zhihu, GitHub, or Google.
 3. On another device, install the same plugin in DeepSeek Harness and sign in as described in steps 1–2. Alternatively, use Remote Web, iOS, Android, or DSH Go directly without installing a plugin.
 4. Select an online Host, then choose an existing workspace or browse remote directories to open one.
 
@@ -164,12 +164,13 @@ Supported backends:
 - **OpenCode** — connects through `opencode acp`, with workspaces and history. Session archiving requires a build with the authenticated API; unarchive is not yet available.
 - **Claude** — connects through a locally authorized `claude-agent-acp`; enable it in settings. Supports text and approvals; images are not yet supported.
 - **Hermes** — connects through `hermes acp`; enable it in settings. Supports text, images, streamed output, approvals, and model selection.
+- **Kimi** — connects through `kimi acp`; enable it in settings. Supports text, images, streamed output, approvals, and model/thinking/mode selection.
 
-Claude and Hermes also support direct file and terminal access, subject to the Host's workspace boundaries and terminal settings.
+Claude, Hermes, and Kimi also support direct file and terminal access, subject to the Host's workspace boundaries and terminal settings.
 
 Setup and adapter development: [Agent workspace integration guide](docs/acp-remote.md).
 
-Model selection for Cursor, Claude, Hermes, Pi, OpenCode, and AGY on Desktop/Android uses the Host's actual model catalog as determined by the Agent’s ACP interface.
+Model selection for Cursor, Claude, Hermes, Kimi, Pi, OpenCode, and AGY on Desktop/Android uses the Host's actual model catalog as determined by the Agent’s ACP interface.
 
 Reasoning effort options depend on what the backend provides. Cursor uses a separate process per session, so model changes do not affect other conversations.
 
@@ -185,11 +186,14 @@ See [End-to-end encryption](docs/end-to-end-encryption.md) for the handshake, ke
 
 ## Network and transport
 
-The Host opens outbound connections only; it does not listen on a public port or require router port forwarding.
+The Host connects out to the Server. LAN uploads and local DSH Web access can open temporary listeners on eligible local addresses. Router port forwarding is unnecessary.
 
 Remote negotiates paths in the order `LAN -> P2P -> TURN -> Relay`.
 
 When WebRTC is unavailable or cannot connect, it falls back to the encrypted WebSocket Relay.
+
+On non-musl platforms, the Host runs native WebRTC in an isolated Node subprocess by default (falling back to werift when unavailable) so in-place DSH plugin updates do not reload native addons inside the host process; Linux musl uses werift.
+Set `DSH_REMOTE_WEBRTC_BACKEND=werift` in the Host environment to use werift on all platforms, or `DSH_REMOTE_WEBRTC_BACKEND=native-inprocess` on non-Electron hosts to opt in to in-process native loading (not recommended when using hot updates).
 
 Every path carries the same Noise ciphertext and keeps the same Host/Client identity boundary.
 
@@ -205,6 +209,7 @@ See [Network and transport](docs/network.md) for the topology, control and data 
 - General tool RPC and remote desktop are not exposed.
 - The workspace picker lists folders only and returns bounded, read-only directory metadata.
 - Remote file preview cannot write, delete, upload, execute, or open a path in an external application.
+- Markdown images referenced in chat messages follow the same session workspace containment rules and symlink restrictions as `workspaceFiles/*`. Images stored outside the session workspace (or reached through symlinks) cannot be previewed remotely; write generated charts or images inside the session workspace or view them locally on the Host.
 - Codex Remote / Agent ACP is optional, can be disabled, and follows the same encrypted Host permission boundary as the rest of Remote.
 - Removing a device revokes its credentials, membership, and active Remote connections.
 
@@ -212,7 +217,7 @@ See [Network and transport](docs/network.md) for the topology, control and data 
 
 **Do I need a public IP or port forwarding?**
 
-No. The Host only opens outbound connections and never listens on a public port.
+No. The Host connects to the Server without a public listening port.
 
 **Can the service read my conversations?**
 
@@ -228,7 +233,7 @@ There is currently no limit on concurrent client connections, with RPC calls and
 
 **Which Harness versions are supported?**
 
-The current baseline is `dsh-v0.2.2-rc.1`; `dsh-v0.2.1-rc.5` and `0.2.0` rc.2 / rc.1 remain compatible on the same official carrier. See the [compatibility guide](docs/compatibility.md).
+The current baseline is `dsh-v0.2.3-alpha.3`; `dsh-v0.2.1-rc.5` and `0.2.0` rc.2 / rc.1 remain compatible on the same official carrier. See the [compatibility guide](docs/compatibility.md).
 
 Harness `0.1.1-rc.2` ApiProxy support has been removed from the Host plugin, its bundled Remote client, and Android. Use a Host with the official Typert Remote carrier; Hosts that only provide ApiProxy or lack capability discovery are rejected, with no fallback.
 
@@ -279,7 +284,7 @@ DS Bot is a bot plugin for DeepSeek Harness (dsh) that turns dsh into a bot. You
 - [Changelog](docs/CHANGELOG.md)
 - [Privacy policy](docs/PRIVACY.md)
 - [Android guide](apps/android/README.md)
-- The current development baseline is `dsh-v0.2.2-rc.1`; validation scope is documented in [the compatibility guide](docs/compatibility.md).
+- The current development baseline is `dsh-v0.2.3-alpha.3`; validation scope is documented in [the compatibility guide](docs/compatibility.md).
 
 ## Links
 
@@ -314,7 +319,7 @@ Ready to get started? Read the [Contributing Guide](CONTRIBUTING.md) ([简体中
 
 <p align="center">
   <a href="https://github.com/liguobao/ds-harness-remote/graphs/contributors">
-    <img src="https://contrib.rocks/image?repo=liguobao/ds-harness-remote&max=30" alt="Contributors" />
+    <img src="https://contrib.rocks/image?repo=liguobao/ds-harness-remote&max=100" alt="Contributors" />
   </a>
 </p>
 

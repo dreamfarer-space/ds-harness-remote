@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Dimensions,
   Modal,
+  Platform,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -12,6 +13,7 @@ import {
   View,
 } from 'react-native'
 import { Alert } from '../ui/alert'
+import { sanitizeHandoffDisplayTitle } from '../lib/handoff-preview'
 import {
   AlertCircle,
   ArrowLeft,
@@ -41,9 +43,19 @@ import type {
   ScheduleRecord,
   ScheduleTimingChange,
 } from '../types'
+import { resolveSessionDisplayTitle } from './session-title'
+import {
+  CRON_PLACEHOLDER,
+  DEFAULT_CRON_EXPRESSION,
+  type SchedulePreset,
+  monthlyCron,
+  nextPresetRuns,
+  parseMonthlyCron,
+} from './automation-schedule-logic'
 import { strings } from '../locales/i18n'
 import { floatingShadow, radius, spacing, type } from '../ui/theme'
-import { androidRipple, continuousRadius } from '../ui/platform-style'
+import { continuousRadius } from '../ui/platform-style'
+import { resolveTopInset } from '../ui/responsive'
 import { useTheme, type ThemeColors } from '../ui/theme-context'
 import { useThemedStyles } from '../ui/use-themed-styles'
 
@@ -89,13 +101,11 @@ function extractExpectedRecord(entry: ScheduleCatalogEntry): ScheduleRecord {
   }
 }
 
-type SchedulePreset = 'daily' | 'workdays' | 'weekly' | 'monthly' | 'hourly' | 'minutely' | 'once'
-
 /** Preset -> concrete Host selector kind. */
 function presetToKind(preset: SchedulePreset): TimingKind {
   if (preset === 'workdays' || preset === 'weekly') return 'weekly'
   if (preset === 'hourly' || preset === 'minutely') return 'every'
-  if (preset === 'monthly') return 'cron'
+  if (preset === 'monthly' || preset === 'cron') return 'cron'
   if (preset === 'once') return 'at'
   return 'daily'
 }
@@ -109,6 +119,7 @@ export function AutomationTasksModal({
   const { colors } = useTheme()
   const styles = useThemedStyles(createStyles)
   const insets = useSafeAreaInsets()
+  const topInset = resolveTopInset(insets.top)
 
   const tasks = useAppStore(state => state.scheduleTasks)
   const loading = useAppStore(state => state.scheduleLoading)
@@ -147,7 +158,7 @@ export function AutomationTasksModal({
   const [formIntervalMinutes, setFormIntervalMinutes] = useState(60)
   const [formWeekdays, setFormWeekdays] = useState<number[]>([1, 2, 3, 4, 5])
   const [formDelayMinutes, setFormDelayMinutes] = useState(30)
-  const [formCronExpression, setFormCronExpression] = useState('0 9 * * *')
+  const [formCronExpression, setFormCronExpression] = useState(DEFAULT_CRON_EXPRESSION)
   const [submitting, setSubmitting] = useState(false)
 
   const formTokenRef = useRef(0)
@@ -247,7 +258,8 @@ export function AutomationTasksModal({
     const query = search.trim().toLowerCase()
     return tasks
       .filter(t => {
-        if (statusFilter !== 'all' && t.status !== statusFilter) return false
+        if (statusFilter === 'active' && t.status !== 'active') return false
+        if (statusFilter === 'inactive' && t.status === 'active') return false
         if (!query) return true
         return (
           (t.title || '').toLowerCase().includes(query) ||
@@ -270,8 +282,9 @@ export function AutomationTasksModal({
       )
       if (room) return `DS-Bot · ${room.name}`
     }
-    return title !== undefined && title !== null && title.trim() !== '' && title !== sessionId
-      ? title
+    const cleanTitle = sanitizeHandoffDisplayTitle(title ?? undefined, strings.handoff.title)
+    return cleanTitle !== undefined && cleanTitle !== sessionId
+      ? cleanTitle
       : sessionId.slice(-8)
   }
 
@@ -383,6 +396,7 @@ export function AutomationTasksModal({
           { key: 'hourly', label: strings.automation.presetHourly },
           { key: 'minutely', label: strings.automation.presetMinutely },
           { key: 'once', label: strings.automation.presetOnce },
+          { key: 'cron', label: 'Cron' },
         ] as const).map(option => ({ key: option.key, label: option.label, active: formPreset === option.key })),
         select: (key: string) => {
           setTimingDirty(true)
@@ -444,43 +458,20 @@ export function AutomationTasksModal({
     if (formPreset === 'hourly') return strings.automation.presetHourly
     if (formPreset === 'minutely') return strings.automation.presetMinutely
     if (formPreset === 'once') return strings.automation.presetOnce
+    if (formPreset === 'cron') return 'Cron'
     return strings.automation.presetDaily
   }, [formPreset, strings])
 
   /** Preview of the next three local runs for the chosen preset. */
   const nextRunsLabel = useMemo(() => {
-    const stamps: Date[] = []
-    const hours = Number(formTime.split(':')[0])
-    const minutes = Number(formTime.split(':')[1])
-    const base = new Date()
-    if (formPreset === 'minutely') {
-      for (let i = 1; i <= 3; i += 1) stamps.push(new Date(base.getTime() + i * 60_000))
-    } else if (formPreset === 'hourly') {
-      for (let i = 1; i <= 3; i += 1) stamps.push(new Date(base.getTime() + i * 3_600_000))
-    } else if (formPreset === 'once') {
-      stamps.push(new Date(base.getTime() + (formDelayMinutes ?? 15) * 60_000))
-    } else if (formPreset === 'monthly') {
-      for (let i = 0; i <= 3 && stamps.length < 3; i += 1) {
-        const candidate = new Date(base)
-        candidate.setMonth(base.getMonth() + i, 1)
-        candidate.setHours(Number.isFinite(hours) ? hours : 9, Number.isFinite(minutes) ? minutes : 0, 0, 0)
-        if (candidate.getTime() <= base.getTime()) continue
-        stamps.push(candidate)
-      }
-    } else {
-      const weekdays = formPreset === 'workdays' ? [1, 2, 3, 4, 5] : formWeekdays
-      for (let day = 0; day < 21 && stamps.length < 3; day += 1) {
-        const candidate = new Date(base)
-        candidate.setDate(base.getDate() + day)
-        candidate.setHours(Number.isFinite(hours) ? hours : 9, Number.isFinite(minutes) ? minutes : 0, 0, 0)
-        if (candidate.getTime() <= base.getTime()) continue
-        if (formPreset === 'weekly' || formPreset === 'workdays') {
-          const weekday = candidate.getDay() === 0 ? 7 : candidate.getDay()
-          if (!weekdays.includes(weekday)) continue
-        }
-        stamps.push(candidate)
-      }
-    }
+    if (formPreset === 'cron') return '—'
+    const stamps = nextPresetRuns({
+      preset: formPreset,
+      time: formTime,
+      weekdays: formWeekdays,
+      delayMinutes: formDelayMinutes ?? 15,
+      now: new Date(),
+    })
     if (stamps.length === 0) return '—'
     return stamps
       .map(
@@ -492,6 +483,8 @@ export function AutomationTasksModal({
 
   const nextRunsText =
     formTriggerMode === 'now' ? strings.automation.triggerNowHint : nextRunsLabel
+  const showNextRuns = formPreset !== 'cron'
+    && (formPreset !== 'monthly' || formTimeZone === Intl.DateTimeFormat().resolvedOptions().timeZone)
 
   const emptyTitle = useMemo(() => {
     if (statusFilter === 'inactive' && search.trim() === '') {
@@ -525,7 +518,7 @@ export function AutomationTasksModal({
     setFormIntervalMinutes(60)
     setFormWeekdays([1, 2, 3, 4, 5])
     setFormDelayMinutes(30)
-    setFormCronExpression('0 9 * * *')
+    setFormCronExpression(DEFAULT_CRON_EXPRESSION)
     setEditSnapshot(null)
     setTimingDirty(false)
     setFormMode('create')
@@ -553,6 +546,11 @@ export function AutomationTasksModal({
     setExpandedRow(null)
     setPickerAnchor(null)
     setTimingDirty(false)
+    setFormCronExpression(DEFAULT_CRON_EXPRESSION)
+    setFormTime('09:00')
+    setFormWeekdays([1, 2, 3, 4, 5])
+    setFormDelayMinutes(30)
+    setFormIntervalMinutes(60)
 
     if (task.kind === 'daily') {
       setFormKind('daily')
@@ -571,14 +569,12 @@ export function AutomationTasksModal({
       setFormTime((task.time || '09:00').substring(0, 5))
       setFormWeekdays(days)
     } else if (task.kind === 'cron') {
-      const expression = task.expression || '0 9 1 * *'
+      const expression = task.expression || DEFAULT_CRON_EXPRESSION
       setFormKind('cron')
-      setFormPreset('monthly')
       setFormCronExpression(expression)
-      const match = /^(\d{1,2}) (\d{1,2}) 1 \* \*$/u.exec(expression.trim())
-      if (match !== null) {
-        setFormTime(`${String(Number(match[2])).padStart(2, '0')}:${String(Number(match[1])).padStart(2, '0')}`)
-      }
+      const parsedTime = parseMonthlyCron(expression)
+      setFormPreset(parsedTime === null ? 'cron' : 'monthly')
+      setFormTime(parsedTime ?? '09:00')
     } else {
       setFormKind('at')
       setFormPreset('once')
@@ -610,13 +606,19 @@ export function AutomationTasksModal({
 
     if (formTriggerMode === 'scheduled' && ['daily', 'workdays', 'weekly', 'monthly'].includes(formPreset)) {
       if (!/^([01]\d|2[0-3]):([0-5]\d)$/.test(formTime.trim())) {
-        Alert.alert(strings.automation.title, '请输入有效的 24 小时制时间（格式如 09:30）')
+        Alert.alert(strings.automation.title, strings.automation.formTimeInvalid)
         return
       }
     }
 
+    if (formPreset === 'cron' && formTriggerMode === 'scheduled' && !formCronExpression.trim()) {
+      Alert.alert(strings.automation.title, strings.automation.formCronRequired)
+      return
+    }
+
     const currentToken = formTokenRef.current
     const tz = formTimeZone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai'
+    const expression = formPreset === 'monthly' ? monthlyCron(formTime.trim()) : formCronExpression.trim()
 
     setSubmitting(true)
     try {
@@ -648,12 +650,8 @@ export function AutomationTasksModal({
             time_zone: tz,
             weekdays: formWeekdays.length > 0 ? formWeekdays : [1, 2, 3, 4, 5],
           }
-        } else if (formPreset === 'monthly') {
-          const parsed = /^(\d{1,2}) (\d{1,2}) 1 \* \*$/u.exec(formCronExpression.trim())
-          const [monthHour, monthMinute] = formTime.split(':')
-          req.cron = parsed === null
-            ? { expression: formCronExpression.trim(), time_zone: tz }
-            : { expression: `${Number(monthMinute)} ${Number(monthHour)} 1 * *`, time_zone: tz }
+        } else if (formPreset === 'monthly' || formPreset === 'cron') {
+          req.cron = { expression, time_zone: tz }
         } else if (formPreset === 'hourly') {
           req.every_seconds = Math.max(60, (formIntervalMinutes || 60) * 60)
         } else if (formPreset === 'minutely') {
@@ -686,16 +684,8 @@ export function AutomationTasksModal({
                 weekdays: formWeekdays.length > 0 ? formWeekdays : [1, 2, 3, 4, 5],
               },
             }
-          } else if (formPreset === 'monthly') {
-            const parsed = /^(\d{1,2}) (\d{1,2}) 1 \* \*$/u.exec(formCronExpression.trim())
-            const [monthHour, monthMinute] = formTime.split(':')
-            change = {
-              kind: 'cron',
-              cron: {
-                expression: parsed === null ? formCronExpression.trim() : `${Number(monthMinute)} ${Number(monthHour)} 1 * *`,
-                time_zone: tz,
-              },
-            }
+          } else if (formPreset === 'monthly' || formPreset === 'cron') {
+            change = { kind: 'cron', cron: { expression, time_zone: tz } }
           } else if (formPreset === 'hourly' || formPreset === 'minutely') {
             change = {
               kind: 'every',
@@ -742,6 +732,8 @@ export function AutomationTasksModal({
           strings.automation.title,
           selectedTask.status === 'active' ? strings.automation.taskPaused : strings.automation.taskResumed
         )
+      } else {
+        Alert.alert(strings.automation.title, strings.automation.saveFailed)
       }
     } finally {
       setToggling(false)
@@ -822,6 +814,12 @@ export function AutomationTasksModal({
     }
   }
 
+  const formatStatus = (status: ScheduleCatalogEntry['status']): string => {
+    if (status === 'active') return strings.automation.statusActive
+    if (status === 'paused') return strings.automation.taskPaused
+    return strings.automation.statusInactive
+  }
+
   const formatNextRun = (scheduledAt?: string): { absolute: string; relative: string } => {
     if (!scheduledAt) return { absolute: '', relative: '' }
     const time = Date.parse(scheduledAt)
@@ -883,7 +881,7 @@ export function AutomationTasksModal({
 
   return (
     <Modal visible={visible} animationType="slide" transparent={false} onRequestClose={handleRequestClose}>
-      <View style={[styles.container, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
+      <View style={[styles.container, { paddingTop: Platform.OS === 'ios' && Platform.isPad ? Math.max(topInset, 44) : topInset, paddingBottom: insets.bottom }]}>
         {/* Unsupported Backend View */}
         {isNonNativeBackend ? (
           <View style={styles.flex}>
@@ -1029,7 +1027,7 @@ export function AutomationTasksModal({
                             style={[styles.optionChipText, active && styles.optionChipTextActive]}
                             numberOfLines={1}
                           >
-                            {sessionLabel(session.sessionId, session.title)}
+                            {sessionLabel(session.sessionId, resolveSessionDisplayTitle(session) ?? session.title)}
                           </Text>
                         </Pressable>
                       )
@@ -1080,7 +1078,7 @@ export function AutomationTasksModal({
                     </Pressable>
 
                     <View style={styles.cardDivider} />
-                    {effectiveKind !== 'every' && (
+                    {effectiveKind !== 'every' && formPreset !== 'cron' && (
                       <>
                         <Pressable
                           ref={timeRowRef}
@@ -1125,7 +1123,7 @@ export function AutomationTasksModal({
                         </View>
                       </>
                     )}
-                    {formKind === 'cron' && (
+                    {formPreset === 'cron' && (
                       <>
                         <View style={styles.cardDivider} />
                         <View style={styles.paramRow}>
@@ -1136,7 +1134,7 @@ export function AutomationTasksModal({
                               setTimingDirty(true)
                               setFormCronExpression(value)
                             }}
-                            placeholder="0 9 * * *"
+                            placeholder={CRON_PLACEHOLDER}
                             placeholderTextColor={colors.muted}
                             style={styles.rowValueInput}
                             selectionColor={colors.primary}
@@ -1145,14 +1143,18 @@ export function AutomationTasksModal({
                       </>
                     )}
 
-                    <View style={styles.cardDivider} />
-                    <View style={styles.nextBlock}>
-                      <View style={styles.nextHead}>
-                        <Text style={styles.rowLabel}>{strings.automation.formNextRuns}</Text>
-                        <Text style={styles.nextValue} numberOfLines={2}>{nextRunsText}</Text>
-                      </View>
-                      <Text style={styles.nextHint}>{strings.automation.formLocalTime}</Text>
-                    </View>
+                    {showNextRuns && (
+                      <>
+                        <View style={styles.cardDivider} />
+                        <View style={styles.nextBlock}>
+                          <View style={styles.nextHead}>
+                            <Text style={styles.rowLabel}>{strings.automation.formNextRuns}</Text>
+                            <Text style={styles.nextValue} numberOfLines={2}>{nextRunsText}</Text>
+                          </View>
+                          <Text style={styles.nextHint}>{strings.automation.formLocalTime}</Text>
+                        </View>
+                      </>
+                    )}
                   </>
                 )}
               </View>
@@ -1162,7 +1164,6 @@ export function AutomationTasksModal({
             <View style={styles.formFooter}>
               <Pressable
                 accessibilityRole="button"
-                android_ripple={androidRipple(colors)}
                 onPress={() => {
                   formTokenRef.current++
                   setSubmitting(false)
@@ -1174,7 +1175,6 @@ export function AutomationTasksModal({
               </Pressable>
               <Pressable
                 accessibilityRole="button"
-                android_ripple={androidRipple(colors)}
                 onPress={handleSaveForm}
                 disabled={submitting}
                 style={({ pressed }) => [styles.footerSaveBtn, pressed && styles.pressedBg]}
@@ -1311,9 +1311,7 @@ export function AutomationTasksModal({
                             selectedTask.status === 'active' ? styles.statusTextActive : styles.statusTextInactive,
                           ]}
                         >
-                          {selectedTask.status === 'active'
-                            ? strings.automation.statusActive
-                            : strings.automation.statusInactive}
+                          {formatStatus(selectedTask.status)}
                         </Text>
                       </View>
                     </View>
@@ -1343,7 +1341,7 @@ export function AutomationTasksModal({
 
                   {/* Pause / Resume & Edit Action Buttons */}
                   <View style={styles.actionRowContainer}>
-                    <Pressable
+                    {(selectedTask.status === 'active' || selectedTask.status === 'paused') && <Pressable
                       accessibilityRole="button"
                       accessibilityLabel={selectedTask.status === 'active' ? strings.automation.pauseTask : strings.automation.resumeTask}
                       onPress={handleToggleActive}
@@ -1367,7 +1365,7 @@ export function AutomationTasksModal({
                       >
                         {selectedTask.status === 'active' ? strings.automation.pauseTask : strings.automation.resumeTask}
                       </Text>
-                    </Pressable>
+                    </Pressable>}
 
                     <Pressable
                       accessibilityRole="button"
@@ -1386,7 +1384,7 @@ export function AutomationTasksModal({
                     <View style={styles.linkedSessionRow}>
                       <MessageSquare size={16} color={colors.muted} />
                       <Text style={styles.linkedSessionTitle} numberOfLines={1}>
-                        {sessionLabel(selectedTask.sessionId, linkedSession?.title)}
+                        {sessionLabel(selectedTask.sessionId, linkedSession ? (resolveSessionDisplayTitle(linkedSession) ?? linkedSession.title) : undefined)}
                       </Text>
                     </View>
                     <Pressable
@@ -1427,7 +1425,7 @@ export function AutomationTasksModal({
                         </Text>
                       </Text>
                       <Text style={styles.fieldValueMuted}>
-                        {sessionLabel(selectedTask.sessionId, linkedSession?.title)}
+                        {sessionLabel(selectedTask.sessionId, linkedSession ? (resolveSessionDisplayTitle(linkedSession) ?? linkedSession.title) : undefined)}
                       </Text>
                     </View>
                   ) : (
@@ -1470,7 +1468,7 @@ export function AutomationTasksModal({
                   hitSlop={8}
                   style={[styles.headerBtn, styles.headerBtnPrimary]}
                 >
-                  <Plus size={20} color={colors.white} />
+                  <Plus size={20} color={colors.onPrimary ?? colors.white} />
                 </Pressable>
               </View>
             </View>
@@ -1603,9 +1601,7 @@ export function AutomationTasksModal({
                                 active ? styles.taskBadgeActive : styles.taskBadgeInactive,
                               ]}
                             >
-                              {active
-                                ? strings.automation.statusActive
-                                : strings.automation.statusInactive}
+                              {formatStatus(task.status)}
                             </Text>
                           </View>
                           <Text style={styles.taskMetaText} numberOfLines={1}>
@@ -1675,7 +1671,7 @@ function createStyles(colors: ThemeColors) {
       borderWidth: 0,
       gap: 4,
     },
-    newBtnText: { ...type.smallStrong, color: colors.white },
+    newBtnText: { ...type.smallStrong, color: colors.onPrimary ?? colors.white },
     headerBtnPrimary: {
       backgroundColor: colors.primary,
     },
@@ -1923,7 +1919,7 @@ function createStyles(colors: ThemeColors) {
       paddingVertical: 4,
       borderRadius: radius.pill,
     },
-    errorRetryBtnText: { ...type.caption, color: colors.white, fontWeight: '600' },
+    errorRetryBtnText: { ...type.caption, color: colors.onDanger ?? colors.white, fontWeight: '600' },
     formContainer: {
       padding: spacing.md,
       paddingBottom: 120,
@@ -2351,7 +2347,7 @@ function createStyles(colors: ThemeColors) {
       maxWidth: 160,
     },
     sessionPillTextActive: {
-      color: colors.white,
+      color: colors.onPrimary ?? colors.white,
       fontWeight: '600',
     },
     kindSelectorRow: {
@@ -2382,7 +2378,7 @@ function createStyles(colors: ThemeColors) {
       color: colors.muted,
     },
     kindPillTextActive: {
-      color: colors.white,
+      color: colors.onPrimary ?? colors.white,
       fontWeight: '600',
     },
     timingDetailBox: {
@@ -2415,7 +2411,7 @@ function createStyles(colors: ThemeColors) {
       fontWeight: '600',
     },
     timeChipTextActive: {
-      color: colors.white,
+      color: colors.onPrimary ?? colors.white,
     },
     timeInput: {
       backgroundColor: colors.card,
@@ -2454,7 +2450,7 @@ function createStyles(colors: ThemeColors) {
       color: colors.muted,
     },
     weekdayCircleTextActive: {
-      color: colors.white,
+      color: colors.onPrimary ?? colors.white,
     },
     submitFormBtn: {
       backgroundColor: colors.primary,
@@ -2467,7 +2463,7 @@ function createStyles(colors: ThemeColors) {
     },
     submitFormBtnText: {
       ...type.bodyStrong,
-      color: colors.white,
+      color: colors.onPrimary ?? colors.white,
     },
   })
 }

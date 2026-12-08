@@ -19,7 +19,10 @@ export interface PeerConnectionContext {
   peerIdentityKey?: string
   sameLinkIpv6Endpoints?: AuthenticatedPeerChannel['sameLinkIpv6Endpoints']
   lanWebAddress?: AuthenticatedPeerChannel['lanWebAddress']
+  memberRelayUpload?: () => boolean
   transportMode?: () => AuthenticatedPeerChannel['mode']
+  enableLargeSecureMessages?: () => void
+  maxSecureMessageBytes?: () => number
   createTransportUpgradeHost?: AuthenticatedPeerChannel['createTransportUpgradeHost']
   connectionId: string
   peerDeviceId: string
@@ -93,7 +96,7 @@ export class ConnectionController {
     await Promise.all(replaced.map(connection => this.disconnect(connection, 'CONNECTION_REPLACED')))
 
     const router = this.createRouter(
-      { connectionId, peerDeviceId: channel.peerDeviceId, peerIdentityKey: channel.peerIdentityKey, transportMode: () => channel.mode, sameLinkIpv6Endpoints: channel.sameLinkIpv6Endpoints?.bind(channel), lanWebAddress: channel.lanWebAddress?.bind(channel), createTransportUpgradeHost: channel.createTransportUpgradeHost?.bind(channel) },
+      { connectionId, peerDeviceId: channel.peerDeviceId, peerIdentityKey: channel.peerIdentityKey, memberRelayUpload: () => channel.memberRelayUpload === true, transportMode: () => channel.mode, enableLargeSecureMessages: channel.enableLargeSecureMessages?.bind(channel), maxSecureMessageBytes: () => channel.maxSecureMessageBytes ?? MAX_SECURE_MESSAGE_BYTES, sameLinkIpv6Endpoints: channel.sameLinkIpv6Endpoints?.bind(channel), lanWebAddress: channel.lanWebAddress?.bind(channel), createTransportUpgradeHost: channel.createTransportUpgradeHost?.bind(channel) },
       message => this.sendTo(connectionId, channel, message),
     )
     const connection: ActiveConnection = {
@@ -176,20 +179,21 @@ export class ConnectionController {
       if (!this.isActive(connection)) return
       const responseBytes = encodeMessage(response).byteLength
       let outbound: RemoteMessage
-      if (responseBytes <= MAX_SECURE_MESSAGE_BYTES) {
+      const limit = connection.channel.maxSecureMessageBytes ?? MAX_SECURE_MESSAGE_BYTES
+      if (responseBytes <= limit) {
         outbound = response
       } else {
         const endpoint = extractEndpoint(message)
         this.logger?.warn('host response exceeds secure channel', {
           endpoint,
           bytes: responseBytes,
-          limit: MAX_SECURE_MESSAGE_BYTES,
+          limit,
         })
         outbound = createRpcError(
           message.id,
           'RESPONSE_TOO_LARGE',
           'The Host response is too large for the secure Remote channel. Request a smaller page.',
-          { maxBytes: MAX_SECURE_MESSAGE_BYTES },
+          { maxBytes: limit },
           true,
         )
       }

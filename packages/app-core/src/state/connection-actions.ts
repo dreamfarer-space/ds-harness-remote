@@ -2,14 +2,20 @@ import { cursorNativeId, finalizeAssistantLive, foldAcpHistory, mergeAcpHistoryA
 import { browseScope, saveSessionMessagesSnapshot, useBrowseMemory } from '../services/browse-memory'
 import { friendlyError, isSessionAuthError } from '../lib/errors'
 import { initialProbeTransports, type PreferredTransport } from '../lib/network-route'
+import { invalidateCatalogMetadata, registerAcpBackendId } from '../lib/session-backend'
 import { isAcpManagedBackend } from '../lib/workspace-key'
 import { strings as zhCN } from '../locales/i18n'
 import { resolveAutomaticPreferredTransports } from '../services/network-route'
+import { connectionLog } from '../services/connection-log'
 import { serverSession } from '../services/server-session'
 import { sessionFileStatCache } from '../services/file-stat-cache'
-import { saveLastConnectedDeviceId } from '../services/storage'
-import { isTerminalLocalMessage } from './message-helpers'
-import { acpClientForBackend, storeAcpPagedMessages } from './session-actions'
+import { proGateway } from '../lib/server-url'
+import { loadHostGateway, saveHostGateway, saveLastConnectedDeviceId } from '../services/storage'
+import { useAttentionStore } from './attention-store'
+import { reconcileActiveCodexSession } from './codex-reconcile'
+import { settleTurnItems } from './event-reducer'
+import { isPendingInteraction, isTerminalLocalMessage } from './message-helpers'
+import { ACP_PAGE_SIZE, acpClientForBackend, resolveAcpHistoryPage } from './session-actions'
 import type { SessionAccess } from './session-runtime'
 import type { AppState } from './store-state'
 import { disconnected } from './store-state'
@@ -19,10 +25,17 @@ const RELAY_DOWNGRADE_MS = 10 * 60_000
 
 export function createConnectionActions({ get, set, runtime }: SessionAccess): Pick<AppState,
   'connectDevice' | 'reconnect' | 'resumeConnection' | 'refreshConnectionNetworkDetails' | 'disconnect' | 'setOffline'> {
+  // A close can invalidate a route while the successful connection is still saving it.
+  let gatewayWrite = Promise.resolve()
+  function persistGateway(key: string, origin: string | null) {
+    gatewayWrite = gatewayWrite.then(() => saveHostGateway(key, origin)).catch(() => undefined)
+    return gatewayWrite
+  }
   return {
     async connectDevice(device, options = {}) {
       const { config, identity } = get()
       if (config === undefined || identity === undefined) return false
+      const routeKey = JSON.stringify([config.baseUrl, config.account, identity.deviceId, device.deviceId])
       const generation = ++runtime.connectionGeneration
       ++runtime.sessionLoadGeneration
       runtime.sessionReadAbort?.abort()
@@ -31,8 +44,17 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
       const memory = useBrowseMemory.getState()
       const scope = browseScope({...get(), selectedDevice: device})
       const cached = device.trusted ? memory.catalogs[scope] : undefined
+      // Register cached custom backend prefixes before the first Harness refresh.
+      for (const item of [...(cached?.workspaces ?? []), ...(cached?.sessions ?? [])]) {
+        if (item.backend !== undefined) registerAcpBackendId(item.backend)
+      }
       const sameHost = get().selectedDevice?.deviceId === device.deviceId
-      if (!sameHost) runtime.webRtcFallbackStreak = 0
+      if (!sameHost) {
+        runtime.webRtcFallbackStreak = 0
+        runtime.offlineOnlySessionIds.clear()
+        runtime.clearCompletedCodexTurns()
+        void useAttentionStore.getState().detachConnection()
+      }
       // reconnect() marks recovery before delegating here. A direct connect starts
       // a new usage lifecycle even when choosing the same Host again.
       const recovering = sameHost && get().connection.phase === 'reconnecting'
@@ -46,6 +68,7 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
         modelSelecting: false,
         agentPresetSelecting: false,
         agentPresetLoading: false,
+        agentTeamToggling: false,
         busyAction: undefined,
         codexReadySessionId: undefined,
         selectedDevice: device,
@@ -56,6 +79,7 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
         hostDescriptor: undefined,
         hostSessionEvents: false,
         hostWorkspaceGit: false,
+        hostWorkspaceGitTurns: false,
         codexAvailable: false,
         cursorAvailable: false,
         antigravityAvailable: false,
@@ -63,11 +87,12 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
         opencodeAvailable: false,
         claudeAvailable: false,
         hermesAvailable: false,
+        kimiAvailable: false,
         workspaceCatalog: undefined,
         workspaces: sameHost ? state.workspaces : cached?.workspaces ?? [],
         sessions: sameHost ? state.sessions : cached?.sessions ?? [],
-        archivedSessionIds: sameHost ? state.archivedSessionIds : [],
-        pinnedSessionIds: sameHost ? state.pinnedSessionIds : [],
+        archivedSessionIds: sameHost ? state.archivedSessionIds : cached?.archivedSessionIds ?? [],
+        pinnedSessionIds: sameHost ? state.pinnedSessionIds : cached?.pinnedSessionIds ?? [],
         sessionModels: undefined,
         error: undefined,
       }))
@@ -77,6 +102,11 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
         await runtime.closeActiveCodexStream(false)
         await runtime.closeActiveCursorStream(false)
         const { api, credentials } = await serverSession.authenticate(config.baseUrl, identity)
+        await gatewayWrite
+        const stored = await loadHostGateway(routeKey).catch(() => null)
+        const gateway = stored === config.baseUrl || stored === proGateway(config.baseUrl)
+          ? stored : await api.discoverHostGateway(device.deviceId)
+        connectionLog('connect', { phase: 'starting', lane: gateway === config.baseUrl ? 'primary' : 'pro' })
         const preference = get().transportPreference
         const requestedTransports: readonly PreferredTransport[] = preference === 'turn'
           ? ['turn', 'relay'] as const
@@ -90,14 +120,21 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
         if (generation !== runtime.connectionGeneration) return false
         set({ connectionStage: 'transport', connectionProbeOrder: initialProbeTransports(preferredTransports) })
         await runtime.connection.connect(
-          config.baseUrl,
+          gateway,
           identity,
           device,
           credentials.accessToken,
           frame => runtime.enqueueMuxFrame(generation, frame),
           {
-            refreshAccessToken: async () => (await serverSession.authenticate(config.baseUrl, identity)).credentials.accessToken,
-            fetchIceServers: async connectionId => api.turnCredentials(connectionId),
+            refreshAccessToken: async () => {
+              const session = await serverSession.authenticate(config.baseUrl, identity)
+              return session.credentials.accessToken
+            },
+            fetchIceServers: async connectionId => {
+              const session = await serverSession.authenticate(config.baseUrl, identity)
+              if (generation !== runtime.connectionGeneration) return []
+              return session.api.turnCredentials(connectionId, gateway)
+            },
             preferredTransports: [...preferredTransports],
             forceRelay,
             liveTransportUpgrade: !forceRelay && preference === 'auto',
@@ -117,9 +154,11 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
             onOpencodeArchived: nativeId => {
               if (generation !== runtime.connectionGeneration) return
               const sessionId = `opencode:${nativeId}`
+              invalidateCatalogMetadata(runtime.connection, 'opencode')
               set(state => ({
                 sessions: state.sessions.filter(item => item.sessionId !== sessionId),
                 workspaces: state.workspaces.map(workspace => ({ ...workspace, sessionIds: workspace.sessionIds.filter(id => id !== sessionId) })),
+                pinnedSessionIds: (state.pinnedSessionIds ?? []).filter(id => id !== sessionId),
               }))
               if (get().workspaceCatalog?.backend === 'opencode') void get().refreshWorkspaces('opencode')
             },
@@ -133,7 +172,10 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
             },
             onClose: closeOptions => {
               if (generation !== runtime.connectionGeneration) return
+              const stage = get().connectionStage
+              if (closeOptions?.rediscoverGateway || stage === 'transport' || stage === 'secure') void persistGateway(routeKey, null)
               // Drop local stream handles so reconnect opens a fresh stream.
+              void useAttentionStore.getState().detachConnection(generation)
               void runtime.closeActiveCodexStream(false)
               void runtime.closeActiveCursorStream(false)
               runtime.clearHarnessCatalogSync()
@@ -153,6 +195,7 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
                   connectionStage: undefined,
                   hostSessionEvents: false,
                   hostWorkspaceGit: false,
+                  hostWorkspaceGitTurns: false,
                   codexAvailable: false,
                   cursorAvailable: false,
                   antigravityAvailable: false,
@@ -160,16 +203,20 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
                   opencodeAvailable: false,
                   claudeAvailable: false,
                   hermesAvailable: false,
+                  kimiAvailable: false,
                   permissionSelecting: false,
                   modelSelecting: false,
                   agentPresetSelecting: false,
                   agentPresetLoading: false,
+                  agentTeamToggling: false,
                   busyAction: undefined,
                 })
               }
             },
           },
         )
+        if (generation !== runtime.connectionGeneration) return false
+        if (stored !== gateway) await persistGateway(routeKey, gateway)
         if (generation !== runtime.connectionGeneration) return false
         set({ connectionStage: 'loading' })
         const proxy = runtime.connection.requireProxy()
@@ -183,6 +230,7 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
           hostDescriptor,
           hostSessionEvents: runtime.connection.hasSessionEvents(),
           hostWorkspaceGit: runtime.connection.hasWorkspaceGit?.() ?? false,
+          hostWorkspaceGitTurns: runtime.connection.hasWorkspaceGitTurns?.() ?? false,
           codexAvailable: runtime.connection.hasCodex(),
           cursorAvailable: runtime.connection.hasCursor(),
           antigravityAvailable: runtime.connection.hasAntigravity(),
@@ -190,6 +238,7 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
           opencodeAvailable: runtime.connection.hasOpencode(),
           claudeAvailable: runtime.connection.hasClaude(),
           hermesAvailable: runtime.connection.hasHermes(),
+          kimiAvailable: runtime.connection.hasKimi(),
           customAcpBackends: runtime.connection.customAcpBackends?.() ?? [],
           connectionStage: 'ready',
           connectionNetworkDetails,
@@ -199,12 +248,31 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
           ...(connectedStats.mode !== 'Relay' && connectedStats.mode !== 'Disconnected' ? { relayOnlyUntil: undefined } : {}),
         })
         runtime.connectionStartedAt = Date.now()
+        void useAttentionStore.getState().attachConnection({
+          hostId: device.deviceId,
+          generation,
+          advertisedSupported: runtime.connection.hasAttentionInbox?.() === true,
+          client: runtime.connection.getAttentionClient?.(),
+        })
         await saveLastConnectedDeviceId(device.deviceId)
+        if (!recovering && generation === runtime.connectionGeneration && get().connection.phase === 'connected') {
+          const selected = get().selectedSession
+          if (
+            selected !== undefined
+            && runtime.offlineOnlySessionIds.has(selected.sessionId)
+            && !get().busyAction?.startsWith('session:')
+            && get().busyAction !== 'send-message'
+          ) {
+            void get().openSession(selected)
+          }
+        }
         return true
       } catch (error) {
         if (generation !== runtime.connectionGeneration) return false
         // Capture before close(): the carrier's close handler clears it.
         const failedStage = get().connectionStage
+        if (failedStage === 'transport' || failedStage === 'secure') await persistGateway(routeKey, null)
+        if (generation !== runtime.connectionGeneration) return false
         console.warn('[dsh-remote] Connection setup failed at stage:', failedStage, error)
         await runtime.connection.close({ preserveRecovery: recovering && !isSessionAuthError(error) })
         if (isSessionAuthError(error)) {
@@ -232,6 +300,7 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
           connectionStage: undefined,
           ...(failedStage === 'transport' ? { relayOnlyUntil: Date.now() + RELAY_DOWNGRADE_MS } : {}),
           hostWorkspaceGit: false,
+          hostWorkspaceGitTurns: false,
           codexAvailable: false,
           cursorAvailable: false,
           antigravityAvailable: false,
@@ -239,6 +308,7 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
           opencodeAvailable: false,
           claudeAvailable: false,
           hermesAvailable: false,
+          kimiAvailable: false,
           error: message,
         })
         return false
@@ -254,7 +324,7 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
       const task = (async () => {
         if (!await get().connectDevice(device, options)) return false
         const session = get().selectedSession
-        if (options.restoreSession !== false && session !== undefined) return get().openSession(session)
+        if (options.restoreSession !== false && session !== undefined) return get().openSession(session, { fillCompletedTurn: false })
         return true
       })()
       runtime.reconnectFlight = task
@@ -289,17 +359,32 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
         if (generation !== runtime.connectionGeneration || get().connection.phase !== 'connected') return
         const selected = get().selectedSession
         if (
+          selected !== undefined
+          && runtime.offlineOnlySessionIds.has(selected.sessionId)
+          && !get().busyAction?.startsWith('session:')
+          && get().busyAction !== 'send-message'
+        ) {
+          void get().openSession(selected)
+        } else if (
           selected?.backend === 'codex'
           && !get().busyAction?.startsWith('session:')
           && (runtime.activeCodexStream === undefined || get().codexReadySessionId !== selected.sessionId)
         ) {
-          void get().openSession(selected)
+          void get().openSession(selected, { fillCompletedTurn: false })
+        } else if (
+          selected?.backend === 'codex'
+          && runtime.activeCodexStream !== undefined
+          && (selected.running || runtime.activeCodexTimeline?.activeTurnId !== undefined)
+          && !get().busyAction?.startsWith('session:')
+          && get().busyAction !== 'send-message'
+        ) {
+          void reconcileActiveCodexSession({ get, set, runtime }, selected, generation)
         } else if (
           isAcpManagedBackend(selected?.backend)
           && !get().busyAction?.startsWith('session:')
           && runtime.activeCursorStream === undefined
         ) {
-          void get().openSession(selected)
+          void get().openSession(selected, { fillCompletedTurn: false })
         } else if (selected && isAcpManagedBackend(selected.backend) && selected.running && runtime.activeCursorStream !== undefined
           && !get().busyAction?.startsWith('session:') && get().busyAction !== 'send-message') {
           // The live subscription is still open. Closing it via openSession drops
@@ -309,7 +394,9 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
           const frameRevision = runtime.acpFrameRevision
           const sessionGeneration = runtime.sessionLoadGeneration
           const messagesAtRead = get().messages[selected.sessionId]
-          void readAcpHistory(acpClientForBackend(runtime.connection, selected.backend), cursorNativeId(selected), selected.backend).then(details => {
+          const acpClient = acpClientForBackend(runtime.connection, selected.backend)
+          const readOptions = acpClient.supportsHistoryPagination?.() ? { maxMessages: ACP_PAGE_SIZE } : undefined
+          void readAcpHistory(acpClient, cursorNativeId(selected), selected.backend, undefined, readOptions).then(details => {
             // Settle only if Host explicitly ended the turn, nothing streamed or mutated
             // messages while reading, and the stream/connection/session generation is unchanged.
             if (details.running !== false || generation !== runtime.connectionGeneration || sessionGeneration !== runtime.sessionLoadGeneration
@@ -330,22 +417,23 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
                 // so the persisted transcript supersedes stale partial live/optimistic rows;
                 // retain only terminal local rows and approval/question cards absent from history.
                 const preserved = existing.filter(item =>
-                  isTerminalLocalMessage(item) || item.kind === 'approval' || item.kind === 'question')
-                const merged = mergeAcpHistoryAndLive(folded, preserved)
-                const paged = storeAcpPagedMessages(selected.sessionId, merged)
+                  isTerminalLocalMessage(item) || isPendingInteraction(item))
+                const merged = settleTurnItems(mergeAcpHistoryAndLive(folded, preserved))
+                const paged = resolveAcpHistoryPage(selected.sessionId, merged, details)
                 if (canPersistSnapshot) saveSessionMessagesSnapshot(memoryScope, selected.sessionId, paged.tail)
                 return {
                   selectedSession: updated,
                   sessions: state.sessions.map(item => item.sessionId === selected.sessionId ? updated : item),
                   messages: { ...state.messages, [selected.sessionId]: paged.tail },
+                  historyTurnIncomplete: false,
                   historyHasMore: paged.historyHasMore,
                   oldestLoadedSeq: paged.oldestLoadedSeq,
                 }
               }
               // Backends without history replay (e.g. legacy Cursor) return empty events:
               // settle the active live rows in place instead of dropping earlier messages.
-              const settled = finalizeAssistantLive(existing).map(item =>
-                item.kind === 'tool' && item.state === 'running' ? { ...item, state: 'finished' as const } : item)
+              const settled = settleTurnItems(finalizeAssistantLive(existing).map(item =>
+                item.kind === 'tool' && item.state === 'running' ? { ...item, state: 'finished' as const } : item))
               if (canPersistSnapshot) saveSessionMessagesSnapshot(memoryScope, selected.sessionId, settled)
               return {
                 selectedSession: updated,
@@ -397,11 +485,14 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
       runtime.reconnectFlight = undefined
       runtime.clearPendingMuxFrames()
       runtime.clearHarnessCatalogSync()
+      void useAttentionStore.getState().detachConnection()
       sessionFileStatCache.clear()
       await runtime.closeActiveCodexStream(false)
       await runtime.closeActiveCursorStream(false)
       await runtime.connection.close()
       runtime.codexModelSelections.clear()
+      runtime.offlineOnlySessionIds.clear()
+      runtime.clearCompletedCodexTurns()
       set({
         connection: disconnected,
         connectionStage: undefined,
@@ -411,6 +502,7 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
         hostDescriptor: undefined,
         hostSessionEvents: false,
         hostWorkspaceGit: false,
+        hostWorkspaceGitTurns: false,
         codexAvailable: false,
         cursorAvailable: false,
         antigravityAvailable: false,
@@ -418,6 +510,7 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
         opencodeAvailable: false,
         claudeAvailable: false,
         hermesAvailable: false,
+        kimiAvailable: false,
         workspaceCatalog: undefined,
         workspaces: [],
         archivedSessionIds: [],
@@ -436,7 +529,9 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
         agentPresetOptions: undefined,
         agentPresetLoading: false,
         agentPresetSelecting: false,
+        agentTeamToggling: false,
         historyHasMore: false,
+        historyTurnIncomplete: false,
         historyLoadingOlder: false,
         oldestLoadedSeq: undefined,
       })
@@ -449,6 +544,7 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
         ++runtime.sessionLoadGeneration
         runtime.clearPendingMuxFrames()
         runtime.clearHarnessCatalogSync()
+        void useAttentionStore.getState().detachConnection()
         sessionFileStatCache.clear()
         void runtime.closeActiveCodexStream(false)
         void runtime.closeActiveCursorStream(false)
@@ -457,18 +553,21 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
             ...(state.connection.retryable === false ? { retryable: false } : {}) },
           hostSessionEvents: false,
           hostWorkspaceGit: false,
+          hostWorkspaceGitTurns: false,
           codexAvailable: false,
           busyAction: undefined,
           permissionSelecting: false,
           modelSelecting: false,
           agentPresetSelecting: false,
           agentPresetLoading: false,
+          agentTeamToggling: false,
           cursorAvailable: false,
           antigravityAvailable: false,
           piAvailable: false,
           opencodeAvailable: false,
           claudeAvailable: false,
           hermesAvailable: false,
+          kimiAvailable: false,
           sessions: state.sessions.map(item =>
             (isAcpManagedBackend(item.backend) || item.backend === 'codex') && item.running ? { ...item, running: false } : item,
           ),

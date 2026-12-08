@@ -1,4 +1,7 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
+import { compareAttentionItems, type AttentionStatus } from '@dsh-remote/protocol'
+import { AttentionInboxPill, attentionStatusVisual } from './attention-inbox-sheet'
+import { useAttentionStore } from '../state/attention-store'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type RefObject } from 'react'
 import {
   ActivityIndicator,
   Animated,
@@ -20,10 +23,7 @@ import {
 import { Alert } from '../ui/alert'
 import * as Haptics from 'expo-haptics'
 import * as Clipboard from 'expo-clipboard'
-import Svg, { Path } from 'react-native-svg'
 import {
-  ArrowLeft,
-  Bot,
   Check,
   ChevronDown,
   ChevronRight,
@@ -45,30 +45,34 @@ import {
 } from 'lucide-react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { useAppStore } from '../state/store'
-import { selectCustomAcpBackends } from '../state/store-state'
+import { selectCustomAcpBackends, selectKnownMember } from '../state/store-state'
 import { dispatchSessionCatalogCommand } from '../state/session-catalog-commands'
 import { isKnownBotSessionId, useBotTeamStore } from '../state/bot-store'
 import type { AgentBackend, RemoteSession, WorkspaceView } from '../types'
 import { strings } from '../locales/i18n'
-import { FISH_LOGO_PATH, FISH_LOGO_VIEWBOX } from '../ui/fish-logo'
-import { ErrorBanner, GroupCard, GroupRow, IconButton, SectionTitle } from '../ui/components'
+import { ErrorBanner, GlassBackdrop, GroupCard, GroupRow, IconButton, SectionTitle } from '../ui/components'
+import { ModeSwitchButton } from '../ui/mode-switch-button'
 import { floatingShadow, radius, spacing, type } from '../ui/theme'
-import { androidRipple, continuousRadius, elevationStyle, tabularNumsStyle } from '../ui/platform-style'
+import { continuousRadius, elevationStyle, tabularNumsStyle } from '../ui/platform-style'
 import { useTheme, type ThemeColors } from '../ui/theme-context'
 import { useThemedStyles } from '../ui/use-themed-styles'
-import { easingCurve, indicatorGeometry, motionTokens, resolveMotion } from '../ui/motion'
+import { easingCurve, motionTokens, resolveMotion } from '../ui/motion'
 import {
   DRAWER_FULL_CONTENT_MAX_WIDTH,
   WINDOW_SIZE_MEDIUM,
   drawerWidthForWindow,
-  modalSheetMaxHeight,
+  resolveTopInset,
   useResponsiveLayout,
 } from '../ui/responsive'
+import { SheetModal } from '../ui/sheet'
 import { useReduceMotion } from '../ui/use-reduce-motion'
-import { resolveSessionDisplayTitle } from './session-title'
+import { resolveSessionDisplayTitle, resolveSessionHandoffBadge } from './session-title'
 import { OfficialMenuIcons } from '../ui/official-menu-icons'
 import { isVisibleSession } from '../lib/session-visibility'
+import { isSubagentSession } from '../lib/session-kind'
 import { isAcpManagedBackend } from '../lib/workspace-key'
+import { harnessDisplayName, type SessionHandoffOrigin } from '../lib/handoff-preview'
+import { HandoffOriginBadge } from './chat/handoff-badge'
 import { browseStatus } from '../lib/backend-groups'
 import { browseScope, saveHostMode, useBrowseMemory } from '../services/browse-memory'
 import {
@@ -84,15 +88,15 @@ import {
 import { clampDrawerTranslate, shouldConfirmSwipeLeftClose, shouldStartSwipeLeftToClose } from '../lib/gesture-swipe-rules'
 import { createStoreGate, shouldAllowDrawerClose, useStoreGateSelector, type StoreGate } from '../lib/gated-store'
 import { buildTreeSections, applyManualOrder, reorderSessionIds } from '../lib/workspace-tree'
-import { BotModalsHost, BotSidebarSection, useBotTeamLoad } from './bot-sidebar-section'
-import { HomeActionsMenu } from './setup-screens'
+import { isDrawerHostHidden } from './bot/popover-menu'
+import { BotModalsGate, BotSidebarSection, useBotTeamLoad } from './bot-sidebar-section'
+import { HomeActionsMenu, openMembershipPlan } from './setup-screens'
+import { createModalActionQueue } from './chat/modal-action-queue'
+import { usePickerListMaxHeight } from './chat/modal'
+import { SessionContextMenuModal } from './session-context-menu-modal'
 import { CreateWorkspaceModal, RenameWorkspaceModal, WorkspaceActionsModal } from './workspace-modals'
 
 const SESSION_PAGE_SIZE = 3
-/** Padding inside the Agent / DS-Bot underline tab track. */
-const MODE_SWITCHER_INSET = 0
-/** Keep BotModalsHost alive briefly after store modals close so popover action delays, ConfirmDialog fade/onDismiss, and BotProfilePage slide-out can finish cleanly. */
-const BOT_MODALS_LINGER_MS = 500
 const EMPTY_SECTIONS: DrawerSection[] = []
 const sessionKeyExtractor = (item: RemoteSession) => item.sessionId
 
@@ -162,36 +166,24 @@ const HARNESS_OPTIONS: HarnessOption[] = [
   { value: 'codex', name: 'Codex' },
   { value: 'claude', name: 'Claude' },
   { value: 'hermes', name: 'Hermes' },
+  { value: 'kimi', name: 'Kimi' },
   { value: 'cursor', name: 'Cursor' },
   { value: 'antigravity', name: 'Antigravity' },
   { value: 'opencode', name: 'OpenCode' },
   { value: 'pi', name: 'Pi' },
 ]
 
-function harnessDisplayName(value: AgentBackend): string {
-  switch (value) {
-    case 'harness': return 'DeepSeek'
-    case 'codex': return 'Codex'
-    case 'claude': return 'Claude'
-    case 'hermes': return 'Hermes'
-    case 'cursor': return 'Cursor'
-    case 'antigravity': return 'Antigravity'
-    case 'opencode': return 'OpenCode'
-    case 'pi': return 'Pi'
-    default: return value
-  }
-}
-
 export interface HostSessionsDrawerProps {
-  onBack?: () => void
   onClose: () => void
   onOpenWorkspaces?: () => void
   onOpenDeviceInfo?: () => void
   onSelect: (session: RemoteSession) => Promise<void>
+  onHandoffSession?: (session: RemoteSession, workspace?: WorkspaceView) => void
   onNewSession?: () => Promise<void> | void
   onOpenAutomationTasks?: () => void
   onOpenPlugins?: () => void
   onOpenHostSwitcher?: () => void
+  onOpenAttentionInbox?: () => void
   onOpenSettings?: () => void
   onOpenAbout?: () => void
   botMode?: boolean
@@ -199,7 +191,7 @@ export interface HostSessionsDrawerProps {
   onSelectBot?: (botId: string) => void
   inline?: boolean
   open?: boolean
-  backLabel?: string
+  errorBannerVisible?: boolean
   /** 冷启动停留在侧边栏且尚未选择任何页面时，禁止手势/返回键把侧边栏划走。 */
   dismissible?: boolean
   /** 默认停留在列表或切换主机时直接就位，避免先露底层对话再滑入；从对话呼出时才滑入。 */
@@ -210,6 +202,12 @@ export interface HostSessionsDrawerProps {
   closeRef?: MutableRefObject<((options?: { withHaptic?: boolean; force?: boolean }) => void) | undefined>
   /** 冷启动点选当前会话等显式动作时，同步解锁外层 dismissible 状态。 */
   onUnlockDismissible?: () => void
+  /**
+   * 覆盖式抽屉的毛玻璃目标：指向聊天屏内包裹对话区域的 `BlurTargetView`。
+   * 传入时抽屉背景在 scrim 之上叠一层真实高斯模糊（Android 11 及以下自动
+   * 退化为纯 scrim）。inline 分栏模式没有背景层，应传 undefined。
+   */
+  backdropBlurTarget?: RefObject<View | null>
 }
 
 type DrawerStyles = ReturnType<typeof createStyles>
@@ -219,48 +217,20 @@ const BotTeamLoadBridge = memo(function BotTeamLoadBridge({ enabled }: { enabled
   return null
 })
 
-const BotModalsGate = memo(function BotModalsGate({ visible, gate }: { visible: boolean; gate: StoreGate }) {
-  const hasStoreModal = useStoreGateSelector(
-    useBotTeamStore,
-    store =>
-      store.editor !== undefined
-      || store.detailsOpen
-      || store.report !== undefined
-      || store.contextMenu !== undefined,
-    gate,
-  )
-  const [deleteConfirmActive, setDeleteConfirmActive] = useState(false)
-  const active = visible && (hasStoreModal || deleteConfirmActive)
-  const [lingerMounted, setLingerMounted] = useState(false)
-
-  useEffect(() => {
-    if (!visible) {
-      if (lingerMounted) setLingerMounted(false)
-      if (deleteConfirmActive) setDeleteConfirmActive(false)
-      return
-    }
-    if (active) {
-      if (!lingerMounted) setLingerMounted(true)
-      return
-    }
-    if (!lingerMounted) return
-    const timer = setTimeout(() => setLingerMounted(false), BOT_MODALS_LINGER_MS)
-    return () => clearTimeout(timer)
-  }, [visible, active, lingerMounted, deleteConfirmActive])
-
-  if (!visible || (!active && !lingerMounted)) return null
-  return <BotModalsHost onDeleteConfirmChange={setDeleteConfirmActive} />
-})
+export { isDrawerHostHidden }
 
 interface SessionListRowProps {
   item: RemoteSession
+  displayTitle: string
+  handoffSourceLabel?: string
   sectionId: string
   accountKey: string
   index: number
   isSelected: boolean
   isFirstInList: boolean
   isLastInCard: boolean
-  isRunning: boolean
+  attentionStatus?: AttentionStatus
+  scheme: Parameters<typeof attentionStatusVisual>[2]
   isPinned: boolean
   isArchived: boolean
   depth: number
@@ -282,13 +252,16 @@ interface SessionListRowProps {
 
 const SessionListRow = memo(function SessionListRow({
   item,
+  displayTitle,
+  handoffSourceLabel,
   sectionId,
   accountKey,
   index,
   isSelected,
   isFirstInList,
   isLastInCard,
-  isRunning,
+  attentionStatus,
+  scheme,
   isPinned,
   isArchived,
   depth,
@@ -307,10 +280,11 @@ const SessionListRow = memo(function SessionListRow({
   onTouchCancel,
   onMorePress,
 }: SessionListRowProps) {
-  const displayTitle = resolveSessionDisplayTitle(item) ?? strings.sessions.untitled
-  const accessibilityLabel = isPinned
-    ? `${displayTitle}, ${strings.sessions.pinned}`
-    : displayTitle
+  const status = attentionStatus && attentionStatusVisual(attentionStatus, colors, scheme)
+  const handoffLabel = handoffSourceLabel !== undefined
+    ? (handoffSourceLabel.length > 0 ? strings.handoff.badgeFrom(handoffSourceLabel) : strings.handoff.title)
+    : undefined
+  const accessibilityLabel = [displayTitle, handoffLabel, status?.label, isPinned ? strings.sessions.pinned : undefined].filter(Boolean).join(', ')
 
   return (
     <Pressable
@@ -337,7 +311,7 @@ const SessionListRow = memo(function SessionListRow({
       ]}
     >
       <View style={styles.statusIndicatorSlot}>
-        {isRunning && <View style={styles.runningDot} />}
+        {status && <status.Icon size={13} color={status.fg} strokeWidth={2.2} />}
       </View>
       <Text
         style={[
@@ -349,6 +323,11 @@ const SessionListRow = memo(function SessionListRow({
       >
         {displayTitle}
       </Text>
+      {handoffSourceLabel !== undefined && (
+        <View style={styles.handoffBadgeSlot}>
+          <HandoffOriginBadge sourceLabel={handoffSourceLabel} selected={isSelected} compact />
+        </View>
+      )}
       {timeStr ? <Text style={styles.timeText}>{timeStr}</Text> : null}
       {isPinned && (
         <View style={styles.pinIndicator} accessibilityLabel={strings.sessions.pinned}>
@@ -406,7 +385,6 @@ const WorkspaceSectionHeader = memo(function WorkspaceSectionHeader({
     <Pressable
       accessibilityRole="button"
       accessibilityHint={workspace ? strings.workspaces.options : undefined}
-      android_ripple={androidRipple(colors)}
       onPress={() => onToggle(sectionId)}
       onLongPress={() => {
         if (workspace) onLongPress(workspace)
@@ -434,7 +412,6 @@ const WorkspaceSectionHeader = memo(function WorkspaceSectionHeader({
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={strings.workspaces.newSessionIn(title)}
-            android_ripple={androidRipple(colors, true)}
             hitSlop={8}
             onPress={e => {
               e.stopPropagation()
@@ -490,6 +467,7 @@ const HarnessPickerModal = memo(function HarnessPickerModal({
   colors,
   styles,
   onClose,
+  onDismiss,
   onSelect,
 }: {
   visible: boolean
@@ -499,69 +477,59 @@ const HarnessPickerModal = memo(function HarnessPickerModal({
   colors: ThemeColors
   styles: DrawerStyles
   onClose: () => void
+  onDismiss: () => void
   onSelect: (target: AgentBackend) => void
 }) {
-  const layout = useResponsiveLayout()
-  const sheetMaxHeight = Math.min(modalSheetMaxHeight(layout.height), 520)
+  const listMaxHeight = usePickerListMaxHeight()
 
   return (
-    <Modal
-      visible={visible}
-      transparent
-      animationType="fade"
-      onRequestClose={onClose}
-      statusBarTranslucent
-    >
-      <View style={styles.harnessBackdrop}>
-        <Pressable style={StyleSheet.absoluteFill} accessibilityRole="button" accessibilityLabel={strings.common.close} onPress={onClose} />
-        <View style={[styles.harnessDialog, { maxHeight: sheetMaxHeight }]} accessibilityViewIsModal>
-          <View style={styles.harnessHeader}>
-            <Text style={styles.harnessTitle} accessibilityRole="header">{strings.sessions.switchHarness}</Text>
-            <IconButton label={strings.common.close} icon={X} onPress={onClose} />
-          </View>
-          <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.harnessList}>
-            <GroupCard>
-              {[
-                ...HARNESS_OPTIONS,
-                ...customAcpBackends.map(id => ({ value: id as AgentBackend, name: harnessDisplayName(id) })),
-              ].filter(option => backends.includes(option.value)).map((option, index) => {
-                const chosen = option.value === backend
-                const descriptionMap = strings.sessions.backendDescriptions as Record<string, string | undefined>
-                return (
-                  <GroupRow
-                    key={option.value}
-                    first={index === 0}
-                    label={option.name}
-                    detail={descriptionMap[option.value] ?? strings.sessions.customAcpDescription}
-                    selected={chosen}
-                    chevron={false}
-                    accessory={chosen ? <Check size={19} color={colors.primary} strokeWidth={2.2} /> : undefined}
-                    onPress={() => onSelect(option.value)}
-                  />
-                )
-              })}
-            </GroupCard>
-          </ScrollView>
-        </View>
-      </View>
-    </Modal>
+    <SheetModal visible={visible} onClose={onClose} onClosed={onDismiss}>
+    <View style={styles.harnessHeader}>
+      <Text style={styles.harnessTitle} accessibilityRole="header">{strings.sessions.switchHarness}</Text>
+      <IconButton label={strings.common.close} icon={X} onPress={onClose} />
+    </View>
+    <ScrollView style={{ flexShrink: 1, maxHeight: listMaxHeight }} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.harnessList} nestedScrollEnabled>
+      <GroupCard>
+        {[
+          ...HARNESS_OPTIONS,
+          ...customAcpBackends.map(id => ({ value: id as AgentBackend, name: harnessDisplayName(id) })),
+        ].filter(option => backends.includes(option.value)).map((option, index) => {
+          const chosen = option.value === backend
+          const descriptionMap = strings.sessions.backendDescriptions as Record<string, string | undefined>
+          return (
+            <GroupRow
+              key={option.value}
+              first={index === 0}
+              label={option.name}
+              detail={descriptionMap[option.value] ?? strings.sessions.customAcpDescription}
+              selected={chosen}
+              chevron={false}
+              accessory={chosen ? <Check size={19} color={colors.primary} strokeWidth={2.2} /> : undefined}
+              onPress={() => onSelect(option.value)}
+            />
+          )
+        })}
+      </GroupCard>
+    </ScrollView>
+    </SheetModal>
   )
 })
 
 interface HostSessionsDrawerBodyProps {
   inline: boolean
+  hasBottomInset: boolean
+  errorBannerVisible: boolean
   gate: StoreGate
   fullWidthCentered: boolean
-  showBackButton: boolean
-  backLabel?: string
   botMode?: boolean
-  onHeaderBack: () => void
   onClose: () => void
   onOpenDeviceInfo?: () => void
+  onHandoffSession?: HostSessionsDrawerProps['onHandoffSession']
   onSelect: (session: RemoteSession) => Promise<void>
   onOpenAutomationTasks?: () => void
   onOpenPlugins?: () => void
   onOpenHostSwitcher?: () => void
+  onOpenAttentionInbox?: () => void
   onOpenSettings?: () => void
   onOpenAbout?: () => void
   onBotModeChange?: (botMode: boolean) => void
@@ -576,18 +544,19 @@ interface HostSessionsDrawerBodyProps {
 
 const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
   inline,
+  hasBottomInset,
+  errorBannerVisible,
   gate,
   fullWidthCentered,
-  showBackButton,
-  backLabel,
   botMode,
-  onHeaderBack,
   onClose,
   onOpenDeviceInfo,
   onSelect,
+  onHandoffSession,
   onOpenAutomationTasks,
   onOpenPlugins,
   onOpenHostSwitcher,
+  onOpenAttentionInbox,
   onOpenSettings,
   onOpenAbout,
   onBotModeChange,
@@ -601,6 +570,7 @@ const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
 }: HostSessionsDrawerBodyProps) {
   const language = useStoreGateSelector(useAppStore, state => state.language, gate)
   const deviceId = useStoreGateSelector(useAppStore, state => state.selectedDevice?.deviceId, gate)
+  const membershipLinkHidden = useStoreGateSelector(useAppStore, state => !!state.membershipLinkHiddenUntil || selectKnownMember(state), gate)
   const deviceName = useStoreGateSelector(useAppStore, state => state.selectedDevice?.name, gate)
   const platform = useStoreGateSelector(useAppStore, state => state.selectedDevice?.platform, gate)
   const connectionPhase = useStoreGateSelector(useAppStore, state => state.connection.phase, gate)
@@ -613,13 +583,26 @@ const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
   const opencodeAvailable = useStoreGateSelector(useAppStore, state => state.opencodeAvailable, gate)
   const claudeAvailable = useStoreGateSelector(useAppStore, state => state.claudeAvailable, gate)
   const hermesAvailable = useStoreGateSelector(useAppStore, state => state.hermesAvailable, gate)
+  const kimiAvailable = useStoreGateSelector(useAppStore, state => state.kimiAvailable, gate)
   const customAcpBackends = useStoreGateSelector(useAppStore, selectCustomAcpBackends, gate)
   const availableBackends = useStoreGateSelector(useAppStore, state => [
     'harness', state.codexAvailable && 'codex', state.cursorAvailable && 'cursor',
     state.antigravityAvailable && 'antigravity', state.piAvailable && 'pi',
     state.opencodeAvailable && 'opencode', state.claudeAvailable && 'claude',
-    state.hermesAvailable && 'hermes', ...selectCustomAcpBackends(state),
+    state.hermesAvailable && 'hermes', state.kimiAvailable && 'kimi', ...selectCustomAcpBackends(state),
   ].filter(Boolean).join(','), gate)
+  const attentionItems = useStoreGateSelector(useAttentionStore, state => state.items, gate)
+  const attentionStatusBySession = useMemo(() => {
+    const map = new Map<string, AttentionStatus>()
+    const sorted = [...attentionItems].sort(compareAttentionItems)
+    for (const entry of sorted) {
+      if (!map.has(entry.sessionId)) {
+        map.set(entry.sessionId, entry.status)
+      }
+    }
+    return map
+  }, [attentionItems])
+  const hasTrustedHost = useStoreGateSelector(useAppStore, state => state.devices.some(d => d.trusted), gate)
   const lifecycles = useStoreGateSelector(useAppStore, state => state.sessionLifecycles, gate)
   const selected = useStoreGateSelector(useAppStore, state => state.selectedSession, gate)
   const archivedIds = useStoreGateSelector(useAppStore, state => state.archivedSessionIds, gate)
@@ -634,10 +617,12 @@ const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
   const deleteWorkspace = useStoreGateSelector(useAppStore, state => state.workspaceDelete, gate)
   const busy = useStoreGateSelector(useAppStore, state => state.busyAction, gate)
   const connected = useStoreGateSelector(useAppStore, state => state.connection.phase === 'connected', gate)
+  const connectionError = useStoreGateSelector(useAppStore, state => state.connection.error, gate)
   const error = useStoreGateSelector(useAppStore, state => state.error, gate)
   const clearError = useStoreGateSelector(useAppStore, state => state.clearError, gate)
   const devicesRefreshing = useStoreGateSelector(useAppStore, state => state.refreshing, gate)
   const refreshDevices = useStoreGateSelector(useAppStore, state => state.refreshDevices, gate)
+  const reconnect = useStoreGateSelector(useAppStore, state => state.reconnect, gate)
   const createSession = useStoreGateSelector(useAppStore, state => state.createSession, gate)
   const pinSession = useStoreGateSelector(useAppStore, state => state.pinSession, gate)
   const unpinSession = useStoreGateSelector(useAppStore, state => state.unpinSession, gate)
@@ -647,26 +632,11 @@ const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
   const unarchiveSession = useStoreGateSelector(useAppStore, state => state.unarchiveSession, gate)
 
   const hostScope = useStoreGateSelector(useAppStore, browseScope, gate)
+  const handoffOrigins = useStoreGateSelector(useBrowseMemory, state => state.handoffOrigins[hostScope], gate)
   const persistedBotMode = useStoreGateSelector(useBrowseMemory, state => state.hostModes[hostScope] === 'bot', gate)
   const activeBotMode = botMode ?? persistedBotMode
   const [drawerMode, setDrawerMode] = useState<'agent' | 'bot'>(activeBotMode ? 'bot' : 'agent')
   const reduceMotion = useReduceMotion()
-  // One indicator travels between the two equal-width segments; it starts
-  // hidden until the track has measured so it cannot flash at x=0.
-  const [modeTrackWidth, setModeTrackWidth] = useState(0)
-  const modeIndicator = useRef(new Animated.Value(activeBotMode ? 1 : 0)).current
-  const modeStart = indicatorGeometry(0, modeTrackWidth, MODE_SWITCHER_INSET)
-  const modeEnd = indicatorGeometry(1, modeTrackWidth, MODE_SWITCHER_INSET)
-  useEffect(() => {
-    const animation = Animated.timing(modeIndicator, {
-      toValue: drawerMode === 'bot' ? 1 : 0,
-      duration: resolveMotion('indicator', reduceMotion).duration,
-      easing: Easing.bezier(...easingCurve('expand')),
-      useNativeDriver: true,
-    })
-    animation.start()
-    return () => animation.stop()
-  }, [drawerMode, modeIndicator, reduceMotion])
 
   useEffect(() => {
     setDrawerMode(activeBotMode ? 'bot' : 'agent')
@@ -676,10 +646,11 @@ const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
     onBotTabActiveChange(drawerMode === 'bot')
   }, [drawerMode, onBotTabActiveChange])
 
+  // The header toggle only browses the other roster. In single-pane phone
+  // overlay mode the underlying conversation stays untouched until an item is
+  // chosen; wide inline layouts commit the shell mode right away.
   const handleSwitchMode = (nextMode: 'agent' | 'bot') => {
     setDrawerMode(nextMode)
-    // In single-pane phone overlay mode, switching tabs only browses the other
-    // roster without mutating the underlying conversation until an item is chosen.
     if (inline) {
       saveHostMode(hostScope, nextMode)
       onBotModeChange?.(nextMode === 'bot')
@@ -698,10 +669,11 @@ const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
   const [workspaceActionsEverOpened, setWorkspaceActionsEverOpened] = useState(false)
   const [renameWorkspaceTarget, setRenameWorkspaceTarget] = useState<WorkspaceView | undefined>(undefined)
   const [renameWorkspaceEverOpened, setRenameWorkspaceEverOpened] = useState(false)
-  const [showBotSearch, setShowBotSearch] = useState(false)
   const [botSearchQuery, setBotSearchQuery] = useState('')
 
   const [menuSession, setMenuSession] = useState<RemoteSession | null>(null)
+  const menuActions = useRef(createModalActionQueue(Platform.OS === 'ios')).current
+  useEffect(() => () => menuActions.cancel(), [menuActions])
   const [renameTarget, setRenameTarget] = useState<{ sessionId: string; currentTitle: string; backend?: RemoteSession['backend'] } | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
   const [renameError, setRenameError] = useState<string | null>(null)
@@ -714,7 +686,6 @@ const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
   const menuBackend = menuSession?.backend ?? 'harness'
   const canUseHarnessActions = !!menuSession && menuBackend === 'harness'
   const canPinSession = !!menuSession && (menuBackend === 'harness' || isAcpManagedBackend(menuBackend))
-  const canForkSession = !!menuSession && (menuBackend === 'harness' || isAcpManagedBackend(menuBackend))
   const menuIsPinned = !!menuSession && canPinSession && pinnedSet.has(menuSession.sessionId)
   const menuIsArchived = !!menuSession && canUseHarnessActions && archivedSet.has(menuSession.sessionId)
 
@@ -739,6 +710,8 @@ const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
   }, [backend, connected, deviceId])
 
   const [harnessPickerOpen, setHarnessPickerOpen] = useState(false)
+  const harnessPickerActions = useRef(createModalActionQueue(true)).current
+  useEffect(() => () => harnessPickerActions.cancel(), [harnessPickerActions])
   const [harnessPickerEverOpened, setHarnessPickerEverOpened] = useState(false)
 
   const isBackendAvailable = (target: AgentBackend) => {
@@ -751,19 +724,20 @@ const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
       case 'opencode': return useAppStore.getState().opencodeAvailable
       case 'claude': return useAppStore.getState().claudeAvailable
       case 'hermes': return useAppStore.getState().hermesAvailable
+      case 'kimi': return useAppStore.getState().kimiAvailable
       default: return selectCustomAcpBackends(useAppStore.getState()).includes(target)
     }
   }
 
   const handleSelectHarness = async (target: AgentBackend) => {
-    setHarnessPickerOpen(false)
     if (!isBackendAvailable(target)) {
-      Alert.alert(
+      harnessPickerActions.run(() => setHarnessPickerOpen(false), () => Alert.alert(
         strings.common.unavailable,
         strings.sessions.backendUnavailable(harnessDisplayName(target)),
-      )
+      ))
       return
     }
+    setHarnessPickerOpen(false)
 
     // Switching categories only browses the target catalogue. It must not
     // depend on cached sessions or create a thread in a fallback directory.
@@ -952,8 +926,10 @@ const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
   const [popoverRight, setPopoverRight] = useState<number>(POPOVER_RIGHT_INSET)
   const toolbarRef = useRef<View>(null)
   const containerRef = useRef<View>(null)
+  const footerToolbarRef = useRef<View>(null)
+  const [footerAnchor, setFooterAnchor] = useState<{ left: number; top: number; width: number }>()
 
-  const { colors } = useTheme()
+  const { colors, scheme } = useTheme()
   const styles = useThemedStyles(createStyles)
 
   useEffect(() => {
@@ -970,13 +946,15 @@ const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
 
   useEffect(() => {
     if (!connected) {
+      menuActions.cancel()
+      harnessPickerActions.cancel()
       setMenuSession(null)
       setRenameTarget(null)
       setRenameError(null)
       setRenaming(false)
       setToastMessage(null)
     }
-  }, [connected])
+  }, [connected, menuActions, harnessPickerActions])
 
   useEffect(() => {
     if (!toastMessage) return
@@ -1124,13 +1102,18 @@ const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
     }
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase().trim()
-      list = list.filter(s => (resolveSessionDisplayTitle(s) ?? '').toLowerCase().includes(q))
+      list = list.filter(s => {
+        const badge = resolveSessionHandoffBadge(s, handoffOrigins?.[s.sessionId])
+        const title = resolveSessionDisplayTitle(s, badge?.origin) ?? ''
+        const sourceName = badge?.sourceBackend ? harnessDisplayName(badge.sourceBackend) : ''
+        return title.toLowerCase().includes(q) || sourceName.toLowerCase().includes(q)
+      })
     }
     if (orderBy === 'updated') {
       list.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
     }
     return list
-  }, [sessions, selected, backend, archivedSet, filterMode, searchQuery, orderBy, botTeamState, hostScope])
+  }, [sessions, selected, backend, archivedSet, filterMode, searchQuery, orderBy, botTeamState, hostScope, handoffOrigins])
 
   const sections = useMemo<DrawerSection[]>(() => {
     const isRowPinned = (s: RemoteSession) => {
@@ -1259,7 +1242,6 @@ const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
     showSearch,
     searchQuery,
     searchMounted,
-    showBotSearch,
     botSearchQuery,
     createWorkspaceOpen,
     workspaceActionTarget,
@@ -1278,24 +1260,31 @@ const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
     showSearch,
     searchQuery,
     searchMounted,
-    showBotSearch,
     botSearchQuery,
     createWorkspaceOpen,
     workspaceActionTarget,
     renameWorkspaceTarget,
   }
 
-  const closeDrawer = useCallback(() => {
+  const clearTransientOverlays = useCallback(() => {
+    menuActions.cancel()
+    harnessPickerActions.cancel()
     const state = transientStateRef.current
     if (state.menuSession !== null) setMenuSession(null)
     if (state.renameTarget !== null) setRenameTarget(null)
     if (state.renameError !== null) setRenameError(null)
     if (state.renaming) setRenaming(false)
     if (state.toastMessage !== null) setToastMessage(null)
+  }, [menuActions, harnessPickerActions])
+
+  const closeDrawer = useCallback(() => {
+    clearTransientOverlays()
     onClose()
-  }, [onClose])
+  }, [onClose, clearTransientOverlays])
 
   resetRef.current = () => {
+    menuActions.cancel()
+    harnessPickerActions.cancel()
     const state = transientStateRef.current
     if (state.menuSession !== null) setMenuSession(null)
     if (state.renameTarget !== null) setRenameTarget(null)
@@ -1314,7 +1303,6 @@ const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
     } else if (state.showSearch) {
       searchMotion.setValue(0)
     }
-    if (state.showBotSearch) setShowBotSearch(false)
     if (state.botSearchQuery !== '') setBotSearchQuery('')
     if (state.createWorkspaceOpen) setCreateWorkspaceOpen(false)
     if (state.workspaceActionTarget !== undefined) setWorkspaceActionTarget(undefined)
@@ -1332,9 +1320,8 @@ const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
       if (state.searchQuery !== '') setSearchQuery('')
       return true
     }
-    if (state.showBotSearch) {
-      setShowBotSearch(false)
-      if (state.botSearchQuery !== '') setBotSearchQuery('')
+    if (state.botSearchQuery !== '') {
+      setBotSearchQuery('')
       return true
     }
     return false
@@ -1702,17 +1689,27 @@ const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
       const isDragTarget = dragState !== null && dragState.sectionId === section.id && dragState.overIndex === index && !isDragging && isPinned === dragState.isPinned
       const dropAbove = isDragTarget && dragState.fromIndex > index
       const dropBelow = isDragTarget && dragState.fromIndex < index
+      const handoffBadge = resolveSessionHandoffBadge(item, handoffOrigins?.[item.sessionId])
+      const displayTitle = resolveSessionDisplayTitle(item, handoffBadge?.origin) ?? strings.sessions.untitled
+      const handoffSourceLabel = handoffBadge === undefined
+        ? undefined
+        : handoffBadge.sourceBackend !== undefined
+          ? harnessDisplayName(handoffBadge.sourceBackend)
+          : ''
 
       return (
         <SessionListRow
           item={item}
+          displayTitle={displayTitle}
+          handoffSourceLabel={handoffSourceLabel}
           sectionId={section.id}
           accountKey={accountKey}
           index={index}
           isSelected={isSelected}
           isFirstInList={isFirstInList}
           isLastInCard={isLastInCard}
-          isRunning={isRunning}
+          attentionStatus={attentionStatusBySession.get(item.sessionId) ?? (isRunning ? 'running' : undefined)}
+          scheme={scheme}
           isPinned={isPinned}
           isArchived={isArchived}
           depth={depth}
@@ -1734,12 +1731,15 @@ const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
       )
     },
     [
+      attentionStatusBySession,
+      scheme,
       selectedSessionId,
       groupBy,
       lifecycles,
       pinnedSet,
       archivedSet,
       backend,
+      handoffOrigins,
       dragState,
       language,
       styles,
@@ -1813,7 +1813,7 @@ const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
   )
 
   const hostStatusDotColor = connectionPhase === 'connected'
-    ? colors.success
+    ? colors.onlineDot
     : connectionPhase === 'connecting' || connectionPhase === 'reconnecting'
       ? colors.warning
       : colors.disabled
@@ -1823,13 +1823,51 @@ const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
       ? strings.status.waiting
       : strings.status.offline
   const FooterHostIcon = platform === 'win32' ? Monitor : platform === 'linux' ? Server : Laptop
+  const membershipActions = (
+    <View style={styles.membershipChip}>
+      <Pressable
+        accessibilityRole="link"
+        hitSlop={{ top: 4, bottom: 8, left: 6 }}
+        onPress={() => void openMembershipPlan()}
+        style={({ pressed }) => [styles.membershipLink, pressed && styles.pressedFade]}
+      >
+        <Text numberOfLines={1} style={styles.membershipText}>{strings.settings.membership.plan}</Text>
+      </Pressable>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={strings.settings.membership.hideLink}
+        hitSlop={{ top: 4, bottom: 8, right: 6 }}
+        onPress={() => void useAppStore.getState().hideMembershipLink().catch(() => setGroupStorageError(strings.comfort.cacheSaveFailed))}
+        style={({ pressed }) => [styles.dismissMembership, pressed && styles.pressedFade]}
+      >
+        <X size={11} color={colors.muted} strokeWidth={2} />
+      </Pressable>
+    </View>
+  )
+  const inboxPill = (connected || hasTrustedHost) && onOpenAttentionInbox !== undefined && (
+    <AttentionInboxPill
+      onPress={() => {
+        Keyboard.dismiss()
+        onOpenAttentionInbox()
+      }}
+    />
+  )
+  const brandName = inline ? 'DSH Remote' : 'DS Harness Remote'
+  const measureMenuAnchor = (open = false) => {
+    footerToolbarRef.current?.measureInWindow((left, top, width) => {
+      if (width <= 0) return
+      setFooterAnchor({ left, top, width })
+      if (open) setAppMenuOpen(true)
+    })
+  }
+  const updateMenuAnchor = inline && appMenuOpen ? () => measureMenuAnchor() : undefined
+
   const hostFooterDeviceInfo = (
     <>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={`${deviceName ?? strings.devices.title} · ${strings.devices.openInfo}`}
         disabled={connectionPhase !== 'connected' || onOpenDeviceInfo === undefined}
-        android_ripple={androidRipple(colors)}
         onPress={() => {
           Keyboard.dismiss()
           onOpenDeviceInfo?.()
@@ -1843,13 +1881,12 @@ const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
         accessibilityRole="button"
         accessibilityLabel={`${deviceName ?? strings.devices.title} · ${strings.remoteHosts.switchTitle}`}
         disabled={onOpenHostSwitcher === undefined}
-        android_ripple={androidRipple(colors)}
         onPress={() => { Keyboard.dismiss(); onOpenHostSwitcher?.() }}
         hitSlop={4}
         style={({ pressed }) => [styles.hostFooterInfo, pressed && styles.pressedBg]}
       >
-        <View style={styles.hostFooterNameRow}>
-          <Text numberOfLines={1} style={styles.hostFooterName}>{deviceName ?? strings.devices.title}</Text>
+        <View style={[styles.hostFooterNameRow, inline && styles.inlineHostNameRow]}>
+          <Text numberOfLines={inline ? undefined : 1} style={styles.hostFooterName}>{deviceName ?? strings.devices.title}</Text>
         </View>
         <View style={styles.hostFooterStatusRow}>
           <View style={[styles.hostFooterDot, { backgroundColor: hostStatusDotColor }]} />
@@ -1861,114 +1898,50 @@ const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
   )
 
   const content = (
-    <View ref={containerRef} style={styles.container} collapsable={false}>
+    <View ref={containerRef} onLayout={updateMenuAnchor} style={styles.container} collapsable={false}>
       <View style={[styles.container, fullWidthCentered && styles.centeredColumn]}>
-      {/* 品牌顶部区 */}
+      {/* 顶部导航：左更多菜单 / 中标题 / 右模式切换 */}
       <View style={styles.brandHeader}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={`DS Harness Remote · ${strings.settings.about}`}
-          disabled={onOpenAbout === undefined}
-          onPress={() => {
-            Keyboard.dismiss()
-            onOpenAbout?.()
-          }}
-          hitSlop={8}
-          style={({ pressed }) => [styles.brandLeft, pressed && styles.pressedFade]}
-        >
-          <Svg
-            width={22}
-            height={(22 * FISH_LOGO_VIEWBOX.height) / FISH_LOGO_VIEWBOX.width}
-            viewBox={`0 0 ${FISH_LOGO_VIEWBOX.width} ${FISH_LOGO_VIEWBOX.height}`}
-            accessible={false}
-          >
-            <Path d={FISH_LOGO_PATH} fill={colors.ink} />
-          </Svg>
-          <Text style={styles.brandTitle} numberOfLines={1}>DS Harness Remote</Text>
-        </Pressable>
-        <View style={styles.brandRight}>
+        <View style={styles.brandSide}>
           {onOpenSettings !== undefined && (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={strings.settings.more}
+            <IconButton
+              dense
+              round
+              label={strings.settings.more}
+              icon={MoreVertical}
               onPress={() => { Keyboard.dismiss(); setAppMenuOpen(true) }}
-              hitSlop={8}
-              style={({ pressed }) => [styles.iconBtn, pressed && styles.pressedFade]}
-            >
-              <MoreVertical size={18} color={colors.ink} strokeWidth={1.9} />
-            </Pressable>
+            />
           )}
-          {showBackButton && (
-            <Pressable accessibilityRole="button" accessibilityLabel={backLabel ?? strings.chat.backToChat} onPress={onHeaderBack} hitSlop={8} style={({ pressed }) => [styles.iconBtnRound, pressed && styles.pressedBg]}>
-              <ArrowLeft size={18} color={colors.ink} strokeWidth={1.9} />
-            </Pressable>
-          )}
+        </View>
+        <View style={[styles.brandTitleSlot, !membershipLinkHidden && styles.brandTitleSlotStacked]}>
+          <Text style={[styles.brandTitle, !membershipLinkHidden && styles.brandTitleCompact]} numberOfLines={1}>{drawerMode === 'bot' ? 'DS Bot' : brandName}</Text>
+          {!membershipLinkHidden && membershipActions}
+        </View>
+        <View style={styles.brandSide}>
+          <ModeSwitchButton
+            round
+            target={drawerMode === 'bot' ? 'agent' : 'bot'}
+            onPress={() => { Keyboard.dismiss(); handleSwitchMode(drawerMode === 'bot' ? 'agent' : 'bot') }}
+          />
         </View>
       </View>
 
-      {!connected && error !== undefined && (
+      {errorBannerVisible && error !== undefined && (
         <ErrorBanner
           message={error}
-          onRetry={() => void refreshDevices()}
+          onRetry={!connected
+            ? () => {
+                if (deviceId !== undefined && connectionError === error) {
+                  void reconnect()
+                } else {
+                  void refreshDevices()
+                }
+              }
+            : undefined}
           onDismiss={clearError}
+          style={styles.drawerErrorBanner}
         />
       )}
-
-      {/* 顶部模式切换底线页签：智能体 / DS-Bot */}
-      <View
-        style={styles.modeSwitcherWrap}
-        onLayout={event => setModeTrackWidth(event.nativeEvent.layout.width)}
-      >
-        {modeStart.width > 0 && (
-          <Animated.View
-            pointerEvents="none"
-            style={[
-              styles.modeSwitcherIndicator,
-              {
-                width: modeStart.width,
-                transform: [
-                  { translateX: modeIndicator.interpolate({
-                    inputRange: [0, 1],
-                    outputRange: [modeStart.x, modeEnd.x],
-                  }) },
-                ],
-              },
-            ]}
-          >
-            <View style={styles.modeSwitcherIndicatorBar} />
-          </Animated.View>
-        )}
-        <Pressable
-          accessibilityRole="tab"
-          accessibilityState={{ selected: drawerMode === 'agent' }}
-          accessibilityLabel={strings.sessions.agentsTab}
-          onPress={() => handleSwitchMode('agent')}
-          style={({ pressed }) => [
-            styles.modeSwitcherTab,
-            pressed && styles.pressedFade,
-          ]}
-        >
-          <LayoutGrid size={15} color={drawerMode === 'agent' ? colors.ink : colors.muted} strokeWidth={2} />
-          <Text style={[styles.modeSwitcherText, drawerMode === 'agent' && styles.modeSwitcherTextActive]}>
-            {strings.sessions.agentsTab}
-          </Text>
-        </Pressable>
-        <Pressable
-          accessibilityRole="tab"
-          accessibilityState={{ selected: drawerMode === 'bot' }}
-          accessibilityLabel="DS-Bot"
-          onPress={() => handleSwitchMode('bot')}
-          style={({ pressed }) => [
-            styles.modeSwitcherTab,
-            pressed && styles.pressedFade,
-          ]}
-        >
-          <Bot size={15} color={drawerMode === 'bot' ? colors.ink : colors.muted} strokeWidth={2} />
-          <Text style={[styles.modeSwitcherText, drawerMode === 'bot' && styles.modeSwitcherTextActive]}>
-            DS-Bot
-          </Text>
-        </Pressable>
-      </View>
 
       {drawerMode === 'bot' ? (
         <BotSidebarSection
@@ -1976,7 +1949,6 @@ const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
           onRefresh={handleRefreshStable}
           searchQuery={botSearchQuery}
           onSearchChange={setBotSearchQuery}
-          showSearch={showBotSearch}
           onSelectBot={id => {
             saveHostMode(hostScope, 'bot')
             onBotModeChange?.(true)
@@ -1984,275 +1956,218 @@ const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
             try {
               useBotTeamStore.getState().setSelectedId(id)
               onSelectBot?.(id)
-              if (!inline) closeDrawer()
+              if (inline) {
+                closeDrawer()
+              } else {
+                clearTransientOverlays()
+                smoothClose(false, true, true)
+              }
             } finally {
               if (!inline) releaseFreeze()
             }
           }}
         />
       ) : (
-        <>
-          {/* Workspaces 标题栏与平台筛选、工具栏 */}
-          <View ref={toolbarRef} style={styles.workspacesToolbarArea} collapsable={false}>
-            <View style={styles.workspacesToolbar}>
-              <View style={styles.workspacesTitleGroup}>
-                <Text style={styles.workspacesTitle} numberOfLines={1}>{strings.sessions.workspaces}</Text>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={`${strings.sessions.agentPlatform} · ${harnessDisplayName(backend)}`}
-                  hitSlop={6}
-                  onPress={() => {
-                    setHarnessPickerEverOpened(true)
-                    setHarnessPickerOpen(true)
-                  }}
-                  style={({ pressed }) => [styles.platformChip, pressed && styles.pressedFade]}
-                >
-                  <Text style={styles.platformChipText} numberOfLines={1}>{harnessDisplayName(backend)}</Text>
-                  <ChevronDown size={13} color={colors.muted} strokeWidth={2.1} />
-                </Pressable>
-              </View>
-              <View style={styles.toolbarActions}>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={strings.comfort.search}
-                  hitSlop={6}
-                  onPress={() => setShowSearch(prev => !prev)}
-                  style={styles.iconBtn}
-                >
-                  <Search size={17} color={showSearch ? colors.ink : colors.muted} />
-                </Pressable>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={strings.sessions.viewOptions}
-                  hitSlop={6}
-                  onPress={() => setShowConfigModal(prev => !prev)}
-                  style={styles.iconBtn}
-                >
-                  <Sliders size={17} color={showConfigModal ? colors.ink : colors.muted} />
-                </Pressable>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={strings.sessions.addWorkspace}
-                  hitSlop={6}
-                  onPress={() => {
-                    setCreateWorkspaceEverOpened(true)
-                    setCreateWorkspaceOpen(true)
-                  }}
-                  style={styles.iconBtn}
-                >
-                  <FolderPlus size={17} color={colors.muted} />
-                </Pressable>
-              </View>
+      <>
+        {/* Workspaces 标题栏与平台筛选、工具栏 */}
+        <View ref={toolbarRef} style={styles.workspacesToolbarArea} collapsable={false}>
+          <View style={styles.workspacesToolbar}>
+            <View style={styles.workspacesTitleGroup}>
+              <Text style={styles.workspacesTitle} numberOfLines={1}>{strings.sessions.workspaces}</Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`${strings.sessions.agentPlatform} · ${harnessDisplayName(backend)}`}
+                hitSlop={6}
+                onPress={() => {
+                  setHarnessPickerEverOpened(true)
+                  setHarnessPickerOpen(true)
+                }}
+                style={({ pressed }) => [styles.platformChip, pressed && styles.pressedFade]}
+              >
+                <Text style={styles.platformChipText} numberOfLines={1}>{harnessDisplayName(backend)}</Text>
+                <ChevronDown size={13} color={colors.muted} strokeWidth={2.1} />
+              </Pressable>
+            </View>
+            <View style={styles.toolbarActions}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={strings.comfort.search}
+                hitSlop={6}
+                onPress={() => setShowSearch(prev => !prev)}
+                style={styles.iconBtn}
+              >
+                <Search size={17} color={showSearch ? colors.ink : colors.muted} />
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={strings.sessions.viewOptions}
+                hitSlop={6}
+                onPress={() => setShowConfigModal(prev => !prev)}
+                style={styles.iconBtn}
+              >
+                <Sliders size={17} color={showConfigModal ? colors.ink : colors.muted} />
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={strings.sessions.addWorkspace}
+                hitSlop={6}
+                onPress={() => {
+                  setCreateWorkspaceEverOpened(true)
+                  setCreateWorkspaceOpen(true)
+                }}
+                style={styles.iconBtn}
+              >
+                <FolderPlus size={17} color={colors.muted} />
+              </Pressable>
             </View>
           </View>
+        </View>
 
-          {/* 搜索框 */}
-          {searchMounted && (
-            <Animated.View
-              style={[styles.searchContainer, {
-                opacity: searchMotion,
-                transform: [{ translateY: searchMotion.interpolate({ inputRange: [0, 1], outputRange: [-8, 0] }) }],
-              }]}
-            >
-              <Search size={16} color={colors.muted} />
-              <TextInput
-                value={searchQuery}
-                onChangeText={setSearchQuery}
-                placeholder={strings.comfort.search}
-                placeholderTextColor={colors.muted}
-                style={styles.searchInput}
-                autoFocus
-              />
-            </Animated.View>
-          )}
+        {/* 搜索框 */}
+        {searchMounted && (
+          <Animated.View
+            style={[styles.searchContainer, {
+              opacity: searchMotion,
+              transform: [{ translateY: searchMotion.interpolate({ inputRange: [0, 1], outputRange: [-8, 0] }) }],
+            }]}
+          >
+            <Search size={16} color={colors.muted} />
+            <TextInput
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+              placeholder={strings.comfort.search}
+              placeholderTextColor={colors.muted}
+              style={styles.searchInput}
+              autoFocus
+            />
+          </Animated.View>
+        )}
 
-          {groupStorageError && <Text accessibilityRole="alert" style={{ color: colors.muted, paddingHorizontal: spacing.md }}>{groupStorageError}</Text>}
-          {/* 会话树状列表 */}
-          <SectionList<RemoteSession, DrawerSection>
-            refreshControl={listRefreshControl}
-            alwaysBounceVertical
-            scrollEnabled={dragState === null}
-            sections={groupsReady ? sections : EMPTY_SECTIONS}
-            ListHeaderComponent={listHeaderComponent}
-            ListEmptyComponent={listEmptyComponent}
-            keyExtractor={sessionKeyExtractor}
-            keyboardShouldPersistTaps="handled"
-            style={styles.sectionList}
-            contentContainerStyle={styles.listContainer}
-            stickySectionHeadersEnabled={false}
-            renderSectionHeader={renderSectionHeader}
-            renderSectionFooter={renderSectionFooter}
-            renderItem={renderItem}
-          />
-        </>
+        {groupStorageError && <Text accessibilityRole="alert" style={{ color: colors.muted, paddingHorizontal: spacing.md }}>{groupStorageError}</Text>}
+        {/* 会话树状列表 */}
+        <SectionList<RemoteSession, DrawerSection>
+          refreshControl={listRefreshControl}
+          alwaysBounceVertical
+          scrollEnabled={dragState === null}
+          sections={groupsReady ? sections : EMPTY_SECTIONS}
+          ListHeaderComponent={listHeaderComponent}
+          ListEmptyComponent={listEmptyComponent}
+          keyExtractor={sessionKeyExtractor}
+          keyboardShouldPersistTaps="handled"
+          style={styles.sectionList}
+          contentContainerStyle={styles.listContainer}
+          stickySectionHeadersEnabled={false}
+          renderSectionHeader={renderSectionHeader}
+          renderSectionFooter={renderSectionFooter}
+          renderItem={renderItem}
+        />
+      </>
       )}
 
-      {/* 底部常驻栏：左侧当前远程主机状态与切换入口，右侧轻量设置按钮 */}
-      <View style={styles.hostFooterBar}>
-        <View style={styles.hostFooterLeft}>{hostFooterDeviceInfo}</View>
-        {onOpenSettings !== undefined && (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={strings.settings.title}
-            android_ripple={androidRipple(colors, true)}
-            onPress={() => {
-              Keyboard.dismiss()
-              onOpenSettings()
-            }}
-            hitSlop={8}
-            style={({ pressed }) => [styles.footerSettingsBtn, pressed && styles.pressedBg]}
-          >
-            <Settings size={17} color={colors.ink} strokeWidth={1.9} />
-          </Pressable>
+      {/* 底部常驻栏：左侧当前远程主机状态与切换入口，右侧收件箱入口与设置按钮 */}
+      <View style={[styles.hostFooterBar, hasBottomInset && styles.hostFooterBarWithInset, inline && styles.inlineFooterBar]} onLayout={updateMenuAnchor}>
+        <View style={[styles.hostFooterLeft, inline && styles.inlineHostRow]}>{hostFooterDeviceInfo}</View>
+        {(((connected || hasTrustedHost) && onOpenAttentionInbox !== undefined) || onOpenSettings !== undefined) && (
+          <View ref={inline ? footerToolbarRef : undefined} collapsable={inline ? false : undefined} onLayout={updateMenuAnchor}
+            style={[styles.hostFooterRight, inline && styles.inlineToolbar]}>
+            {inboxPill && (inline ? <View style={styles.inlineToolSlot}>{inboxPill}</View> : inboxPill)}
+            {inline && onOpenSettings !== undefined && (
+              <Pressable accessibilityRole="button" accessibilityLabel={strings.settings.more}
+                onPress={() => { Keyboard.dismiss(); measureMenuAnchor(true) }}
+                style={({ pressed }) => [styles.inlineToolSlot, pressed && styles.pressedBg]}>
+                <LayoutGrid size={18} color={colors.ink} strokeWidth={1.9} />
+              </Pressable>
+            )}
+            {onOpenSettings !== undefined && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={strings.settings.title}
+                onPress={() => {
+                  Keyboard.dismiss()
+                  onOpenSettings()
+                }}
+                hitSlop={inline ? { top: 8, bottom: 8 } : 6}
+                style={({ pressed }) => [inline ? styles.inlineToolSlot : styles.footerSettingsBtn, pressed && styles.pressedBg]}
+              >
+                <Settings size={inline ? 18 : 17} color={colors.ink} strokeWidth={1.9} />
+              </Pressable>
+            )}
+          </View>
         )}
       </View>
       </View>
 
       {/* 会话上下文操作浮层/菜单 */}
-      {menuSession && (
-        <Modal
-          transparent
-          animationType="fade"
-          visible={true}
-          onRequestClose={() => setMenuSession(null)}
-          statusBarTranslucent
-        >
-          <Pressable style={styles.menuBackdrop} onPress={() => setMenuSession(null)}>
-            <View style={styles.contextMenuCard} onStartShouldSetResponder={() => true}>
-              <View style={styles.menuHeader}>
-                <Text style={styles.menuTitle} numberOfLines={1}>
-                  {resolveSessionDisplayTitle(menuSession) ?? strings.sessions.untitled}
-                </Text>
-              </View>
-
-              {canPinSession && (
-                <Pressable
-                  accessibilityRole="menuitem"
-                  accessibilityLabel={menuIsPinned ? strings.sessions.unpinSession : strings.sessions.pinSession}
-                  style={({ pressed }) => [styles.menuItem, pressed && styles.pressedBg]}
-                  onPress={async () => {
-                    const sid = menuSession.sessionId
-                    const targetBackend = menuSession.backend
-                    setMenuSession(null)
-                    if (menuIsPinned) {
-                      const ok = await unpinSession(sid, targetBackend)
-                      if (!ok) setToastMessage(strings.sessions.unpinFailed)
-                    } else {
-                      const ok = await pinSession(sid, targetBackend)
-                      if (!ok) setToastMessage(strings.sessions.pinFailed)
-                    }
-                  }}
-                >
-                  {menuIsPinned ? (
-                    <OfficialMenuIcons.pinFill size={16} color={colors.ink} />
-                  ) : (
-                    <OfficialMenuIcons.pin size={16} color={colors.ink} />
-                  )}
-                  <Text style={styles.menuItemText}>
-                    {menuIsPinned ? strings.sessions.unpinSession : strings.sessions.pinSession}
-                  </Text>
-                </Pressable>
-              )}
-
-              {canUseHarnessActions && (
-                <Pressable
-                  accessibilityRole="menuitem"
-                  accessibilityLabel={strings.sessions.renameSession}
-                  style={({ pressed }) => [styles.menuItem, pressed && styles.pressedBg]}
-                  onPress={() => {
-                    const target = {
-                      sessionId: menuSession.sessionId,
-                      currentTitle: resolveSessionDisplayTitle(menuSession) ?? '',
-                      backend: menuSession.backend,
-                    }
-                    setMenuSession(null)
-                    setRenameError(null)
-                    setRenameTarget(target)
-                  }}
-                >
-                  <OfficialMenuIcons.edit size={16} color={colors.ink} />
-                  <Text style={styles.menuItemText}>{strings.sessions.renameSession}</Text>
-                </Pressable>
-              )}
-
-              {canForkSession && (
-                <Pressable
-                  accessibilityRole="menuitem"
-                  accessibilityLabel={strings.sessions.forkSession}
-                  style={({ pressed }) => [styles.menuItem, pressed && styles.pressedBg]}
-                  onPress={async () => {
-                    const sid = menuSession.sessionId
-                    const targetBackend = menuSession.backend
-                    setMenuSession(null)
-                    const created = await forkSession(sid, targetBackend)
-                    if (created) {
-                      closeDrawer()
-                    }
-                  }}
-                >
-                  <OfficialMenuIcons.fork size={16} color={colors.ink} />
-                  <Text style={styles.menuItemText}>{strings.sessions.forkSession}</Text>
-                </Pressable>
-              )}
-
-              {canUseHarnessActions && (
-                <Pressable
-                  accessibilityRole="menuitem"
-                  accessibilityLabel={menuIsArchived ? strings.sessions.unarchiveSession : strings.sessions.archiveSession}
-                  style={({ pressed }) => [styles.menuItem, pressed && styles.pressedBg]}
-                  onPress={async () => {
-                    const sid = menuSession.sessionId
-                    const wasArchived = menuIsArchived
-                    const isCurrent = sid === selected?.sessionId
-                    setMenuSession(null)
-                    if (wasArchived) {
-                      const ok = await unarchiveSession(sid, menuSession.backend)
-                      if (!ok) setToastMessage(strings.sessions.unarchiveFailed)
-                    } else {
-                      const ok = await archiveSession(sid)
-                      if (!ok) {
-                        setToastMessage(strings.sessions.archiveFailed)
-                      } else if (isCurrent) {
-                        closeDrawer()
-                      }
-                    }
-                  }}
-                >
-                  {menuIsArchived ? (
-                    <OfficialMenuIcons.unarchive size={16} color={colors.ink} />
-                  ) : (
-                    <OfficialMenuIcons.archive size={16} color={colors.ink} />
-                  )}
-                  <Text style={styles.menuItemText}>
-                    {menuIsArchived ? strings.sessions.unarchiveSession : strings.sessions.archiveSession}
-                  </Text>
-                </Pressable>
-              )}
-
-              {/* 复制 Session ID 对所有会话可用 */}
-              <Pressable
-                accessibilityRole="menuitem"
-                accessibilityLabel={strings.sessions.copySessionId}
-                style={({ pressed }) => [styles.menuItem, pressed && styles.pressedBg]}
-                onPress={async () => {
-                  const sid = menuSession.sessionId
-                  setMenuSession(null)
-                  try {
-                    await Clipboard.setStringAsync(sid)
-                    setToastMessage(strings.sessions.sessionIdCopied)
-                    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined)
-                  } catch {
-                    setToastMessage(strings.sessions.copyFailed)
-                  }
-                }}
-              >
-                <OfficialMenuIcons.copy size={16} color={colors.ink} />
-                <Text style={styles.menuItemText}>{strings.sessions.copySessionId}</Text>
-              </Pressable>
-            </View>
-          </Pressable>
-        </Modal>
-      )}
+      <SessionContextMenuModal
+        session={menuSession}
+        sessionTitle={
+          menuSession
+            ? (resolveSessionDisplayTitle(menuSession, handoffOrigins?.[menuSession.sessionId]) ?? strings.sessions.untitled)
+            : ''
+        }
+        isPinned={menuIsPinned}
+        isArchived={menuIsArchived}
+        canHandoff={connected && onHandoffSession !== undefined && menuSession !== null && !isSubagentSession(menuSession) && menuSession.blank !== true}
+        onClose={() => setMenuSession(null)}
+        onDismiss={menuActions.onDismiss}
+        runAfterClose={action => menuActions.run(() => setMenuSession(null), action)}
+        onTogglePin={(target, wasPinned) => {
+          void (async () => {
+            if (wasPinned) {
+              const ok = await unpinSession(target.sessionId, target.backend)
+              if (!ok) setToastMessage(strings.sessions.unpinFailed)
+            } else {
+              const ok = await pinSession(target.sessionId, target.backend)
+              if (!ok) setToastMessage(strings.sessions.pinFailed)
+            }
+          })()
+        }}
+        onRename={target => {
+          setRenameError(null)
+          setRenameTarget({
+            sessionId: target.sessionId,
+            currentTitle: resolveSessionDisplayTitle(target, handoffOrigins?.[target.sessionId]) ?? '',
+            backend: target.backend,
+          })
+        }}
+        onFork={target => {
+          void forkSession(target.sessionId, target.backend).then(created => {
+            if (created) closeDrawer()
+          })
+        }}
+        onHandoff={target => {
+          if (onHandoffSession === undefined) return
+          const menuWorkspace = workspaces.find(w => w.sessionIds.includes(target.sessionId))
+          onHandoffSession(target, menuWorkspace)
+        }}
+        onToggleArchive={(target, wasArchived) => {
+          const isCurrent = target.sessionId === selected?.sessionId
+          void (async () => {
+            if (wasArchived) {
+              const ok = await unarchiveSession(target.sessionId, target.backend)
+              if (!ok) setToastMessage(strings.sessions.unarchiveFailed)
+            } else {
+              const ok = await archiveSession(target.sessionId)
+              if (!ok) {
+                setToastMessage(strings.sessions.archiveFailed)
+              } else if (isCurrent) {
+                closeDrawer()
+              }
+            }
+          })()
+        }}
+        onCopySessionId={target => {
+          void (async () => {
+            try {
+              await Clipboard.setStringAsync(target.sessionId)
+              setToastMessage(strings.sessions.sessionIdCopied)
+              void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined)
+            } catch {
+              setToastMessage(strings.sessions.copyFailed)
+            }
+          })()
+        }}
+      />
 
       {/* 重命名模态弹窗 */}
       {renameTarget && (
@@ -2359,7 +2274,7 @@ const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
           <Pressable
             style={StyleSheet.absoluteFill}
             accessibilityRole="button"
-            accessibilityLabel="Close view options"
+            accessibilityLabel={strings.common.close}
             onPress={closeConfig}
           />
           {/* 浮窗内容：位于遮罩之上，点击不会穿透 */}
@@ -2377,6 +2292,7 @@ const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
           colors={colors}
           styles={styles}
           onClose={() => setHarnessPickerOpen(false)}
+          onDismiss={harnessPickerActions.onDismiss}
           onSelect={target => void handleSelectHarness(target)}
         />
       )}
@@ -2392,6 +2308,7 @@ const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
           opencodeAvailable={opencodeAvailable}
           claudeAvailable={claudeAvailable}
           hermesAvailable={hermesAvailable}
+          kimiAvailable={kimiAvailable}
           customAcpBackends={customAcpBackends}
           initialBackend={backend}
           busy={
@@ -2403,6 +2320,7 @@ const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
             || busy === 'create-opencode-workspace'
             || busy === 'create-claude-workspace'
             || busy === 'create-hermes-workspace'
+            || busy === 'create-kimi-workspace'
           }
           onClose={() => setCreateWorkspaceOpen(false)}
           onCreate={(path, targetBackend) => createWorkspace(path, targetBackend)}
@@ -2517,6 +2435,7 @@ const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
         >
           <View style={{ flex: 1 }}>
             <HomeActionsMenu
+              anchor={inline ? footerAnchor : undefined}
               visible
               onClose={() => setAppMenuOpen(false)}
               onPlugins={() => {
@@ -2532,7 +2451,7 @@ const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
                   Alert.alert(strings.automation.title, strings.automation.empty)
                 }
               }}
-              onSettings={() => {
+              onSettings={inline ? undefined : () => {
                 setAppMenuOpen(false)
                 onOpenSettings?.()
               }}
@@ -2551,15 +2470,16 @@ const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
 })
 
 export const HostSessionsDrawer = memo(function HostSessionsDrawer({
-  onBack,
   onClose,
   onOpenWorkspaces: _onOpenWorkspaces,
   onOpenDeviceInfo,
   onSelect,
+  onHandoffSession,
   onNewSession: _onNewSession,
   onOpenAutomationTasks,
   onOpenPlugins,
   onOpenHostSwitcher,
+  onOpenAttentionInbox,
   onOpenSettings,
   onOpenAbout,
   botMode,
@@ -2567,12 +2487,13 @@ export const HostSessionsDrawer = memo(function HostSessionsDrawer({
   onSelectBot,
   inline = false,
   open = true,
-  backLabel,
+  errorBannerVisible = true,
   dismissible = true,
   entrance = 'immediate',
   backRef,
   closeRef,
   onUnlockDismissible,
+  backdropBlurTarget,
 }: HostSessionsDrawerProps) {
   const visible = inline || open
   const gateRef = useRef<StoreGate | null>(null)
@@ -2598,6 +2519,7 @@ export const HostSessionsDrawer = memo(function HostSessionsDrawer({
   const { scheme } = useTheme()
   const styles = useThemedStyles(createStyles)
   const insets = useSafeAreaInsets()
+  const topInset = resolveTopInset(insets.top)
 
   // 手势与抽屉动画。宽窗口下抽屉宽度封顶（DRAWER_MAX_WIDTH），手机仍全宽。
   // 不可关闭态（冷启动/切 Host）保持全宽背景并用居中列限宽，避免右侧露出
@@ -2606,7 +2528,6 @@ export const HostSessionsDrawer = memo(function HostSessionsDrawer({
   const drawerWidth = !dismissible ? Math.round(screenWidth) : Math.round(drawerWidthForWindow(screenWidth))
   const cappedDrawer = !inline && drawerWidth < Math.round(screenWidth)
   const fullWidthCentered = !inline && !dismissible && screenWidth >= WINDOW_SIZE_MEDIUM
-  const showBackButton = Boolean(onBack) && (inline || dismissible)
   // Extra travel clears the right-edge elevation shadow off-screen during exit.
   const closedTranslateX = -(drawerWidth + (cappedDrawer ? 24 : 0))
   const immediateMount = entrance === 'immediate'
@@ -2615,6 +2536,7 @@ export const HostSessionsDrawer = memo(function HostSessionsDrawer({
   const overlayOpacity = useRef(new Animated.Value(initialOpen && immediateMount ? 1 : 0)).current
   const hasSettledOpenRef = useRef(initialOpen && immediateMount)
   const dragStartX = useRef(0)
+  const [closing, setClosing] = useState(false)
   const closingRef = useRef(false)
   const animSeq = useRef(0)
   const currentAnim = useRef<Animated.CompositeAnimation | null>(null)
@@ -2625,8 +2547,6 @@ export const HostSessionsDrawer = memo(function HostSessionsDrawer({
   const stableOnClose = useCallback(() => {
     onCloseRef.current()
   }, [])
-  const onBackRef = useRef(onBack)
-  onBackRef.current = onBack
   const dismissibleRef = useRef(dismissible)
   dismissibleRef.current = dismissible
   const openRef = useRef(open)
@@ -2657,7 +2577,12 @@ export const HostSessionsDrawer = memo(function HostSessionsDrawer({
     })
   }, [cancelReleaseFreeze, gate, inline])
 
-  useEffect(() => cancelReleaseFreeze, [cancelReleaseFreeze])
+  useEffect(() => () => {
+    cancelReleaseFreeze()
+    animSeq.current++
+    currentAnim.current?.stop()
+    currentAnim.current = null
+  }, [cancelReleaseFreeze])
 
   const smoothClose = useCallback((withHaptic = true, force = false, unlockOnComplete = false) => {
     if (!shouldAllowDrawerClose({
@@ -2671,6 +2596,7 @@ export const HostSessionsDrawer = memo(function HostSessionsDrawer({
     }
     cancelReleaseFreeze()
     closingRef.current = true
+    setClosing(true)
     if (unlockOnComplete) pendingUnlockRef.current = true
     gestureSeq.current++
     dragReady.current = false
@@ -2684,10 +2610,15 @@ export const HostSessionsDrawer = memo(function HostSessionsDrawer({
     ])
     currentAnim.current = anim
     anim.start(({ finished }) => {
-      if (!finished || seq !== animSeq.current) return
+      if (seq !== animSeq.current) return
+      if (!finished) {
+        translateX.setValue(closedTranslateXRef.current)
+        overlayOpacity.setValue(0)
+      }
       currentAnim.current = null
       hasSettledOpenRef.current = false
       closingRef.current = false
+      setClosing(false)
       if (pendingUnlockRef.current) {
         pendingUnlockRef.current = false
         onUnlockDismissibleRef.current?.()
@@ -2695,16 +2626,6 @@ export const HostSessionsDrawer = memo(function HostSessionsDrawer({
       onCloseRef.current()
     })
   }, [inline, translateX, overlayOpacity, cancelReleaseFreeze])
-
-  const handleBack = useCallback(() => {
-    if (typeof Keyboard.isVisible !== 'function' || Keyboard.isVisible()) Keyboard.dismiss()
-    if (!inline) {
-      if (!dismissibleRef.current) return
-      smoothClose(true)
-      return
-    }
-    onBackRef.current?.()
-  }, [inline, smoothClose])
 
   const handleBackdropPress = useCallback(() => {
     smoothClose(true)
@@ -2726,6 +2647,7 @@ export const HostSessionsDrawer = memo(function HostSessionsDrawer({
       currentAnim.current?.stop()
       currentAnim.current = null
       closingRef.current = false
+      setClosing(false)
       pendingUnlockRef.current = false
       hasSettledOpenRef.current = false
       gestureSeq.current++
@@ -2741,6 +2663,7 @@ export const HostSessionsDrawer = memo(function HostSessionsDrawer({
     currentAnim.current?.stop()
     currentAnim.current = null
     closingRef.current = false
+    setClosing(false)
     if (immediateMount || hasSettledOpenRef.current) {
       translateX.setValue(0)
       overlayOpacity.setValue(1)
@@ -2754,12 +2677,18 @@ export const HostSessionsDrawer = memo(function HostSessionsDrawer({
       Animated.timing(overlayOpacity, { toValue: 1, duration: 220, useNativeDriver: true }),
     ])
     currentAnim.current = anim
+    let stoppedByCleanup = false
     anim.start(({ finished }) => {
-      if (!finished || seq !== animSeq.current) return
+      if (stoppedByCleanup || seq !== animSeq.current) return
+      if (!finished) {
+        translateX.setValue(0)
+        overlayOpacity.setValue(1)
+      }
       currentAnim.current = null
       hasSettledOpenRef.current = true
     })
     return () => {
+      stoppedByCleanup = true
       if (currentAnim.current === anim) {
         anim.stop()
         currentAnim.current = null
@@ -2817,6 +2746,7 @@ export const HostSessionsDrawer = memo(function HostSessionsDrawer({
         onPanResponderTerminationRequest: () => false,
         onPanResponderGrant: () => {
           if (closingRef.current || !openRef.current) return
+          animSeq.current++
           currentAnim.current?.stop()
           const seq = ++gestureSeq.current
           dragReady.current = false
@@ -2880,18 +2810,19 @@ export const HostSessionsDrawer = memo(function HostSessionsDrawer({
   const body = (
     <HostSessionsDrawerBody
       inline={inline}
+      hasBottomInset={insets.bottom > 0}
+      errorBannerVisible={errorBannerVisible && visible}
       gate={gate}
       fullWidthCentered={fullWidthCentered}
-      showBackButton={showBackButton}
-      backLabel={backLabel}
       botMode={botMode}
-      onHeaderBack={handleBack}
       onClose={stableOnClose}
       onOpenDeviceInfo={onOpenDeviceInfo}
+      onHandoffSession={onHandoffSession}
       onSelect={onSelect}
       onOpenAutomationTasks={onOpenAutomationTasks}
       onOpenPlugins={onOpenPlugins}
       onOpenHostSwitcher={onOpenHostSwitcher}
+      onOpenAttentionInbox={onOpenAttentionInbox}
       onOpenSettings={onOpenSettings}
       onOpenAbout={onOpenAbout}
       onBotModeChange={onBotModeChange}
@@ -2907,37 +2838,42 @@ export const HostSessionsDrawer = memo(function HostSessionsDrawer({
 
   if (inline) {
     return (
-      <View style={[styles.drawer, styles.inlineDrawer, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
+      <View style={[styles.drawer, styles.inlineDrawer, { paddingTop: topInset, paddingBottom: insets.bottom }]}>
         {body}
         <BotTeamLoadBridge enabled={visible && botTabActive} />
-        <BotModalsGate visible={visible} gate={gate} />
+        <BotModalsGate visible={visible} />
       </View>
     )
   }
 
+  const drawerHidden = isDrawerHostHidden(inline, open, closing)
+  const drawerInteractive = open && !closing
+
   return (
     <View
       collapsable={false}
-      style={[StyleSheet.absoluteFill, styles.drawerHost]}
-      pointerEvents={open ? 'box-none' : 'none'}
-      accessibilityElementsHidden={!open}
-      importantForAccessibility={open ? 'auto' : 'no-hide-descendants'}
+      style={[StyleSheet.absoluteFill, styles.drawerHost, drawerHidden && styles.drawerHostHidden]}
+      pointerEvents={drawerInteractive ? 'box-none' : 'none'}
+      accessibilityElementsHidden={!drawerInteractive}
+      importantForAccessibility={drawerInteractive ? 'auto' : 'no-hide-descendants'}
     >
       <View style={styles.overlayContainer}>
         <Animated.View
-          pointerEvents={open ? 'auto' : 'none'}
+          pointerEvents={drawerInteractive ? 'auto' : 'none'}
           style={[
             StyleSheet.absoluteFill,
             styles.overlay,
+            backdropBlurTarget && styles.overlayGlass,
             cappedDrawer && (scheme === 'dark' ? styles.overlayCappedDark : styles.overlayCappedLight),
             { opacity: overlayOpacity },
           ]}
         >
+          {backdropBlurTarget && open && <GlassBackdrop blurTarget={backdropBlurTarget} />}
           <Pressable style={StyleSheet.absoluteFill} accessibilityRole="button" onPress={handleBackdropPress} />
         </Animated.View>
         <Animated.View
-          accessibilityViewIsModal={open}
-          pointerEvents={open ? 'auto' : 'none'}
+          accessibilityViewIsModal={drawerInteractive}
+          pointerEvents={drawerInteractive ? 'auto' : 'none'}
           {...drawerTouchProps}
           style={[
             styles.overlayDrawerShell,
@@ -2958,7 +2894,7 @@ export const HostSessionsDrawer = memo(function HostSessionsDrawer({
           <View
             style={[
               styles.drawerClip,
-              { paddingTop: insets.top, paddingBottom: insets.bottom },
+              { paddingTop: topInset, paddingBottom: insets.bottom },
               cappedDrawer && styles.drawerClipCapped,
             ]}
           >
@@ -2967,7 +2903,7 @@ export const HostSessionsDrawer = memo(function HostSessionsDrawer({
         </Animated.View>
       </View>
       <BotTeamLoadBridge enabled={visible && botTabActive} />
-      <BotModalsGate visible={visible} gate={gate} />
+      <BotModalsGate visible={visible} />
     </View>
   )
 })
@@ -2975,8 +2911,12 @@ export const HostSessionsDrawer = memo(function HostSessionsDrawer({
 const createStyles = (colors: ThemeColors) =>
   StyleSheet.create({
     drawerHost: { zIndex: 20 },
+    drawerHostHidden: { opacity: 0 },
     overlayContainer: { flex: 1 },
     overlay: { flex: 1, backgroundColor: colors.scrim },
+    // With a real blur target the scrim comes from GlassBackdrop instead, so
+    // the overlay itself stays clear and the frosted layer fades with it.
+    overlayGlass: { backgroundColor: 'transparent' },
     overlayCappedLight: { backgroundColor: 'rgba(15, 15, 15, 0.50)' },
     overlayCappedDark: { backgroundColor: 'rgba(0, 0, 0, 0.68)' },
     drawer: { flex: 1, width: '100%', maxWidth: '100%', backgroundColor: colors.background, overflow: 'hidden' },
@@ -3001,63 +2941,56 @@ const createStyles = (colors: ThemeColors) =>
     brandHeader: {
       flexDirection: 'row',
       alignItems: 'center',
-      justifyContent: 'space-between',
       minHeight: 60,
-      paddingLeft: spacing.lg,
+      paddingLeft: spacing.md,
       paddingRight: spacing.md,
       paddingTop: spacing.md,
-      paddingBottom: spacing.md,
+      paddingBottom: spacing.sm,
     },
-    brandLeft: { flexDirection: 'row', alignItems: 'center', flexShrink: 1, minWidth: 0, marginRight: spacing.sm, gap: 8 },
-    brandTitle: { ...type.heading, fontSize: 20, lineHeight: 25, fontWeight: '700', letterSpacing: -0.2, color: colors.ink, flexShrink: 1 },
-    brandRight: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
-    iconBtn: { width: 34, height: 34, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center' },
-    iconBtnRound: { width: 36, height: 36, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.elevated, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.separator, ...floatingShadow(colors) },
-
-    modeSwitcherWrap: {
+    // Both side slots are the same fixed width, so the title stays centred no
+    // matter what either side renders.
+    brandSide: { width: 40, alignItems: 'center', justifyContent: 'center' },
+    brandTitleSlot: { flex: 1, minWidth: 0, minHeight: 40, alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.xs },
+    brandTitleSlotStacked: { height: 40, justifyContent: 'space-between' },
+    brandTitle: { ...type.heading, fontSize: 20, lineHeight: 25, fontWeight: '700', letterSpacing: -0.2, color: colors.ink, textAlign: 'center' },
+    brandTitleCompact: { fontSize: 16, lineHeight: 19 },
+    // Reuses the drawer's existing pill chip styling (`platformChip`) sized so
+    // title (19) + gap (2) + pill (19) equals the 40dp side header controls.
+    membershipChip: {
       flexDirection: 'row',
       alignItems: 'center',
-      marginHorizontal: spacing.md,
-      marginBottom: spacing.xs,
-      borderBottomWidth: StyleSheet.hairlineWidth,
-      borderBottomColor: colors.separator,
+      maxWidth: '100%',
+      height: 19,
+      borderRadius: radius.pill,
+      backgroundColor: colors.surfaceStrong,
+      overflow: 'hidden',
     },
-    modeSwitcherTab: {
-      flex: 1,
-      minHeight: 38,
-      flexDirection: 'row',
-      alignItems: 'center',
+    membershipLink: {
+      flexShrink: 1,
+      minWidth: 0,
+      height: '100%',
       justifyContent: 'center',
-      gap: 6,
-      paddingHorizontal: spacing.sm,
-      paddingBottom: 2,
+      paddingLeft: 8,
+      paddingRight: 3,
     },
-    // Deliberately no elevation: the indicator is painted before the tab
-    // Pressables, and an elevated sibling would cover their labels on Android.
-    modeSwitcherIndicator: {
-      position: 'absolute',
-      bottom: 0,
-      left: 0,
-      height: 2.5,
+    dismissMembership: {
+      height: '100%',
+      paddingLeft: 2,
+      paddingRight: 7,
       alignItems: 'center',
       justifyContent: 'center',
     },
-    modeSwitcherIndicatorBar: {
-      width: 44,
-      height: 2.5,
-      borderRadius: 2,
-      backgroundColor: colors.primary,
-    },
-    modeSwitcherText: {
-      ...type.smallStrong,
-      fontSize: 14,
-      fontWeight: '500',
+    membershipText: {
+      ...type.caption,
+      fontSize: 11,
+      lineHeight: 14,
+      fontWeight: '600',
       color: colors.muted,
+      flexShrink: 1,
+      minWidth: 0,
     },
-    modeSwitcherTextActive: {
-      color: colors.ink,
-      fontWeight: '700',
-    },
+    drawerErrorBanner: { marginHorizontal: spacing.md, marginBottom: spacing.xs },
+    iconBtn: { width: 34, height: 34, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center' },
     favoritesWrap: {
       paddingHorizontal: spacing.md,
       paddingBottom: spacing.sm,
@@ -3119,6 +3052,15 @@ const createStyles = (colors: ThemeColors) =>
     listContainer: { paddingBottom: spacing.xl },
 
     // 底部常驻栏：左侧当前远程主机状态/切换入口，右侧轻量设置按钮
+    inlineFooterBar: { flexDirection: 'column', alignItems: 'stretch' },
+    inlineHostRow: { flex: 0, minHeight: 36 },
+    inlineHostNameRow: { flex: 1 },
+    inlineToolbar: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.separator, paddingTop: spacing.xs },
+    inlineToolSlot: {
+      flex: 1, minHeight: 44, alignItems: 'center', justifyContent: 'center',
+      ...continuousRadius(Platform.OS === 'ios' ? radius.md : radius.pill),
+    },
+    hostFooterRight: { flexDirection: 'row', alignItems: 'center', gap: 10, flexShrink: 0 },
     hostFooterBar: {
       flexDirection: 'row',
       alignItems: 'center',
@@ -3127,7 +3069,11 @@ const createStyles = (colors: ThemeColors) =>
       borderTopColor: colors.separator,
       backgroundColor: 'transparent',
       paddingHorizontal: spacing.md,
-      paddingVertical: spacing.xs,
+      paddingTop: 6,
+      paddingBottom: 6,
+    },
+    hostFooterBarWithInset: {
+      paddingBottom: 2,
     },
     hostFooterLeft: {
       flexDirection: 'row',
@@ -3164,6 +3110,8 @@ const createStyles = (colors: ThemeColors) =>
       width: 36,
       height: 36,
       borderRadius: radius.pill,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.separator,
       alignItems: 'center',
       justifyContent: 'center',
       backgroundColor: colors.card,
@@ -3255,6 +3203,7 @@ const createStyles = (colors: ThemeColors) =>
     runningDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.success },
     sessionText: { ...type.body, fontSize: 15, color: colors.ink, flex: 1, marginRight: spacing.xs },
     sessionTextSelected: { fontWeight: '600', color: colors.primary },
+    handoffBadgeSlot: { marginRight: spacing.xs, flexShrink: 0 },
     timeText: { ...type.caption, color: colors.muted, ...tabularNumsStyle },
 
     showMoreRow: {
@@ -3312,48 +3261,6 @@ const createStyles = (colors: ThemeColors) =>
       borderRadius: 22,
       alignItems: 'center',
       justifyContent: 'center',
-    },
-
-    menuBackdrop: {
-      flex: 1,
-      backgroundColor: colors.modalBackdrop,
-      justifyContent: 'center',
-      alignItems: 'center',
-      padding: spacing.md,
-    },
-    contextMenuCard: {
-      width: '80%',
-      maxWidth: 280,
-      backgroundColor: colors.surface,
-      borderRadius: radius.xl,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: colors.separator,
-      paddingVertical: spacing.xs,
-      ...floatingShadow(colors, 'high'),
-    },
-    menuHeader: {
-      paddingHorizontal: spacing.md,
-      paddingVertical: spacing.sm,
-      borderBottomWidth: StyleSheet.hairlineWidth,
-      borderBottomColor: colors.separator,
-      marginBottom: spacing.xxs,
-    },
-    menuTitle: {
-      ...type.caption,
-      fontWeight: '600',
-      color: colors.muted,
-    },
-    menuItem: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      minHeight: 48,
-      paddingHorizontal: spacing.lg,
-      gap: spacing.md,
-    },
-    menuItemText: {
-      ...type.body,
-      color: colors.ink,
-      flex: 1,
     },
 
     renameBackdrop: {
@@ -3418,7 +3325,7 @@ const createStyles = (colors: ThemeColors) =>
     },
     renameConfirmText: {
       ...type.small,
-      color: colors.white,
+      color: colors.onPrimary ?? colors.white,
       fontWeight: '600',
     },
     btnDisabled: {
@@ -3456,21 +3363,6 @@ const createStyles = (colors: ThemeColors) =>
       lineHeight: 18,
       color: colors.muted,
       maxWidth: 100,
-    },
-    harnessBackdrop: {
-      flex: 1,
-      backgroundColor: colors.modalBackdrop,
-      justifyContent: 'flex-end',
-    },
-    harnessDialog: {
-      backgroundColor: colors.background,
-      borderTopLeftRadius: radius.xxl,
-      borderTopRightRadius: radius.xxl,
-      paddingHorizontal: spacing.lg,
-      paddingTop: spacing.md,
-      paddingBottom: spacing.xxl,
-      gap: spacing.md,
-      ...floatingShadow(colors, 'high'),
     },
     harnessHeader: {
       flexDirection: 'row',

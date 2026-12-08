@@ -10,6 +10,7 @@ const { client, service } = vi.hoisted(() => ({
     rpc: vi.fn(),
     supportsBinaryUpload: vi.fn(),
     supportsDshWeb: vi.fn(),
+    supportsDshWebService: vi.fn(),
     supportsDshWebTunnel: vi.fn(() => false),
   },
   service: { start: vi.fn(), stop: vi.fn(), setStatus: vi.fn() },
@@ -20,13 +21,14 @@ vi.mock('../src/services/connection', () => ({ AndroidRemoteConnection: class {
   rpc = client.rpc
   supportsBinaryUpload = client.supportsBinaryUpload
   supportsDshWeb = client.supportsDshWeb
+  supportsDshWebService = client.supportsDshWebService
   supportsDshWebTunnel = client.supportsDshWebTunnel
 } }))
 vi.mock('../src/services/foreground-service', () => ({ foregroundService: service }))
 import { AndroidRemoteRuntime } from '../src/services/remote-runtime'
 
 const connect = (runtime: AndroidRemoteRuntime, options: AndroidConnectionOptions = {}) => runtime.connect(
-  'https://example.invalid', {} as DeviceIdentity, {} as RemoteDevice, 'synthetic', () => undefined, options,
+  'https://example.invalid', {} as DeviceIdentity, { name: 'Test Host', deviceId: 'test-host' } as RemoteDevice, 'synthetic', () => undefined, options,
 )
 const deferred = () => {
   let resolve!: () => void
@@ -41,6 +43,7 @@ const prepare = () => {
   client.connect.mockResolvedValue(undefined)
   client.close.mockResolvedValue(undefined)
   client.supportsDshWeb.mockReturnValue(false)
+  client.supportsDshWebService.mockReturnValue(false)
 }
 beforeEach(prepare)
 
@@ -50,7 +53,7 @@ describe('Android carrier foreground service ownership', () => {
       const runtime = new AndroidRemoteRuntime()
       const closed = vi.fn()
       await connect(runtime, { onClose: closed })
-      expect(service.setStatus).toHaveBeenLastCalledWith('connected')
+      expect(service.setStatus).toHaveBeenLastCalledWith('connected', 'Test Host', 'test-host')
       const options = client.connect.mock.calls[0]![5] as AndroidConnectionOptions
       options.onClose?.({ retryable: outcome !== 'refused' })
       await Promise.resolve()
@@ -60,7 +63,7 @@ describe('Android carrier foreground service ownership', () => {
       } else {
         expect(service.stop).not.toHaveBeenCalled()
         await runtime.prepareConnection(true)
-        expect(service.setStatus).toHaveBeenLastCalledWith('reconnecting')
+        expect(service.setStatus).toHaveBeenLastCalledWith('reconnecting', '', '')
         client.connect.mockRejectedValueOnce(new Error('network still down'))
         await expect(connect(runtime)).rejects.toThrow('network still down')
         await runtime.close({ preserveRecovery: true })
@@ -69,7 +72,7 @@ describe('Android carrier foreground service ownership', () => {
         if (outcome === 'recovered') {
           await connect(runtime)
           await runtime.stopRecovery()
-          expect(service.setStatus).toHaveBeenLastCalledWith('connected')
+          expect(service.setStatus).toHaveBeenLastCalledWith('connected', 'Test Host', 'test-host')
           expect(service.stop).not.toHaveBeenCalled()
         } else if (outcome === 'exhausted') {
           await runtime.stopRecovery()
@@ -207,11 +210,13 @@ it('binds upload RPC callers to one connection generation, including reconnect t
   const runtime = new AndroidRemoteRuntime()
   client.supportsBinaryUpload.mockReturnValue(true)
   client.supportsDshWeb.mockReturnValueOnce(true)
+  client.supportsDshWebService.mockReturnValueOnce(true)
   client.rpc.mockResolvedValue({ok:true})
   await connect(runtime)
   const first = runtime.createRpcCaller()
   expect(first.supportsBinaryUpload).toBe(true)
   expect(first.supportsDshWeb).toBe(true)
+  expect(first.supportsDshWebService).toBe(true)
   await first('workspace.upload.open',{})
   await runtime.close()
   await connect(runtime)
@@ -219,6 +224,7 @@ it('binds upload RPC callers to one connection generation, including reconnect t
   expect(client.rpc).toHaveBeenCalledTimes(1)
   const second = runtime.createRpcCaller()
   expect(second.supportsDshWeb).toBe(false)
+  expect(second.supportsDshWebService).toBe(false)
   await second('workspace.upload.open',{})
   const options = client.connect.mock.calls.at(-1)![5] as AndroidConnectionOptions
   options.onClose?.({retryable:true})

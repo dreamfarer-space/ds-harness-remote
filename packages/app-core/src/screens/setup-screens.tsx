@@ -7,12 +7,13 @@ import * as Clipboard from 'expo-clipboard'
 import { File, Paths } from 'expo-file-system'
 import { getContentUriAsync } from 'expo-file-system/legacy'
 import * as IntentLauncher from 'expo-intent-launcher'
-import { ActivityIndicator, Animated, Easing, Image, KeyboardAvoidingView, Linking, Modal, PixelRatio, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
+import { ActivityIndicator, Animated, AppState, BackHandler, Easing, Image, KeyboardAvoidingView, Linking, Modal, PixelRatio, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
 import { Alert } from '../ui/alert'
 import { Toggle } from '../ui/toggle'
 import { AlertTriangle, ArrowUp, BatteryCharging, Bell, BellRing, Bot, Cable, Check, ChevronDown, ChevronUp, Clock, Copy, Download, ExternalLink, Fingerprint, FolderPen, Globe, Hash, History, Info, KeyRound, Languages, Laptop, Layers, ListCollapse, LogOut, Mail, MoreVertical, Network, Palette, PanelTop, Puzzle, QrCode as QrCodeIcon, RotateCcw, Route, Server, Settings, ShieldAlert, ShieldCheck, SlidersHorizontal, Smartphone, Terminal, UserRound, X, Zap, type LucideIcon } from 'lucide-react-native'
 import appPackage from '../../package.json'
 import { ChatAppearanceScreen } from './chat-appearance-screen'
+import { DeviceConnectionInfo } from './device-screens'
 import { useAppStore } from '../state/store'
 import { useBotTeamStore } from '../state/bot-store'
 import { DsBotSettingsModal } from './bot/ds-bot-settings-screen'
@@ -26,24 +27,30 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { transportPreferenceOptions } from '../types'
 import type { DefaultPermissionPreset, DeviceIdentity, LoginMethod } from '../types'
 import { QrCode } from '../ui/qr-code'
-import Svg, { Path, Polygon } from 'react-native-svg'
+import Svg, { Path } from 'react-native-svg'
 import { FISH_LOGO_PATH, FISH_LOGO_VIEWBOX } from '../ui/fish-logo'
 import { GithubIcon, GoogleIcon, ZhihuIcon } from '../ui/brand-icons'
-import { darkColors, floatingShadow, lightColors, radius, spacing, type } from '../ui/theme'
+import {
+  COLOR_PALETTES,
+  buildThemeFromPalette,
+  floatingShadow,
+  radius,
+  spacing,
+  type,
+  type ActivityDockMode,
+} from '../ui/theme'
 import { monoFontFamily, tabularNumsStyle } from '../ui/platform-style'
 import { useTheme, type ThemeColors } from '../ui/theme-context'
-import { useResponsiveLayout } from '../ui/responsive'
+import { SETTINGS_DETAIL_MAX_WIDTH, useResponsiveLayout } from '../ui/responsive'
 import { useThemedStyles } from '../ui/use-themed-styles'
 import { easingCurve, resolveMotion } from '../ui/motion'
 import { useReduceMotion } from '../ui/use-reduce-motion'
 import { SheetModal } from '../ui/sheet'
 import { strings as zhCN, type LanguagePreference } from '../locales/i18n'
-import type { ActivityDockMode, ThemePreference } from '../ui/theme'
 import type { BusySendMode, QuickPromptActionMode } from '../services/storage'
 
 /** Default DSH Remote Server; a build can override it via EXPO_PUBLIC_DSH_REMOTE_SERVER. */
 const defaultServerUrl = 'https://dsh.r2049.cn'
-const membershipPricingUrl = 'https://dsh.r2049.cn/pricing'
 const updateUrl = 'https://github.com/liguobao/ds-harness-remote/releases/latest'
 const testFlightUrl = 'https://testflight.apple.com/join/aSkJfmUJ'
 const releaseApiUrl = 'https://api.github.com/repos/liguobao/ds-harness-remote/releases/latest'
@@ -56,6 +63,7 @@ function qrProviderFor(method: SetupLoginMethod): string | undefined {
   if (method === 'oauth') return 'zhihu'
   if (method === 'github-oauth') return 'github'
   if (method === 'google-oauth') return 'google'
+  if (method === 'qq-oauth') return 'qq'
   return undefined
 }
 
@@ -63,6 +71,7 @@ function loginMethodLabel(method?: LoginMethod): string {
   if (method === 'oauth') return zhCN.setup.oauth
   if (method === 'github-oauth') return zhCN.setup.githubOAuth
   if (method === 'google-oauth') return 'Google'
+  if (method === 'qq-oauth') return 'QQ'
   if (method === 'password') return zhCN.setup.passwordMethod
   return zhCN.common.unknown
 }
@@ -79,6 +88,7 @@ export function ServerSetupScreen({ onComplete, onBack, onMore, serverExpanded, 
   const startOAuth = useAppStore(state => state.startOAuth)
   const startGithubOAuth = useAppStore(state => state.startGithubOAuth)
   const startGoogleOAuth = useAppStore(state => state.startGoogleOAuth)
+  const startQQOAuth = useAppStore(state => state.startQQOAuth)
   const listLoginProviders = useAppStore(state => state.listLoginProviders)
   const listQrProviders = useAppStore(state => state.listQrProviders)
   const startQrLogin = useAppStore(state => state.startQrLogin)
@@ -103,7 +113,7 @@ export function ServerSetupScreen({ onComplete, onBack, onMore, serverExpanded, 
   const [loginProviders, setLoginProviders] = useState<OAuthProviderInfo[]>([])
   const [providersPhase, setProvidersPhase] = useState<'loading' | 'ready' | 'failed'>('loading')
   const [providerReload, setProviderReload] = useState(0)
-  const availableMethods: SetupLoginMethod[] = ([preferredLoginMethod, 'oauth', 'github-oauth', 'google-oauth'] as const)
+  const availableMethods: SetupLoginMethod[] = ([preferredLoginMethod, 'oauth', 'github-oauth', 'google-oauth', 'qq-oauth'] as const)
     .filter((method, index, methods) => methods.indexOf(method) === index)
     .filter(method => loginProviders.some(provider => provider.id === qrProviderFor(method)))
   availableMethods.push('password')
@@ -151,7 +161,7 @@ export function ServerSetupScreen({ onComplete, onBack, onMore, serverExpanded, 
       }
       setLoginProviders(result.providers)
       setProvidersPhase('ready')
-      const nextMethod = ([preferredLoginMethod, 'oauth', 'github-oauth', 'google-oauth'] as const)
+      const nextMethod = ([preferredLoginMethod, 'oauth', 'github-oauth', 'google-oauth', 'qq-oauth'] as const)
         .find(method => result.providers.some(provider => provider.id === qrProviderFor(method))) ?? 'password'
       setLoginMethod(nextMethod)
       setShowPassword(nextMethod === 'password')
@@ -237,6 +247,34 @@ export function ServerSetupScreen({ onComplete, onBack, onMore, serverExpanded, 
     const url = await startGoogleOAuth(serverUrl)
     if (url !== undefined) await Linking.openURL(url)
   }
+  const signInWithQQ = async () => {
+    if (serverDirty) return
+    if (!loginProviders.some(provider => provider.id === 'qq' && provider.qrStartUrl)) {
+      const url = await startQQOAuth(serverUrl)
+      if (url !== undefined) await Linking.openURL(url)
+      return
+    }
+    const run = ++qrRun.current
+    qrCompleted.current = false
+    setQrLogin(undefined)
+    setQrPhase('loading')
+    const started = await startQrLogin(serverUrl, 'qq')
+    if (!mounted.current || qrRun.current !== run) return
+    if (!started) {
+      setQrPhase('failed')
+      return
+    }
+    setQrLogin(started)
+    setQrPhase('waiting')
+    try {
+      await Linking.openURL(started.session.scanUrl)
+    } catch {
+      if (mounted.current && qrRun.current === run) {
+        setQrLogin(undefined)
+        setQrPhase('failed')
+      }
+    }
+  }
 
   const canSubmit = challenge === undefined
     ? email.trim().length > 0 && password.length > 0
@@ -287,14 +325,19 @@ export function ServerSetupScreen({ onComplete, onBack, onMore, serverExpanded, 
     setQrPhase('idle')
   }, [serverUrl])
 
-  // Poll only the selected provider while its QR panel is visible.
+  // The QQ button opens the scan URL on this phone and claims the result on return.
   useEffect(() => {
-    if (serverDirty || !showQr || qrLogin === undefined || qrLogin.provider.id !== qrProviderFor(loginMethod) || qrCompleted.current) return
+    if (serverDirty || (!showQr && loginMethod !== 'qq-oauth') || qrLogin === undefined || qrLogin.provider.id !== qrProviderFor(loginMethod) || qrCompleted.current) return
     let cancelled = false
     let timer: ReturnType<typeof setTimeout> | undefined
     let failures = 0
+    let waitingForForeground = false
     const poll = async () => {
       if (cancelled || qrCompleted.current) return
+      if (!showQr && AppState.currentState !== 'active') {
+        waitingForForeground = true
+        return
+      }
       const result = await pollQrLogin(qrLogin.baseUrl, qrLogin.session.qrId)
       if (cancelled || qrCompleted.current) return
       if (result === undefined) {
@@ -332,8 +375,15 @@ export function ServerSetupScreen({ onComplete, onBack, onMore, serverExpanded, 
       }
       timer = setTimeout(() => void poll(), 2000)
     }
+    const subscription = showQr ? undefined : AppState.addEventListener('change', state => {
+      if (state === 'active' && waitingForForeground) {
+        waitingForForeground = false
+        void poll()
+      }
+    })
     timer = setTimeout(() => void poll(), 1200)
     return () => {
+      subscription?.remove()
       cancelled = true
       if (timer !== undefined) clearTimeout(timer)
     }
@@ -356,18 +406,17 @@ export function ServerSetupScreen({ onComplete, onBack, onMore, serverExpanded, 
   const oauthMethods = availableMethods.filter(method => method !== 'password')
 
   const signInWithProvider = (method: SetupLoginMethod) => {
-    if (showQr) {
-      qrRun.current += 1
-      setShowQr(false)
-      setQrLogin(undefined)
-      setQrPhase('idle')
-    }
+    qrRun.current += 1
+    setShowQr(false)
+    setQrLogin(undefined)
+    setQrPhase('idle')
     setLoginMethod(method)
     setShowPassword(false)
     clearVerification()
     if (method === 'oauth') void signInWithZhihu()
     else if (method === 'github-oauth') void signInWithGithub()
     else if (method === 'google-oauth') void signInWithGoogle()
+    else if (method === 'qq-oauth') void signInWithQQ()
   }
 
   const closeQr = () => {
@@ -397,15 +446,15 @@ export function ServerSetupScreen({ onComplete, onBack, onMore, serverExpanded, 
     ? <ZhihuIcon size={size} color="#1772F6" />
     : method === 'github-oauth'
       ? <GithubIcon size={size} color={colors.ink} />
-      : <GoogleIcon size={size} />
+      : method === 'qq-oauth' ? <Text style={{ color: colors.ink }}>QQ</Text> : <GoogleIcon size={size} />
 
   const providerLabel = (method: SetupLoginMethod) => method === 'oauth'
     ? zhCN.setup.zhihu
-    : method === 'github-oauth' ? zhCN.setup.github : zhCN.setup.google
+    : method === 'github-oauth' ? zhCN.setup.github : method === 'qq-oauth' ? zhCN.setup.qq : zhCN.setup.google
 
   const providerShortName = (method: SetupLoginMethod) => method === 'oauth'
     ? zhCN.setup.oauth
-    : method === 'github-oauth' ? zhCN.setup.githubOAuth : 'Google'
+    : method === 'github-oauth' ? zhCN.setup.githubOAuth : method === 'qq-oauth' ? 'QQ' : 'Google'
 
   const qrContent = !qrVisible ? null : (
     <View style={styles.qrPanel}>
@@ -558,7 +607,7 @@ export function ServerSetupScreen({ onComplete, onBack, onMore, serverExpanded, 
                       )
                     })}
                     {providersPhase === 'ready' && oauthMethods.length > 0 && (
-                      <Text style={styles.oauthHint}>{zhCN.setup.oauthHint}</Text>
+                      <Text style={styles.oauthHint}>{loginMethod === 'qq-oauth' && qrPhase !== 'idle' ? (qrPhase === 'failed' ? zhCN.setup.qrFailed : qrPhase === 'expired' ? zhCN.setup.qrExpired : zhCN.setup.qqReturnHint) : zhCN.setup.oauthHint}</Text>
                     )}
                     {providersPhase === 'failed' && (
                       <View style={styles.retryRow}><Button label={zhCN.common.retry} variant="secondary" onPress={() => setProviderReload(value => value + 1)} /></View>
@@ -615,11 +664,11 @@ export function ServerSetupScreen({ onComplete, onBack, onMore, serverExpanded, 
 
 
           <View style={styles.loginFooter}>
-            <Pressable accessibilityRole="link" accessibilityLabel="GitHub/liguobao"
+            <Pressable accessibilityRole="link" accessibilityLabel={zhCN.app.credit}
               onPress={() => void Linking.openURL('https://github.com/liguobao').catch(() => {
                 Alert.alert(zhCN.settings.linkFailedTitle, zhCN.settings.linkFailedBody)
               })} style={styles.loginCreditLink}>
-              <Text style={styles.loginCredit}>Powered by <Text style={styles.loginCreditName}>GitHub/liguobao</Text></Text>
+              <Text style={styles.loginCreditName}>{zhCN.app.credit}</Text>
             </Pressable>
           </View>
         </Screen>
@@ -663,6 +712,30 @@ async function openSettingsUrl(url: string) {
   }
 }
 
+let membershipPageOpening = false
+
+export async function openMembershipPlan() {
+  if (membershipPageOpening) return
+  const { config, identity, account } = useAppStore.getState()
+  if (!config || !identity || !account) {
+    await openSettingsUrl(`${config?.baseUrl ?? defaultServerUrl}/pricing`)
+    return
+  }
+  membershipPageOpening = true
+  try {
+    const { api } = await serverSession.authenticate(config.baseUrl, identity)
+    const url = await api.membershipPageUrl()
+    const current = useAppStore.getState()
+    if (current.config?.baseUrl === config.baseUrl && current.identity?.deviceId === identity.deviceId && current.account === account) {
+      await Linking.openURL(url)
+    }
+  } catch {
+    Alert.alert(zhCN.settings.linkFailedTitle, zhCN.settings.linkFailedBody)
+  } finally {
+    membershipPageOpening = false
+  }
+}
+
 function copySettingsValue(value: string, onCopied?: () => void) {
   void Clipboard.setStringAsync(value).then(
     onCopied,
@@ -677,8 +750,7 @@ function AccountMembershipRows({ active, baseUrl, identity }: { active: boolean;
     if (!active) return
     let current = true
     setMembership(undefined)
-    void serverSession.authenticate(baseUrl, identity)
-      .then(({ api }) => current ? api.deviceAccountMembership() : undefined)
+    void useAppStore.getState().refreshAccountMembership()
       .then(result => { if (current && result !== undefined) setMembership(result) })
       .catch(() => { if (current) setMembership(null) })
     return () => { current = false }
@@ -692,13 +764,16 @@ function AccountMembershipRows({ active, baseUrl, identity }: { active: boolean;
       label={labels.title}
       value={value}
       accessibilityLabel={`${labels.title} · ${value}`}
-      onPress={membership?.status === 'none' ? () => void openSettingsUrl(membershipPricingUrl) : undefined}
+      onPress={() => void openMembershipPlan()}
     />
     {membership?.expiresAt !== undefined && (
       <GroupRow icon={Clock} label={labels.expiresAt} value={new Date(membership.expiresAt).toLocaleDateString(language)} />
     )}
   </>
 }
+
+type SettingsSection = 'general' | 'chat' | 'bots' | 'permissions' | 'connection' | 'logs' | 'account' | 'about'
+type SettingsDetailSubpage = 'language' | 'activityDock' | 'quickPromptAction' | 'busySend'
 
 export function SettingsScreen({
   active = true,
@@ -728,7 +803,6 @@ export function SettingsScreen({
   const [languagePickerOpen, setLanguagePickerOpen] = useState(false)
   const currentLanguageLabel = languageOptions().find(o => o.value === languagePreference)?.name ?? zhCN.settings.languageSystem
   const themePreference = useAppStore(state => state.themePreference)
-  const setThemePreference = useAppStore(state => state.setThemePreference)
   const { phase: updatePhase, progress: updateProgress, latestVersion, checkForUpdates } = useUpdateCheck()
   const appVersion = Application.nativeApplicationVersion ?? zhCN.common.unavailable
   const buildVersion = Application.nativeBuildVersion
@@ -744,6 +818,8 @@ export function SettingsScreen({
   const [aboutOpen, setAboutOpen] = useState(false)
   const [appearanceOpen, setAppearanceOpen] = useState(false)
   const [networkDetailsExpanded, setNetworkDetailsExpanded] = useState(false)
+  const [wideNetworkDetailsExpanded, setWideNetworkDetailsExpanded] = useState(false)
+  const selectedDeviceId = useAppStore(state => state.selectedDevice?.deviceId)
   const [signingOut, setSigningOut] = useState(false)
   const currentTransportLabel = transportPreferenceOptions().find(option => option.value === preference)?.name ?? zhCN.transport.auto
   const chatAppearance = useAppStore(state => state.chatAppearance)
@@ -791,9 +867,33 @@ export function SettingsScreen({
   const signOut = useAppStore(state => state.signOut)
   const { colors } = useTheme()
   const styles = useThemedStyles(createStyles)
-  // Cap the read-only info column on wide landscape tablets; phone portrait
-  // already fits inside contentMaxWidth, so nothing changes there.
-  const { contentMaxWidth, landscape, sheetMaxHeight } = useResponsiveLayout()
+  const { contentMaxWidth, landscape, sheetMaxHeight, splitNav } = useResponsiveLayout()
+  const [section, setSection] = useState<SettingsSection>('general')
+  const [sectionResetKey, setSectionResetKey] = useState(0)
+  const [detailSubpage, setDetailSubpage] = useState<SettingsDetailSubpage>()
+  const detailSubpageOpen = splitNav && detailSubpage !== undefined
+  useEffect(() => {
+    if (!splitNav) {
+      setDetailSubpage(undefined)
+      return
+    }
+    setLanguagePickerOpen(false)
+    setActivityDockPickerOpen(false)
+    setQuickPromptActionPickerOpen(false)
+    setBusySendPickerOpen(false)
+    setDsBotSettingsOpen(false)
+    setAppearanceOpen(false)
+    setDiagnosticsOpen(false)
+    setAboutOpen(false)
+  }, [splitNav])
+  useEffect(() => {
+    if (!active || !detailSubpageOpen) return
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      setDetailSubpage(undefined)
+      return true
+    })
+    return () => subscription.remove()
+  }, [active, detailSubpageOpen])
 
   const openNotificationSettings = async () => {
     if (Platform.OS === 'android' && Application.applicationId) {
@@ -909,11 +1009,412 @@ export function SettingsScreen({
     : chatAppearance.fontScale === 'lg' ? zhCN.settings.fontSizeLg
       : chatAppearance.fontScale === 'xl' ? zhCN.settings.fontSizeXl
         : zhCN.settings.fontSizeMd
-  const bubbleLabel = chatAppearance.bubbleStyle === 'tinted' ? zhCN.settings.bubbleTinted
-    : chatAppearance.bubbleStyle === 'solid' ? zhCN.settings.bubbleSolid
-      : chatAppearance.bubbleStyle === 'minimal' ? zhCN.settings.bubbleMinimal
-        : zhCN.settings.bubbleSoft
-  const chatAppearanceSummary = `${fontLabel} · ${bubbleLabel}`
+  const themeLabel = themePreference === 'light'
+    ? zhCN.settings.themeLight
+    : themePreference === 'dark'
+      ? zhCN.settings.themeDark
+      : zhCN.settings.themeSystem
+  const appearanceSummary = `${themeLabel} · ${COLOR_PALETTES[chatAppearance.accent].name} · ${fontLabel}`
+
+  function settingsPicker<Value extends string>(
+    title: string,
+    options: ReadonlyArray<{ value: Value; name: string; detail?: string }>,
+    selection: Value,
+    save: (value: Value) => Promise<void>,
+    open: boolean,
+    setOpen: (visible: boolean) => void,
+  ) {
+    return {
+      title,
+      open,
+      setOpen,
+      rows: (afterSelection?: () => void) => (
+        <GroupCard>
+          {options.map((option, index) => {
+            const chosen = option.value === selection
+            return (
+              <GroupRow
+                key={option.value}
+                first={index === 0}
+                label={option.name}
+                detail={option.detail}
+                selected={chosen}
+                chevron={false}
+                accessory={chosen ? <Check size={19} color={colors.primary} strokeWidth={2.2} /> : undefined}
+                onPress={() => {
+                  afterSelection?.()
+                  void save(option.value)
+                }}
+              />
+            )
+          })}
+        </GroupCard>
+      ),
+    }
+  }
+
+  const detailPickers = {
+    language: settingsPicker<LanguagePreference>(zhCN.settings.language, languageOptions(), languagePreference, setLanguagePreference,
+      languagePickerOpen, setLanguagePickerOpen),
+    activityDock: settingsPicker<ActivityDockMode>(zhCN.settings.activityDockMode, [
+      { value: 'compact', name: zhCN.settings.activityDockCompact },
+      { value: 'cards', name: zhCN.settings.activityDockCards },
+      { value: 'hidden', name: zhCN.settings.activityDockHidden },
+    ], activityDockMode, toggleActivityDockMode,
+      activityDockPickerOpen, setActivityDockPickerOpen),
+    quickPromptAction: settingsPicker<QuickPromptActionMode>(zhCN.settings.quickPromptActionMode, [
+      { value: 'fill', name: zhCN.settings.quickPromptActionFill },
+      { value: 'send', name: zhCN.settings.quickPromptActionSend },
+    ], quickPromptActionMode, toggleQuickPromptActionMode,
+      quickPromptActionPickerOpen, setQuickPromptActionPickerOpen),
+    busySend: settingsPicker<BusySendMode>(zhCN.settings.busySendMode, [
+      { value: 'queue', name: zhCN.settings.busySendQueue, detail: zhCN.settings.busySendQueueNote },
+      { value: 'steer', name: zhCN.settings.busySendSteer, detail: zhCN.settings.busySendSteerNote },
+    ], busySendMode, toggleBusySendMode,
+      busySendPickerOpen, setBusySendPickerOpen),
+  }
+  const detailPicker = detailSubpageOpen ? detailPickers[detailSubpage] : undefined
+
+  function openSettingsDetail(id: SettingsDetailSubpage) {
+    if (splitNav) setDetailSubpage(id)
+    else detailPickers[id].setOpen(true)
+  }
+
+  const renderPickerSheet = (id: SettingsDetailSubpage) => {
+    const picker = detailPickers[id]
+    const close = () => picker.setOpen(false)
+    return (
+      <SheetModal visible={picker.open} onClose={close} sheetStyle={[styles.languageDialog, { maxHeight: sheetMaxHeight }]}>
+        <View style={styles.languageHeader}>
+          <Text style={styles.languageTitle} accessibilityRole="header">{picker.title}</Text>
+          <IconButton label={zhCN.common.close} icon={X} onPress={close} />
+        </View>
+        <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.languageList}>
+          {picker.rows(close)}
+        </ScrollView>
+      </SheetModal>
+    )
+  }
+
+  const languageRow = (
+    <GroupRow
+      first={splitNav}
+      icon={Languages}
+      label={zhCN.settings.language}
+      value={currentLanguageLabel}
+      chevron
+      onPress={() => openSettingsDetail('language')}
+    />
+  )
+  const chatRows = (
+    <>
+      <GroupRow
+        first={splitNav}
+        icon={Layers}
+        label={zhCN.settings.activityDockMode}
+        value={currentActivityDockLabel}
+        chevron
+        onPress={() => openSettingsDetail('activityDock')}
+      />
+      <GroupRow
+        icon={Zap}
+        label={zhCN.settings.quickPromptActionMode}
+        value={currentQuickPromptActionLabel}
+        chevron
+        onPress={() => openSettingsDetail('quickPromptAction')}
+      />
+      <GroupRow
+        icon={ArrowUp}
+        label={zhCN.settings.busySendMode}
+        value={currentBusySendLabel}
+        chevron
+        onPress={() => openSettingsDetail('busySend')}
+      />
+    </>
+  )
+  const statusBarRow = (
+    Platform.OS === 'android' && (
+      <GroupRow
+        icon={PanelTop}
+        label={zhCN.settings.statusBar}
+        accessory={<Toggle accessibilityLabel={zhCN.settings.statusBar} value={statusBarVisible} disabled={statusBarSaving}
+          onValueChange={visible => void toggleStatusBar(visible)} {...switchColors} />}
+      />
+    )
+  )
+  const comfortRows = (
+    <>
+      <GroupRow
+        first
+        icon={History}
+        label={zhCN.comfort.resume}
+        accessory={<Toggle accessibilityLabel={zhCN.comfort.resume} value={comfort.resume}
+          onValueChange={resume => browsePreference({ resume })} {...switchColors} />}
+      />
+      <GroupRow
+        icon={ListCollapse}
+        label={zhCN.settings.compactHistory}
+        detail={zhCN.settings.compactHistoryNote}
+        accessory={<Toggle accessibilityLabel={zhCN.settings.compactHistory} value={compactHistory}
+          disabled={compactSaving} onValueChange={value => void toggleCompactHistory(value)} {...switchColors} />}
+      />
+      <GroupRow
+        icon={Bell}
+        label={zhCN.comfort.notifications}
+        detail={zhCN.comfort.notificationsNote}
+        accessory={<Toggle accessibilityLabel={zhCN.comfort.notifications} value={comfort.notifications}
+          onValueChange={notifications => browsePreference({ notifications })} {...switchColors} />}
+      />
+      <GroupRow
+        icon={BellRing}
+        label={zhCN.comfort.systemNotifications}
+        accessory={<ExternalLink size={17} color={colors.subtle} />}
+        onPress={() => void openNotificationSettings()}
+      />
+      {Platform.OS === 'android' && (
+        <GroupRow
+          icon={BatteryCharging}
+          label={zhCN.comfort.batteryOptimization}
+          detail={zhCN.comfort.batteryOptimizationDescription}
+          accessory={<ExternalLink size={17} color={colors.subtle} />}
+          onPress={async () => {
+            const ok = await foregroundService.requestIgnoreBatteryOptimizations()
+            if (!ok) {
+              Alert.alert(
+                zhCN.comfort.batteryOptimization,
+                zhCN.comfort.batteryOptimizationFailed,
+              )
+            }
+          }}
+        />
+      )}
+    </>
+  )
+  const permissionRows = (
+    <>
+      <GroupCard>
+        <View accessibilityRole="radiogroup">
+          {([
+            { value: 'default', name: zhCN.settings.defaultPermissionHost, description: zhCN.settings.defaultPermissionHostDescription, icon: ShieldCheck },
+            { value: 'workspace-write', name: zhCN.chat.permissionWorkspaceWrite, description: zhCN.chat.permissionWorkspaceWriteDescription, icon: FolderPen },
+            { value: 'danger-full-access', name: zhCN.chat.permissionFullAccess, description: zhCN.chat.permissionFullAccessDescription, icon: ShieldAlert },
+          ] satisfies Array<{ value: DefaultPermissionPreset; name: string; description: string; icon: LucideIcon }>).map((option, index) => {
+            const chosen = option.value === defaultPermission
+            return (
+              <GroupRow
+                key={option.value}
+                first={index === 0}
+                icon={option.icon}
+                label={option.name}
+                detail={option.description}
+                selected={chosen}
+                chevron={false}
+                disabled={permissionSaving}
+                accessory={chosen ? <Check size={19} color={colors.primary} strokeWidth={2.2} /> : undefined}
+                onPress={() => pickDefaultPermission(option.value)}
+              />
+            )
+          })}
+        </View>
+      </GroupCard>
+      <Text style={styles.preferenceNote}>{zhCN.settings.defaultPermissionNote}</Text>
+    </>
+  )
+  const transportAndIdentity = (
+    <View style={styles.expandedDetailsWrap}>
+      <Text style={styles.subSectionLabel}>{zhCN.settings.transport}</Text>
+      <GroupCard>
+        {transportPreferenceOptions().map((option, index) => {
+          const chosen = option.value === preference
+          return (
+            <GroupRow
+              key={option.value}
+              first={index === 0}
+              icon={option.value === 'auto' ? Route : option.value === 'turn' ? Network : Server}
+              label={option.name}
+              detail={option.description}
+              selected={chosen}
+              chevron={false}
+              accessory={chosen ? <Check size={19} color={colors.primary} strokeWidth={2.2} /> : undefined}
+              onPress={() => void setPreference(option.value)}
+            />
+          )
+        })}
+      </GroupCard>
+      <Text style={styles.preferenceNote}>{zhCN.settings.transportNote}</Text>
+
+      <Text style={styles.subSectionLabel}>{zhCN.settings.identity}</Text>
+      <GroupCard>
+        <GroupRow first icon={Smartphone} label={zhCN.settings.thisPhone} value={identity?.name ?? zhCN.settings.androidDevice} onPress={() => showIdentity(zhCN.settings.thisPhone, identity?.name)} disabled={!identity?.name} />
+        <GroupRow icon={Hash} label={zhCN.settings.deviceId} value={identity?.deviceId ?? zhCN.common.unavailable} onPress={() => showIdentity(zhCN.settings.deviceId, identity?.deviceId)} disabled={!identity?.deviceId} />
+        <GroupRow icon={Fingerprint} label={zhCN.settings.publicKey} value={identity?.publicKey || zhCN.common.unavailable} onPress={() => showIdentity(zhCN.settings.publicKey, identity?.publicKey)} disabled={!identity?.publicKey} />
+      </GroupCard>
+      <Text style={styles.preferenceNote}>{zhCN.settings.identityHint}</Text>
+      <Text style={styles.preferenceNote}>{zhCN.settings.keyNote}</Text>
+    </View>
+  )
+  const accountRows = (
+    <GroupCard>
+      <GroupRow
+        first
+        icon={Globe}
+        label={zhCN.settings.server}
+        value={config?.baseUrl.replace(/^https?:\/\//, '') ?? zhCN.settings.notConfigured}
+        onPress={config === undefined ? undefined : () => void openSettingsUrl(config.baseUrl)}
+      />
+      <GroupRow
+        icon={UserRound}
+        label={zhCN.settings.account}
+        value={account ?? zhCN.settings.notSignedIn}
+        accessibilityLabel={account === undefined ? undefined : `${zhCN.settings.account} · ${zhCN.settings.copyIdentity}`}
+        accessory={account === undefined ? undefined : <Copy size={18} color={colors.muted} />}
+        onPress={account === undefined ? undefined : () => copySettingsValue(account)}
+      />
+      {account !== undefined && config !== undefined && identity !== undefined && (
+        <AccountMembershipRows key={JSON.stringify([config.baseUrl, account, identity.deviceId])} active={active} baseUrl={config.baseUrl} identity={identity} />
+      )}
+      <GroupRow icon={KeyRound} label={zhCN.settings.loginMethod} value={loginMethodLabel(config?.loginMethod)} />
+      <GroupRow icon={Cable} label={zhCN.settings.protocol} value="DSH Remote v1" />
+    </GroupCard>
+  )
+  const updateRow = (
+    <GroupRow
+      first
+      icon={Download}
+      label={zhCN.settings.checkUpdates}
+      detail={
+        updatePhase === 'checking'
+          ? zhCN.settings.checkingUpdates
+          : updatePhase === 'downloading'
+            ? updateProgress === null
+              ? zhCN.settings.downloadingUpdate
+              : `${zhCN.settings.downloadingUpdate} ${updateProgress}%`
+            : latestVersion !== null
+              ? `${zhCN.settings.updateFoundTitle} v${latestVersion}`
+              : undefined
+      }
+      value={versionLabel}
+      disabled={updatePhase !== 'idle'}
+      chevron={updatePhase === 'idle'}
+      accessory={updatePhase !== 'idle' ? <ActivityIndicator size="small" color={colors.primary} /> : undefined}
+      onPress={() => void checkForUpdates()}
+    />
+  )
+  const signOutRows = (
+    <GroupCard style={styles.signOutCard}>
+      <GroupRow first icon={LogOut} label={zhCN.settings.signOut} danger chevron={false} disabled={signingOut} onPress={confirmSignOut} />
+      <GroupRow icon={RotateCcw} label={zhCN.settings.resetLocal} danger chevron={false} disabled={signingOut} onPress={confirmReset} />
+    </GroupCard>
+  )
+
+  const sections: Record<SettingsSection, { label: string; icon: LucideIcon }> = {
+    general: { label: `${zhCN.settings.general} · ${zhCN.settings.appearance}`, icon: Palette },
+    chat: { label: `${zhCN.settings.chat} · ${zhCN.comfort.continueWork}`, icon: Layers },
+    bots: { label: zhCN.bots.dsBotSettings, icon: Bot },
+    permissions: { label: zhCN.settings.defaultPermission, icon: ShieldCheck },
+    connection: { label: zhCN.devices.secureConnection, icon: Network },
+    logs: { label: zhCN.settings.connectionLog, icon: Terminal },
+    account: { label: zhCN.settings.accountAndServer, icon: UserRound },
+    about: { label: zhCN.settings.about, icon: Info },
+  }
+  const sectionTitle = sections[section].label
+  const wideSettings = splitNav && (
+    <View style={styles.settingsSplit}>
+      <View style={styles.settingsSidebar}>
+        <BlurHeaderFrame inset hasHeaderChip header={<TopBar title={zhCN.settings.title} onBack={signingOut ? undefined : onBack} />}>
+          <Screen>
+            <View style={styles.settingsNav}>
+              {(Object.keys(sections) as SettingsSection[]).map(id => {
+                const selected = id === section
+                return (
+                  <View key={id} style={[styles.settingsNavItem, selected && styles.settingsNavSelected]}>
+                    <GroupRow first icon={sections[id].icon} label={sections[id].label} selected={selected}
+                      chevron={false} onPress={() => {
+                        setDetailSubpage(undefined)
+                        setSectionResetKey(value => value + 1)
+                        setSection(id)
+                      }} />
+                  </View>
+                )
+              })}
+            </View>
+          </Screen>
+        </BlurHeaderFrame>
+      </View>
+      <View style={styles.settingsDetail}>
+        <View
+          style={styles.flex}
+          pointerEvents={detailSubpageOpen ? 'none' : 'auto'}
+          accessibilityElementsHidden={detailSubpageOpen}
+          importantForAccessibility={detailSubpageOpen ? 'no-hide-descendants' : 'auto'}
+        >
+          {section === 'general' && (
+            <ChatAppearanceScreen active={active && !detailSubpageOpen} onBack={onBack} embeddedTitle={sectionTitle} sectionResetKey={sectionResetKey}>
+              <GroupCard style={styles.settingsGeneralRows}>
+                {languageRow}
+                {statusBarRow}
+              </GroupCard>
+            </ChatAppearanceScreen>
+          )}
+          {section === 'bots' && (
+            <DsBotSettingsModal visible embeddedTitle={sectionTitle} sectionResetKey={sectionResetKey} active={active} onClose={onBack} />
+          )}
+          {section === 'logs' && <DiagnosticsScreen embedded onBack={onBack} />}
+          {section === 'about' && <AboutScreen embedded onBack={onBack} />}
+          {(section === 'chat' || section === 'permissions' || section === 'connection') && (
+            <BlurHeaderFrame inset header={<TopBar title={sectionTitle} />}>
+              <Screen key={section}>
+                <View style={styles.settingsDetailColumn}>
+                  {section === 'chat' && (
+                    <>
+                      <GroupCard>{chatRows}</GroupCard>
+                      <SectionTitle>{zhCN.comfort.continueWork}</SectionTitle>
+                      <GroupCard>{comfortRows}</GroupCard>
+                      {comfort.error !== undefined && <Text style={styles.preferenceError} accessibilityRole="alert">{comfort.error}</Text>}
+                    </>
+                  )}
+                  {section === 'permissions' && permissionRows}
+                  {section === 'connection' && (
+                    <>
+                      <GroupCard>
+                        <GroupRow first icon={Network} label={zhCN.devices.networkDetails} value={currentTransportLabel}
+                          chevron={false} accessory={wideNetworkDetailsExpanded
+                            ? <ChevronUp size={18} color={colors.subtle} /> : <ChevronDown size={18} color={colors.subtle} />}
+                          onPress={() => setWideNetworkDetailsExpanded(value => !value)} />
+                      </GroupCard>
+                      {wideNetworkDetailsExpanded && <DeviceConnectionInfo deviceId={selectedDeviceId} />}
+                      {transportAndIdentity}
+                    </>
+                  )}
+                </View>
+              </Screen>
+            </BlurHeaderFrame>
+          )}
+          {/* Keep the membership request mounted when switching settings sections. */}
+          <View style={section === 'account' ? styles.flex : styles.settingsHidden}>
+            <BlurHeaderFrame inset header={<TopBar title={sections.account.label} />}>
+              <Screen>
+                <View style={styles.settingsDetailColumn}>
+                  {accountRows}
+                  <GroupCard style={styles.settingsGap}>{updateRow}</GroupCard>
+                  {signOutRows}
+                </View>
+              </Screen>
+            </BlurHeaderFrame>
+          </View>
+        </View>
+        {detailPicker !== undefined && (
+          <View style={styles.settingsDetailSubpage}>
+            <BlurHeaderFrame inset hasHeaderChip header={<TopBar title={detailPicker.title} onBack={() => setDetailSubpage(undefined)} />}>
+              <Screen key={detailSubpage}>
+                <View style={styles.settingsDetailColumn}>{detailPicker.rows()}</View>
+              </Screen>
+            </BlurHeaderFrame>
+          </View>
+        )}
+      </View>
+    </View>
+  )
 
   return (
     <View style={styles.flex}>
@@ -923,119 +1424,31 @@ export function SettingsScreen({
         accessibilityElementsHidden={inlineSubpageOpen}
         importantForAccessibility={inlineSubpageOpen ? 'no-hide-descendants' : 'auto'}
       >
+      {splitNav ? wideSettings : (
       <BlurHeaderFrame header={<TopBar title={zhCN.settings.title} onBack={signingOut ? undefined : onBack} />}>
         <Screen>
           <View style={[styles.contentColumn, landscape && { maxWidth: contentMaxWidth }]}>
-            <SectionTitle>{zhCN.settings.appearance}</SectionTitle>
-            <GroupCard style={styles.themeCard}>
-              <View style={styles.themeTiles} accessibilityRole="radiogroup">
-                {themeOptions().map(option => (
-                  <ThemeTile
-                    key={option.value}
-                    value={option.value}
-                    label={option.name}
-                    selected={option.value === themePreference}
-                    onPress={() => void setThemePreference(option.value)}
-                  />
-                ))}
-              </View>
-            </GroupCard>
-            <GroupCard style={styles.settingsGap}>
+            <SectionTitle>{zhCN.settings.general}</SectionTitle>
+            <GroupCard>
               <GroupRow
                 first
                 icon={Palette}
-                label={zhCN.settings.chatAppearance}
-                value={chatAppearanceSummary}
+                label={zhCN.settings.appearance}
+                value={appearanceSummary}
                 chevron
                 onPress={() => {
                   if (onOpenAppearance) onOpenAppearance()
                   else setAppearanceOpen(true)
                 }}
               />
-              <GroupRow
-                icon={Languages}
-                label={zhCN.settings.language}
-                value={currentLanguageLabel}
-                chevron
-                onPress={() => setLanguagePickerOpen(true)}
-              />
-              <GroupRow
-                icon={Layers}
-                label={zhCN.settings.activityDockMode}
-                value={currentActivityDockLabel}
-                chevron
-                onPress={() => setActivityDockPickerOpen(true)}
-              />
-              <GroupRow
-                icon={Zap}
-                label={zhCN.settings.quickPromptActionMode}
-                value={currentQuickPromptActionLabel}
-                chevron
-                onPress={() => setQuickPromptActionPickerOpen(true)}
-              />
-              <GroupRow
-                icon={ArrowUp}
-                label={zhCN.settings.busySendMode}
-                value={currentBusySendLabel}
-                chevron
-                onPress={() => setBusySendPickerOpen(true)}
-              />
-              {Platform.OS === 'android' && (
-                <GroupRow
-                  icon={PanelTop}
-                  label={zhCN.settings.statusBar}
-                  accessory={<Toggle accessibilityLabel={zhCN.settings.statusBar} value={statusBarVisible} disabled={statusBarSaving}
-                    onValueChange={visible => void toggleStatusBar(visible)} {...switchColors} />}
-                />
-              )}
+              {languageRow}
+              {chatRows}
+              {statusBarRow}
             </GroupCard>
 
             <SectionTitle>{zhCN.comfort.continueWork}</SectionTitle>
             <GroupCard>
-              <GroupRow
-                first
-                icon={History}
-                label={zhCN.comfort.resume}
-                accessory={<Toggle accessibilityLabel={zhCN.comfort.resume} value={comfort.resume}
-                  onValueChange={resume => browsePreference({ resume })} {...switchColors} />}
-              />
-              <GroupRow
-                icon={ListCollapse}
-                label={zhCN.settings.compactHistory}
-                detail={zhCN.settings.compactHistoryNote}
-                accessory={<Toggle accessibilityLabel={zhCN.settings.compactHistory} value={compactHistory}
-                  disabled={compactSaving} onValueChange={value => void toggleCompactHistory(value)} {...switchColors} />}
-              />
-              <GroupRow
-                icon={Bell}
-                label={zhCN.comfort.notifications}
-                detail={zhCN.comfort.notificationsNote}
-                accessory={<Toggle accessibilityLabel={zhCN.comfort.notifications} value={comfort.notifications}
-                  onValueChange={notifications => browsePreference({ notifications })} {...switchColors} />}
-              />
-              <GroupRow
-                icon={BellRing}
-                label={zhCN.comfort.systemNotifications}
-                accessory={<ExternalLink size={17} color={colors.subtle} />}
-                onPress={() => void openNotificationSettings()}
-              />
-              {Platform.OS === 'android' && (
-                <GroupRow
-                  icon={BatteryCharging}
-                  label={zhCN.comfort.batteryOptimization}
-                  detail={zhCN.comfort.batteryOptimizationDescription}
-                  accessory={<ExternalLink size={17} color={colors.subtle} />}
-                  onPress={async () => {
-                    const ok = await foregroundService.requestIgnoreBatteryOptimizations()
-                    if (!ok) {
-                      Alert.alert(
-                        zhCN.comfort.batteryOptimization,
-                        zhCN.comfort.batteryOptimizationFailed,
-                      )
-                    }
-                  }}
-                />
-              )}
+              {comfortRows}
               <GroupRow
                 icon={Bot}
                 label={zhCN.bots.dsBotSettings}
@@ -1051,32 +1464,7 @@ export function SettingsScreen({
             {comfort.error !== undefined && <Text style={styles.preferenceError} accessibilityRole="alert">{comfort.error}</Text>}
 
             <SectionTitle>{zhCN.settings.defaultPermission}</SectionTitle>
-            <GroupCard>
-              <View accessibilityRole="radiogroup">
-                {([
-                  { value: 'default', name: zhCN.settings.defaultPermissionHost, description: zhCN.settings.defaultPermissionHostDescription, icon: ShieldCheck },
-                  { value: 'workspace-write', name: zhCN.chat.permissionWorkspaceWrite, description: zhCN.chat.permissionWorkspaceWriteDescription, icon: FolderPen },
-                  { value: 'danger-full-access', name: zhCN.chat.permissionFullAccess, description: zhCN.chat.permissionFullAccessDescription, icon: ShieldAlert },
-                ] satisfies Array<{ value: DefaultPermissionPreset; name: string; description: string; icon: LucideIcon }>).map((option, index) => {
-                  const chosen = option.value === defaultPermission
-                  return (
-                    <GroupRow
-                      key={option.value}
-                      first={index === 0}
-                      icon={option.icon}
-                      label={option.name}
-                      detail={option.description}
-                      selected={chosen}
-                      chevron={false}
-                      disabled={permissionSaving}
-                      accessory={chosen ? <Check size={19} color={colors.primary} strokeWidth={2.2} /> : undefined}
-                      onPress={() => pickDefaultPermission(option.value)}
-                    />
-                  )
-                })}
-              </View>
-            </GroupCard>
-            <Text style={styles.preferenceNote}>{zhCN.settings.defaultPermissionNote}</Text>
+            {permissionRows}
 
             <SectionTitle>{zhCN.devices.secureConnection}</SectionTitle>
             <GroupCard>
@@ -1103,86 +1491,13 @@ export function SettingsScreen({
                 }}
               />
             </GroupCard>
-            {networkDetailsExpanded && (
-              <View style={styles.expandedDetailsWrap}>
-                <Text style={styles.subSectionLabel}>{zhCN.settings.transport}</Text>
-                <GroupCard>
-                  {transportPreferenceOptions().map((option, index) => {
-                    const chosen = option.value === preference
-                    return (
-                      <GroupRow
-                        key={option.value}
-                        first={index === 0}
-                        icon={option.value === 'auto' ? Route : option.value === 'turn' ? Network : Server}
-                        label={option.name}
-                        detail={option.description}
-                        selected={chosen}
-                        chevron={false}
-                        accessory={chosen ? <Check size={19} color={colors.primary} strokeWidth={2.2} /> : undefined}
-                        onPress={() => void setPreference(option.value)}
-                      />
-                    )
-                  })}
-                </GroupCard>
-                <Text style={styles.preferenceNote}>{zhCN.settings.transportNote}</Text>
-
-                <Text style={styles.subSectionLabel}>{zhCN.settings.identity}</Text>
-                <GroupCard>
-                  <GroupRow first icon={Smartphone} label={zhCN.settings.thisPhone} value={identity?.name ?? zhCN.settings.androidDevice} onPress={() => showIdentity(zhCN.settings.thisPhone, identity?.name)} disabled={!identity?.name} />
-                  <GroupRow icon={Hash} label={zhCN.settings.deviceId} value={identity?.deviceId ?? zhCN.common.unavailable} onPress={() => showIdentity(zhCN.settings.deviceId, identity?.deviceId)} disabled={!identity?.deviceId} />
-                  <GroupRow icon={Fingerprint} label={zhCN.settings.publicKey} value={identity?.publicKey || zhCN.common.unavailable} onPress={() => showIdentity(zhCN.settings.publicKey, identity?.publicKey)} disabled={!identity?.publicKey} />
-                </GroupCard>
-                <Text style={styles.preferenceNote}>{zhCN.settings.identityHint}</Text>
-                <Text style={styles.preferenceNote}>{zhCN.settings.keyNote}</Text>
-              </View>
-            )}
+            {networkDetailsExpanded && transportAndIdentity}
 
             <SectionTitle>{zhCN.settings.accountAndServer}</SectionTitle>
-            <GroupCard>
-              <GroupRow
-                first
-                icon={Globe}
-                label={zhCN.settings.server}
-                value={config?.baseUrl.replace(/^https?:\/\//, '') ?? zhCN.settings.notConfigured}
-                onPress={config === undefined ? undefined : () => void openSettingsUrl(config.baseUrl)}
-              />
-              <GroupRow
-                icon={UserRound}
-                label={zhCN.settings.account}
-                value={account ?? zhCN.settings.notSignedIn}
-                accessibilityLabel={account === undefined ? undefined : `${zhCN.settings.account} · ${zhCN.settings.copyIdentity}`}
-                accessory={account === undefined ? undefined : <Copy size={18} color={colors.muted} />}
-                onPress={account === undefined ? undefined : () => copySettingsValue(account)}
-              />
-              {account !== undefined && config !== undefined && identity !== undefined && (
-                <AccountMembershipRows key={JSON.stringify([config.baseUrl, account, identity.deviceId])} active={active} baseUrl={config.baseUrl} identity={identity} />
-              )}
-              <GroupRow icon={KeyRound} label={zhCN.settings.loginMethod} value={loginMethodLabel(config?.loginMethod)} />
-              <GroupRow icon={Cable} label={zhCN.settings.protocol} value="DSH Remote v1" />
-            </GroupCard>
+            {accountRows}
 
             <GroupCard style={styles.settingsGap}>
-              <GroupRow
-                first
-                icon={Download}
-                label={zhCN.settings.checkUpdates}
-                detail={
-                  updatePhase === 'checking'
-                    ? zhCN.settings.checkingUpdates
-                    : updatePhase === 'downloading'
-                      ? updateProgress === null
-                        ? zhCN.settings.downloadingUpdate
-                        : `${zhCN.settings.downloadingUpdate} ${updateProgress}%`
-                      : latestVersion !== null
-                        ? `${zhCN.settings.updateFoundTitle} v${latestVersion}`
-                        : undefined
-                }
-                value={versionLabel}
-                disabled={updatePhase !== 'idle'}
-                chevron={updatePhase === 'idle'}
-                accessory={updatePhase !== 'idle' ? <ActivityIndicator size="small" color={colors.primary} /> : undefined}
-                onPress={() => void checkForUpdates()}
-              />
+              {updateRow}
               <GroupRow
                 icon={Info}
                 label={zhCN.settings.about}
@@ -1195,149 +1510,16 @@ export function SettingsScreen({
               />
             </GroupCard>
 
-            <GroupCard style={styles.signOutCard}>
-              <GroupRow first icon={LogOut} label={zhCN.settings.signOut} danger chevron={false} disabled={signingOut} onPress={confirmSignOut} />
-              <GroupRow icon={RotateCcw} label={zhCN.settings.resetLocal} danger chevron={false} disabled={signingOut} onPress={confirmReset} />
-            </GroupCard>
+            {signOutRows}
           </View>
         </Screen>
       </BlurHeaderFrame>
-      <SheetModal
-        visible={languagePickerOpen}
-        onClose={() => setLanguagePickerOpen(false)}
-        sheetStyle={[styles.languageDialog, { maxHeight: sheetMaxHeight }]}
-      >
-            <View style={styles.languageHeader}>
-              <Text style={styles.languageTitle} accessibilityRole="header">{zhCN.settings.language}</Text>
-              <IconButton label={zhCN.common.close} icon={X} onPress={() => setLanguagePickerOpen(false)} />
-            </View>
-            <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.languageList}>
-              <GroupCard>
-                {languageOptions().map((option, index) => {
-                  const chosen = option.value === languagePreference
-                  return (
-                    <GroupRow
-                      key={option.value}
-                      first={index === 0}
-                      label={option.name}
-                      selected={chosen}
-                      chevron={false}
-                      accessory={chosen ? <Check size={19} color={colors.primary} strokeWidth={2.2} /> : undefined}
-                      onPress={() => {
-                        setLanguagePickerOpen(false)
-                        void setLanguagePreference(option.value)
-                      }}
-                    />
-                  )
-                })}
-              </GroupCard>
-            </ScrollView>
-      </SheetModal>
-      <DsBotSettingsModal visible={dsBotSettingsOpen} onClose={() => setDsBotSettingsOpen(false)} />
-      <SheetModal
-        visible={activityDockPickerOpen}
-        onClose={() => setActivityDockPickerOpen(false)}
-        sheetStyle={[styles.languageDialog, { maxHeight: sheetMaxHeight }]}
-      >
-            <View style={styles.languageHeader}>
-              <Text style={styles.languageTitle} accessibilityRole="header">{zhCN.settings.activityDockMode}</Text>
-              <IconButton label={zhCN.common.close} icon={X} onPress={() => setActivityDockPickerOpen(false)} />
-            </View>
-            <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.languageList}>
-              <GroupCard>
-                {([
-                  { value: 'compact' as const, name: zhCN.settings.activityDockCompact },
-                  { value: 'cards' as const, name: zhCN.settings.activityDockCards },
-                  { value: 'hidden' as const, name: zhCN.settings.activityDockHidden },
-                ]).map((option, index) => {
-                  const chosen = option.value === activityDockMode
-                  return (
-                    <GroupRow
-                      key={option.value}
-                      first={index === 0}
-                      label={option.name}
-                      selected={chosen}
-                      chevron={false}
-                      accessory={chosen ? <Check size={19} color={colors.primary} strokeWidth={2.2} /> : undefined}
-                      onPress={() => {
-                        setActivityDockPickerOpen(false)
-                        void toggleActivityDockMode(option.value)
-                      }}
-                    />
-                  )
-                })}
-              </GroupCard>
-            </ScrollView>
-      </SheetModal>
-      <SheetModal
-        visible={quickPromptActionPickerOpen}
-        onClose={() => setQuickPromptActionPickerOpen(false)}
-        sheetStyle={[styles.languageDialog, { maxHeight: sheetMaxHeight }]}
-      >
-            <View style={styles.languageHeader}>
-              <Text style={styles.languageTitle} accessibilityRole="header">{zhCN.settings.quickPromptActionMode}</Text>
-              <IconButton label={zhCN.common.close} icon={X} onPress={() => setQuickPromptActionPickerOpen(false)} />
-            </View>
-            <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.languageList}>
-              <GroupCard>
-                {([
-                  { value: 'fill' as const, name: zhCN.settings.quickPromptActionFill },
-                  { value: 'send' as const, name: zhCN.settings.quickPromptActionSend },
-                ]).map((option, index) => {
-                  const chosen = option.value === quickPromptActionMode
-                  return (
-                    <GroupRow
-                      key={option.value}
-                      first={index === 0}
-                      label={option.name}
-                      selected={chosen}
-                      chevron={false}
-                      accessory={chosen ? <Check size={19} color={colors.primary} strokeWidth={2.2} /> : undefined}
-                      onPress={() => {
-                        setQuickPromptActionPickerOpen(false)
-                        void toggleQuickPromptActionMode(option.value)
-                      }}
-                    />
-                  )
-                })}
-              </GroupCard>
-            </ScrollView>
-      </SheetModal>
-      <SheetModal
-        visible={busySendPickerOpen}
-        onClose={() => setBusySendPickerOpen(false)}
-        sheetStyle={[styles.languageDialog, { maxHeight: sheetMaxHeight }]}
-      >
-            <View style={styles.languageHeader}>
-              <Text style={styles.languageTitle} accessibilityRole="header">{zhCN.settings.busySendMode}</Text>
-              <IconButton label={zhCN.common.close} icon={X} onPress={() => setBusySendPickerOpen(false)} />
-            </View>
-            <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.languageList}>
-              <GroupCard>
-                {([
-                  { value: 'queue' as const, name: zhCN.settings.busySendQueue, detail: zhCN.settings.busySendQueueNote },
-                  { value: 'steer' as const, name: zhCN.settings.busySendSteer, detail: zhCN.settings.busySendSteerNote },
-                ]).map((option, index) => {
-                  const chosen = option.value === busySendMode
-                  return (
-                    <GroupRow
-                      key={option.value}
-                      first={index === 0}
-                      label={option.name}
-                      detail={option.detail}
-                      selected={chosen}
-                      chevron={false}
-                      accessory={chosen ? <Check size={19} color={colors.primary} strokeWidth={2.2} /> : undefined}
-                      onPress={() => {
-                        setBusySendPickerOpen(false)
-                        void toggleBusySendMode(option.value)
-                      }}
-                    />
-                  )
-                })}
-              </GroupCard>
-            </ScrollView>
-      </SheetModal>
+      )}
+      {renderPickerSheet('language')}
+      {(!splitNav || dsBotSettingsOpen) && <DsBotSettingsModal visible={dsBotSettingsOpen} onClose={() => setDsBotSettingsOpen(false)} />}
+      {renderPickerSheet('activityDock')}
+      {renderPickerSheet('quickPromptAction')}
+      {renderPickerSheet('busySend')}
       </View>
       {diagnosticsOpen && !onOpenDiagnostics && (
         <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.background, zIndex: 20 }]}>
@@ -1358,47 +1540,11 @@ export function SettingsScreen({
   )
 }
 
-/** Appearance choice drawn as a miniature page, as in the reference settings. */
-function ThemeTile({ value, label, selected, onPress }: { value: ThemePreference; label: string; selected: boolean; onPress: () => void }) {
-  const styles = useThemedStyles(createStyles)
-  const light = lightColors
-  const dark = darkColors
-  const page = (palette: typeof lightColors) => (
-    <View style={[StyleSheet.absoluteFill, styles.themeTilePage]}>
-      <View style={[styles.themeTileLine, { width: '58%', backgroundColor: palette.subtle }]} />
-      <View style={[styles.themeTileLine, { width: '38%', backgroundColor: palette.subtle, opacity: 0.6 }]} />
-      <View style={[styles.themeTileDot, { backgroundColor: palette.primary }]} />
-    </View>
-  )
-  return (
-    <Pressable
-      accessibilityRole="radio"
-      accessibilityLabel={label}
-      accessibilityState={{ checked: selected }}
-      onPress={onPress}
-      style={({ pressed }) => [styles.themeTile, pressed && { opacity: 0.8 }]}
-    >
-      <View style={[styles.themeTileFrame, selected && styles.themeTileFrameSelected]}>
-        <View style={[styles.themeTileScreen, { backgroundColor: value === 'dark' ? dark.surface : light.surface }]}>
-          {value !== 'system' && page(value === 'dark' ? dark : light)}
-          {value === 'system' && <>
-            {page(light)}
-            <Svg style={StyleSheet.absoluteFill} viewBox="0 0 100 64" preserveAspectRatio="none">
-              <Polygon points="100,0 100,64 0,64" fill={dark.surface} />
-            </Svg>
-            <View style={[styles.themeTileDot, { backgroundColor: dark.primary }]} />
-          </>}
-        </View>
-      </View>
-      <Text style={[styles.themeTileLabel, selected && styles.themeTileLabelSelected]} numberOfLines={1}>{label}</Text>
-    </Pressable>
-  )
-}
-
-export function HomeActionsMenu({ visible, onClose, onSettings, onAbout, onDevices, onRemoteHosts, onSwitchServer, onPlugins, pluginsDisabled = false, onAutomationTasks }: {
+export function HomeActionsMenu({ visible, anchor, onClose, onSettings, onAbout, onDevices, onRemoteHosts, onSwitchServer, onPlugins, pluginsDisabled = false, onAutomationTasks }: {
+  anchor?: { left: number; top: number; width: number }
   visible: boolean
   onClose: () => void
-  onSettings: () => void
+  onSettings?: () => void
   onAbout: () => void
   onDevices?: () => void
   onRemoteHosts?: () => void
@@ -1436,8 +1582,8 @@ export function HomeActionsMenu({ visible, onClose, onSettings, onAbout, onDevic
   // inside the window, and let its rows scroll if they still cannot all fit.
   const shortWindow = landscape || compactHeight
   const menuTop = insets.top + (shortWindow ? 48 : 56)
-  const menuMaxHeight = Math.max(120, windowHeight - menuTop - insets.bottom - spacing.xs)
-  const menuWidth = Math.min(/^(zh|ja)-/.test(language) ? 210 : 224, windowWidth - spacing.md * 2)
+  const menuMaxHeight = anchor ? Math.max(0, anchor.top - insets.top - spacing.xs * 2) : Math.max(120, windowHeight - menuTop - insets.bottom - spacing.xs)
+  const menuWidth = Math.min(/^(zh|ja)-/.test(language) ? 210 : 224, (anchor?.width ?? windowWidth) - spacing.md * 2)
 
   return (
     <View style={styles.homeMenuLayer} pointerEvents="box-none">
@@ -1452,13 +1598,15 @@ export function HomeActionsMenu({ visible, onClose, onSettings, onAbout, onDevic
         accessibilityRole="menu"
         pointerEvents="box-none"
         style={[styles.homeMenuCard, {
-          top: menuTop,
+          ...(anchor
+            ? { left: anchor.left, bottom: windowHeight - anchor.top + spacing.xs, transformOrigin: 'left bottom' }
+            : { left: spacing.md, top: menuTop, transformOrigin: 'left top' }),
           width: menuWidth,
           maxHeight: menuMaxHeight,
           opacity: entrance,
           transform: [
             { scale: entrance.interpolate({ inputRange: [0, 1], outputRange: [0.96, 1] }) },
-            { translateY: entrance.interpolate({ inputRange: [0, 1], outputRange: [-6, 0] }) },
+            { translateY: entrance.interpolate({ inputRange: [0, 1], outputRange: [anchor ? 6 : -6, 0] }) },
           ],
         }]}
       >
@@ -1487,9 +1635,11 @@ export function HomeActionsMenu({ visible, onClose, onSettings, onAbout, onDevic
           {onSwitchServer !== undefined && <HomeMenuRow icon={RotateCcw} label={zhCN.setup.switchServer} onPress={onSwitchServer} />}
           <HomeMenuRow icon={ShieldCheck} label={zhCN.settings.membership.plan} onPress={() => {
             onClose()
-            void openSettingsUrl(membershipPricingUrl)
+            void openMembershipPlan()
           }} />
-          <HomeMenuRow icon={Settings} label={zhCN.settings.title} onPress={onSettings} />
+          {onSettings !== undefined && (
+            <HomeMenuRow icon={Settings} label={zhCN.settings.title} onPress={onSettings} />
+          )}
           <HomeMenuRow icon={Info} label={zhCN.settings.about} onPress={onAbout} />
           <HomeMenuRow
             icon={Download}
@@ -1677,27 +1827,18 @@ function isNewerVersion(latest: string, current: string): boolean {
   return false
 }
 
-const TERMINAL_PALETTE = {
-  surface: '#0D1117',
-  border: 'rgba(255, 255, 255, 0.08)',
-  ink: '#E6EDF3',
-  muted: '#8B949E',
-  success: '#3FB950',
-  danger: '#F85149',
-} as const
-
-function classifyLogLineColor(line: string): string {
+function classifyLogLineColor(line: string, palette: ThemeColors): string {
   if (/ (disconnect|fallback|stream-failed|health-failed|secure-send-failed|secure-receive-failed) /.test(line)
     || /"keyMismatch":[1-9]|"lookupFailed":[1-9]|"status":[45]\d\d/.test(line)) {
-    return TERMINAL_PALETTE.danger
+    return palette.danger
   }
   if (/ selected-path |"(?:phase|connectionState)":"(?:ready|secure|connected)"/.test(line)) {
-    return TERMINAL_PALETTE.success
+    return palette.success
   }
-  return TERMINAL_PALETTE.ink
+  return palette.ink
 }
 
-export function DiagnosticsScreen({ onBack }: { onBack: () => void }) {
+export function DiagnosticsScreen({ onBack, embedded = false }: { onBack: () => void; embedded?: boolean }) {
   useAppStore(state => state.language)
   const config = useAppStore(state => state.config)
   const account = useAppStore(state => state.account)
@@ -1705,7 +1846,8 @@ export function DiagnosticsScreen({ onBack }: { onBack: () => void }) {
   const selectedDevice = useAppStore(state => state.selectedDevice)
   const connection = useAppStore(state => state.connection)
   const error = useAppStore(state => state.error)
-  const { colors } = useTheme()
+  const { colors, paletteId } = useTheme()
+  const terminalPalette = buildThemeFromPalette(paletteId, 'dark')
   const styles = useThemedStyles(createStyles)
   const { contentMaxWidth, landscape } = useResponsiveLayout()
   const appVersion = Application.nativeApplicationVersion ?? appPackage.version
@@ -1750,9 +1892,9 @@ export function DiagnosticsScreen({ onBack }: { onBack: () => void }) {
 
   return (
     <View style={styles.flex}>
-      <BlurHeaderFrame header={<TopBar title={zhCN.settings.diagnostics} onBack={onBack} />}>
+      <BlurHeaderFrame inset={embedded} header={<TopBar title={embedded ? zhCN.settings.connectionLog : zhCN.settings.diagnostics} onBack={embedded ? undefined : onBack} />}>
         <Screen>
-          <View style={[styles.contentColumn, landscape && { maxWidth: contentMaxWidth }]}>
+          <View style={[styles.contentColumn, embedded ? styles.settingsDetailColumn : landscape && { maxWidth: contentMaxWidth }]}>
             <SectionTitle>{zhCN.devices.secureConnection}</SectionTitle>
             <GroupCard>
               <GroupRow
@@ -1790,10 +1932,10 @@ export function DiagnosticsScreen({ onBack }: { onBack: () => void }) {
             <SectionTitle action={<Text style={styles.logCountMeta}>{zhCN.settings.logLineCount(lines.length)}</Text>}>
               {zhCN.settings.connectionLog}
             </SectionTitle>
-            <View style={styles.terminalCard}>
+            <View style={[styles.terminalCard, { backgroundColor: terminalPalette.codeSurface ?? terminalPalette.background, borderColor: terminalPalette.border }]}>
               {lines.length === 0 ? (
                 <View style={styles.terminalEmpty}>
-                  <Text style={styles.terminalEmptyText}>{zhCN.settings.logEmpty}</Text>
+                  <Text style={[styles.terminalEmptyText, { color: terminalPalette.muted }]}>{zhCN.settings.logEmpty}</Text>
                 </View>
               ) : (
                 <ScrollView
@@ -1814,7 +1956,7 @@ export function DiagnosticsScreen({ onBack }: { onBack: () => void }) {
                     <Text
                       key={`${index}-${line.slice(0, 24)}`}
                       selectable
-                      style={[styles.terminalLine, { color: classifyLogLineColor(line) }]}
+                      style={[styles.terminalLine, { color: classifyLogLineColor(line, terminalPalette) }]}
                     >
                       {line}
                     </Text>
@@ -1852,7 +1994,7 @@ export function DiagnosticsScreen({ onBack }: { onBack: () => void }) {
   )
 }
 
-export function AboutScreen({ onBack }: { onBack: () => void }) {
+export function AboutScreen({ onBack, embedded = false }: { onBack: () => void; embedded?: boolean }) {
   const { colors } = useTheme()
   const styles = useThemedStyles(createStyles)
   const { contentMaxWidth, landscape } = useResponsiveLayout()
@@ -1872,9 +2014,9 @@ export function AboutScreen({ onBack }: { onBack: () => void }) {
 
   return (
     <View style={styles.flex}>
-      <BlurHeaderFrame header={<TopBar title={zhCN.settings.about} onBack={onBack} />}>
+      <BlurHeaderFrame inset={embedded} header={<TopBar title={zhCN.settings.about} onBack={embedded ? undefined : onBack} />}>
         <Screen>
-          <View style={[styles.contentColumn, landscape && { maxWidth: contentMaxWidth }]}>
+          <View style={[styles.contentColumn, embedded ? styles.settingsDetailColumn : landscape && { maxWidth: contentMaxWidth }]}>
             <View style={styles.aboutHero}>
               <Image source={require('../../assets/icon.png')} style={styles.aboutLogo} resizeMode="contain" />
               <Text style={styles.aboutProductName}>DS Harness Remote</Text>
@@ -1882,17 +2024,20 @@ export function AboutScreen({ onBack }: { onBack: () => void }) {
             </View>
 
             <GroupCard>
+              {!embedded && (
+                <GroupRow
+                  first
+                  icon={Download}
+                  label={zhCN.settings.checkUpdates}
+                  detail={updateSubtitle}
+                  disabled={phase !== 'idle'}
+                  chevron={phase === 'idle'}
+                  accessory={phase !== 'idle' ? <ActivityIndicator size="small" color={colors.primary} /> : undefined}
+                  onPress={() => void checkForUpdates()}
+                />
+              )}
               <GroupRow
-                first
-                icon={Download}
-                label={zhCN.settings.checkUpdates}
-                detail={updateSubtitle}
-                disabled={phase !== 'idle'}
-                chevron={phase === 'idle'}
-                accessory={phase !== 'idle' ? <ActivityIndicator size="small" color={colors.primary} /> : undefined}
-                onPress={() => void checkForUpdates()}
-              />
-              <GroupRow
+                first={embedded}
                 icon={UserRound}
                 label={zhCN.settings.developer}
                 detail={zhCN.settings.developerValue}
@@ -1947,20 +2092,22 @@ function languageOptions(): Array<{ value: LanguagePreference; name: string }> {
   ]
 }
 
-function themeOptions(): Array<{ value: ThemePreference; name: string }> {
-  return [
-    { value: 'light', name: zhCN.settings.themeLight },
-    { value: 'dark', name: zhCN.settings.themeDark },
-    { value: 'system', name: zhCN.settings.themeSystem },
-  ]
-}
-
 function createStyles(colors: ThemeColors) {
   return StyleSheet.create({
   flex: { flex: 1, backgroundColor: colors.background },
   // Reading cap for wide landscape tablets; the live width style is applied by
   // the screens that opt in (portrait phones never exceed the cap).
   contentColumn: { width: '100%', alignSelf: 'center' },
+  settingsSplit: { flex: 1, flexDirection: 'row' },
+  settingsSidebar: { width: 300, borderRightWidth: StyleSheet.hairlineWidth, borderRightColor: colors.separator },
+  settingsNav: { paddingTop: spacing.sm, gap: spacing.xs },
+  settingsNavItem: { borderRadius: radius.md, overflow: 'hidden' },
+  settingsNavSelected: { backgroundColor: colors.primarySoft },
+  settingsDetail: { flex: 1, minWidth: 0 },
+  settingsDetailSubpage: { ...StyleSheet.absoluteFill, backgroundColor: colors.background },
+  settingsDetailColumn: { width: '100%', maxWidth: SETTINGS_DETAIL_MAX_WIDTH, alignSelf: 'center' },
+  settingsHidden: { display: 'none' },
+  settingsGeneralRows: { marginBottom: spacing.lg },
   hero: { width: '100%', maxWidth: 400, alignSelf: 'center', alignItems: 'center', paddingTop: spacing.xl, paddingHorizontal: spacing.lg },
   wordmarkRow: { alignItems: 'center', marginTop: spacing.md },
   wordmark: { fontSize: 28, lineHeight: 34, fontWeight: '900', letterSpacing: -0.6, color: colors.ink },
@@ -1992,7 +2139,6 @@ function createStyles(colors: ThemeColors) {
   textLinkLabel: { ...type.smallStrong, color: colors.primary },
   textLinkDisabled: { opacity: 0.5 },
   loginFooter: { marginTop: 'auto', paddingTop: spacing.lg, flexDirection: 'row', alignItems: 'center', justifyContent: 'center' },
-  loginCredit: { ...type.caption, color: colors.muted },
   loginCreditLink: { minHeight: 44, justifyContent: 'center', paddingHorizontal: spacing.xs },
   loginCreditName: { ...type.caption, color: colors.primary, textDecorationLine: 'underline' },
   lead: { ...type.body, color: colors.muted, marginTop: spacing.sm },
@@ -2046,22 +2192,11 @@ function createStyles(colors: ThemeColors) {
   expandedDetailsWrap: { marginTop: spacing.xs },
   subSectionLabel: { ...type.caption, fontSize: 13, fontWeight: '600', color: colors.muted, marginTop: spacing.md, marginBottom: spacing.xs, paddingLeft: spacing.md },
   logCountMeta: { ...type.caption, fontSize: 13, color: colors.muted, paddingRight: spacing.md, ...tabularNumsStyle },
-  themeCard: { paddingHorizontal: spacing.sm, paddingVertical: spacing.md },
-  themeTiles: { flexDirection: 'row', gap: spacing.sm },
-  themeTile: { flex: 1, alignItems: 'center', gap: spacing.xs },
-  themeTileFrame: { alignSelf: 'stretch', padding: 3, borderRadius: radius.lg + 2, borderWidth: 2, borderColor: 'transparent' },
-  themeTileFrameSelected: { borderColor: colors.primary },
-  themeTileScreen: { aspectRatio: 1.55, borderRadius: radius.md, overflow: 'hidden', borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border },
-  themeTilePage: { padding: 10, gap: 5 },
-  themeTileLine: { height: 4, borderRadius: 2 },
-  themeTileDot: { position: 'absolute', right: 10, bottom: 10, width: 12, height: 12, borderRadius: 6 },
-  themeTileLabel: { ...type.small, fontSize: 15, color: colors.ink },
-  themeTileLabelSelected: { color: colors.primary, fontWeight: '600' },
   signOutCard: { marginTop: spacing.xxl },
   keyNoteText: { ...type.small, color: colors.muted, flex: 1 },
   homeMenuLayer: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, zIndex: 20 },
   homeMenuDismiss: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: colors.menuDismiss },
-  homeMenuCard: { position: 'absolute', right: spacing.md, paddingHorizontal: spacing.xs, paddingVertical: spacing.xs, borderRadius: radius.xl, backgroundColor: colors.surface, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.separator, zIndex: 1, ...floatingShadow(colors, 'high') },
+  homeMenuCard: { position: 'absolute', paddingHorizontal: spacing.xs, paddingVertical: spacing.xs, borderRadius: radius.xl, backgroundColor: colors.surface, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.separator, zIndex: 1, ...floatingShadow(colors, 'high') },
   // flexGrow 0 keeps the card content-sized in portrait; flexShrink lets the
   // capped landscape card scroll instead of clipping its last row.
   homeMenuScroll: { flexGrow: 0, flexShrink: 1 },
@@ -2092,15 +2227,15 @@ function createStyles(colors: ThemeColors) {
   languageList: { paddingBottom: spacing.md },
   terminalCard: {
     borderRadius: radius.xl,
-    backgroundColor: TERMINAL_PALETTE.surface,
+    backgroundColor: colors.codeSurface ?? colors.background,
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: TERMINAL_PALETTE.border,
+    borderColor: colors.border,
     overflow: 'hidden',
   },
   terminalScroll: { maxHeight: 320 },
   terminalScrollContent: { paddingHorizontal: spacing.md, paddingVertical: spacing.sm, gap: 4 },
   terminalLine: { fontFamily: monoFontFamily, fontSize: 12, lineHeight: 18 },
   terminalEmpty: { height: 160, alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.lg },
-  terminalEmptyText: { fontFamily: monoFontFamily, fontSize: 12, lineHeight: 18, color: TERMINAL_PALETTE.muted, textAlign: 'center' },
+  terminalEmptyText: { fontFamily: monoFontFamily, fontSize: 12, lineHeight: 18, color: colors.muted, textAlign: 'center' },
   })
 }

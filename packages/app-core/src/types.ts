@@ -1,8 +1,9 @@
-import type { TransportStats } from '@dsh-remote/protocol'
+import type { AttentionDigest, TransportStats } from '@dsh-remote/protocol'
+import type { HarnessRemoteSession } from '@dsh-remote/client-core'
 import type { AdaptiveConnectionDetails } from '@dsh-remote/webrtc'
 import { strings as zhCN } from './locales/i18n'
 
-export type AgentBackend = 'harness' | 'codex' | 'cursor' | 'antigravity' | 'pi' | 'opencode' | 'claude' | 'hermes' | (string & {})
+export type AgentBackend = 'harness' | 'codex' | 'cursor' | 'antigravity' | 'pi' | 'opencode' | 'claude' | 'hermes' | 'kimi' | (string & {})
 
 export type ConnectionPhase =
   | 'disconnected'
@@ -20,7 +21,7 @@ export type ConnectionStage =
 
 export type ConnectionProbeTransport = 'lan' | 'p2p' | 'turn' | 'relay'
 
-export type LoginMethod = 'oauth' | 'github-oauth' | 'google-oauth' | 'password'
+export type LoginMethod = 'oauth' | 'github-oauth' | 'google-oauth' | 'qq-oauth' | 'password'
 
 export type RedirectLoginMethod = Exclude<LoginMethod, 'password'>
 
@@ -64,12 +65,14 @@ export interface RemoteDevice {
   lastSeenAt?: number
   fingerprint?: string
   trusted: boolean
+  attentionDigest?: AttentionDigest
 }
 
 export interface DevicePresence {
   deviceId: string
   online: boolean
   lastSeenAt?: number
+  attentionDigest?: AttentionDigest
 }
 
 export interface HostDescriptor {
@@ -119,6 +122,7 @@ export interface DirectoryEntry {
 }
 
 export interface DirectoryListing {
+  canCreateDirectory?: boolean
   path: string
   home: string
   crumbs: DirectoryEntry[]
@@ -198,7 +202,8 @@ export interface TeamTaskSnapshot {
 
 /** Team state published through the `agentTeam` session projection. */
 export interface AgentTeamState {
-  id: string
+  id?: string
+  enabled?: boolean
   members: TeamMemberSnapshot[]
   tasks: TeamTaskSnapshot[]
   failure?: string
@@ -213,7 +218,7 @@ export interface RemoteSession {
   blank: boolean
   title?: string
   parentSessionId?: string
-  origin?: 'subagent'
+  origin?: HarnessRemoteSession['origin']
   cwd?: string
   agentPreset?: string
   availableCommands?: Array<{ name: string; description?: string; input?: { hint?: string } }>
@@ -272,10 +277,11 @@ export interface ChatItemBase {
   nativeRevisionSeq?: number
   turn?: string
   /** Authoritative turn/end evidence; no reply sequence is replaced by this event. */
-  turnEnd?: { reason: 'completed' | 'stopped' | 'failed'; time: number; detail?: string }
+  turnEnd?: { reason: 'completed' | 'stopped' | 'failed'; time: number; detail?: string; turnId?: string }
 }
 
 export interface ChatMessage extends ChatItemBase {
+  codexTurnId?: string
   kind: 'message'
   role: 'user' | 'assistant' | 'system'
   text: string
@@ -288,6 +294,8 @@ export interface ChatMessage extends ChatItemBase {
   streamingPhase?: 'reasoning' | 'text'
   /** Native session.prompt rpcId used to reconcile an optimistic user message. */
   requestRpcId?: string
+  /** History user row preceding an acknowledged ACP prompt, or null for a known empty history. */
+  acpPromptAfter?: string | null
   /**
    * Delivery state of a local optimistic user message.
    * `queued`: the Host accepted the prompt into its queue (authoritative via
@@ -304,6 +312,8 @@ export interface ChatMessage extends ChatItemBase {
   sendState?: 'queued' | 'failed' | 'unconfirmed' | 'canceled'
   /** Human-readable delivery failure reason kept on the row (single error surface). */
   sendError?: string
+  /** Local Harness submission optimistically placed in the idle transcript. */
+  submittedWhileIdle?: boolean
   /** The Host inbox adopted this local prompt — it must never re-enter the local queue fallback. */
   queuedAdopted?: boolean
   /** Original prompt image payloads kept for retries (the row's `images` are display-only). */

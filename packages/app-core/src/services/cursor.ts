@@ -1,6 +1,6 @@
 import type { AgentAcpClient } from '@dsh-remote/client-core'
 import type { AgentAcpFrameData } from '@dsh-remote/protocol'
-import { loadAcpDirectoryCatalog, mergeAcpDirectoryCatalog, type AcpCatalogFilterOptions, type AcpManagedBackend } from '../lib/workspace-key'
+import type { AcpManagedBackend } from '../lib/workspace-key'
 import type {
   AgentBackend,
   ApprovalActivity,
@@ -16,7 +16,7 @@ import type {
   WorkspaceView,
 } from '../types'
 import { foldHistory } from '../state/event-reducer'
-import { insertTerminalLocalMessages, isTerminalLocalMessage } from '../state/message-helpers'
+import { insertTerminalLocalMessages, isSettledEphemeralInteraction, isTerminalLocalMessage } from '../state/message-helpers'
 
 export function acpWorkspaceId(backend: AcpManagedBackend, path: string): string {
   return `${backend}:cwd:${encodeURIComponent(path)}`
@@ -62,7 +62,7 @@ export function createAcpSession(input: {
   cwd?: string
   title?: string
 }): RemoteSession {
-  const supportsImages = input.backend === 'antigravity' || input.backend === 'hermes'
+  const supportsImages = input.backend === 'antigravity' || input.backend === 'hermes' || input.backend === 'kimi'
   return {
     sessionId: `${input.backend}:${input.acpSessionId}`,
     backend: input.backend,
@@ -91,228 +91,52 @@ export function createAcpSession(input: {
   }
 }
 
-export async function loadCursorCatalog(
-  client: AgentAcpClient,
-  remembered: WorkspaceView[] = [],
-  warmPath?: string,
-  options?: AcpCatalogFilterOptions,
-): Promise<{ workspaces: WorkspaceView[]; sessions: RemoteSession[]; pinnedSessionIds?: string[] }> {
-  return loadAcpDirectoryCatalog({
-    backend: 'cursor',
-    label: 'Cursor',
-    client,
-    remembered,
-    warmPath,
-    options,
-    createWorkspace: createCursorWorkspace,
-    createSession: createCursorSession,
-  })
-}
-
-export function mergeCursorCatalog(
-  catalog: { workspaces: WorkspaceView[]; sessions: RemoteSession[]; pinnedSessionIds?: string[] },
-  workspaces: WorkspaceView[],
-  sessions: RemoteSession[],
-  options?: AcpCatalogFilterOptions,
-): { workspaces: WorkspaceView[]; sessions: RemoteSession[]; pinnedSessionIds?: string[] } {
-  return mergeAcpDirectoryCatalog({
-    backend: 'cursor',
-    catalog,
-    workspaces,
-    sessions,
-    options,
-  })
-}
-
-export async function loadCustomAcpCatalog(
-  backend: AcpManagedBackend,
-  client: AgentAcpClient,
-  remembered: WorkspaceView[] = [],
-  warmPath?: string,
-  options?: AcpCatalogFilterOptions,
-): Promise<{ workspaces: WorkspaceView[]; sessions: RemoteSession[]; pinnedSessionIds?: string[] }> {
-  return loadAcpDirectoryCatalog({
-    backend,
-    label: backend,
-    client,
-    remembered,
-    warmPath,
-    options,
-    createWorkspace: (path, title) => createAcpWorkspace(backend, path, title),
-    createSession: input => createAcpSession({ backend, ...input }),
-  })
-}
-
-export function mergeCustomAcpCatalog(
-  backend: AcpManagedBackend,
-  catalog: { workspaces: WorkspaceView[]; sessions: RemoteSession[]; pinnedSessionIds?: string[] },
-  workspaces: WorkspaceView[],
-  sessions: RemoteSession[],
-  options?: AcpCatalogFilterOptions,
-): { workspaces: WorkspaceView[]; sessions: RemoteSession[]; pinnedSessionIds?: string[] } {
-  return mergeAcpDirectoryCatalog({
-    backend,
-    catalog,
-    workspaces,
-    sessions,
-    options,
-  })
-}
+export const ACP_BUILT_IN_BACKENDS = [
+  'cursor',
+  'antigravity',
+  'pi',
+  'opencode',
+  'claude',
+  'hermes',
+  'kimi',
+] as const
 
 export async function readAcpHistory(
   client: AgentAcpClient,
   sessionId: string,
   backend: AgentBackend,
   signal?: AbortSignal,
+  options?: { beforeSeq?: number; maxMessages?: number },
 ): Promise<{
   events: unknown[]
+  models?: unknown
   modes?: { currentModeId?: string; availableModes?: Array<{ id: string; name?: string; description?: string }> }
   availableCommands?: Array<{ name: string; description?: string; input?: { hint?: string } }>
   permissionPreset?: string
   running?: boolean
+  hasMore?: boolean
+  oldestSeq?: number
 }> {
   if (typeof client.loadSessionDetails === 'function') {
-    const details = await client.loadSessionDetails(sessionId, backend, signal)
+    const paginatedOptions = options !== undefined && client.supportsHistoryPagination?.() === true
+      ? options
+      : undefined
+    const details = paginatedOptions !== undefined
+      ? await client.loadSessionDetails(sessionId, backend, signal, paginatedOptions)
+      : await client.loadSessionDetails(sessionId, backend, signal)
     return {
       events: details.events,
+      ...(details.models !== undefined ? { models: details.models } : {}),
       ...(details.modes !== undefined ? { modes: details.modes } : {}),
       ...(details.commands !== undefined ? { availableCommands: details.commands } : {}),
       ...(details.permissionPreset !== undefined ? { permissionPreset: details.permissionPreset } : {}),
       ...(details.running !== undefined ? { running: details.running } : {}),
+      ...(details.hasMore !== undefined ? { hasMore: details.hasMore } : {}),
+      ...(details.oldestSeq !== undefined ? { oldestSeq: details.oldestSeq } : {}),
     }
   }
   const events = await client.loadSessionHistory(sessionId, backend, signal)
   return { events }
-}
-
-export function cursorWorkspaceId(path: string): string {
-  return `cursor:cwd:${encodeURIComponent(path)}`
-}
-
-export function cursorWorkspacePath(workspaceId: string): string | undefined {
-  if (!workspaceId.startsWith('cursor:cwd:')) return undefined
-  try {
-    return decodeURIComponent(workspaceId.slice('cursor:cwd:'.length))
-  } catch {
-    return undefined
-  }
-}
-
-export function antigravityWorkspaceId(path: string): string {
-  return `antigravity:cwd:${encodeURIComponent(path)}`
-}
-
-export function antigravityWorkspacePath(workspaceId: string): string | undefined {
-  if (!workspaceId.startsWith('antigravity:cwd:')) return undefined
-  try {
-    return decodeURIComponent(workspaceId.slice('antigravity:cwd:'.length))
-  } catch {
-    return undefined
-  }
-}
-
-export function piWorkspaceId(path: string): string {
-  return `pi:cwd:${encodeURIComponent(path)}`
-}
-
-export function piWorkspacePath(workspaceId: string): string | undefined {
-  if (!workspaceId.startsWith('pi:cwd:')) return undefined
-  try {
-    return decodeURIComponent(workspaceId.slice('pi:cwd:'.length))
-  } catch {
-    return undefined
-  }
-}
-
-export function opencodeWorkspaceId(path: string): string {
-  return `opencode:cwd:${encodeURIComponent(path)}`
-}
-
-export function claudeWorkspaceId(path: string): string {
-  return `claude:cwd:${encodeURIComponent(path)}`
-}
-
-export function hermesWorkspaceId(path: string): string {
-  return `hermes:cwd:${encodeURIComponent(path)}`
-}
-
-export function opencodeWorkspacePath(workspaceId: string): string | undefined {
-  if (!workspaceId.startsWith('opencode:cwd:')) return undefined
-  try {
-    return decodeURIComponent(workspaceId.slice('opencode:cwd:'.length))
-  } catch {
-    return undefined
-  }
-}
-
-export function createCursorWorkspace(path: string, title?: string): WorkspaceView {
-  const now = new Date().toISOString()
-  const label = title?.trim() || path.split(/[\\/]/).filter(Boolean).at(-1) || path
-  return {
-    workspaceId: cursorWorkspaceId(path),
-    backend: 'cursor',
-    path,
-    title: label,
-    sessionIds: [],
-    createdAt: now,
-    updatedAt: now,
-  }
-}
-
-export function createPiWorkspace(path: string, title?: string): WorkspaceView {
-  const now = new Date().toISOString()
-  const label = title?.trim() || path.split(/[\\/]/).filter(Boolean).at(-1) || path
-  return {
-    workspaceId: piWorkspaceId(path),
-    backend: 'pi',
-    path,
-    title: label,
-    sessionIds: [],
-    createdAt: now,
-    updatedAt: now,
-  }
-}
-
-export function createAntigravityWorkspace(path: string, title?: string): WorkspaceView {
-  const now = new Date().toISOString()
-  const label = title?.trim() || path.split(/[\\/]/).filter(Boolean).at(-1) || path
-  return {
-    workspaceId: antigravityWorkspaceId(path),
-    backend: 'antigravity',
-    path,
-    title: label,
-    sessionIds: [],
-    createdAt: now,
-    updatedAt: now,
-  }
-}
-
-export function createOpencodeWorkspace(path: string, title?: string): WorkspaceView {
-  const now = new Date().toISOString()
-  const label = title?.trim() || path.split(/[\\/]/).filter(Boolean).at(-1) || path
-  return {
-    workspaceId: opencodeWorkspaceId(path),
-    backend: 'opencode',
-    path,
-    title: label,
-    sessionIds: [],
-    createdAt: now,
-    updatedAt: now,
-  }
-}
-
-export function createClaudeWorkspace(path: string, title?: string): WorkspaceView {
-  const now = new Date().toISOString()
-  const label = title?.trim() || path.split(/[\\/]/).filter(Boolean).at(-1) || path
-  return {
-    workspaceId: claudeWorkspaceId(path),
-    backend: 'claude',
-    path,
-    title: label,
-    sessionIds: [],
-    createdAt: now,
-    updatedAt: now,
-  }
 }
 
 export function cursorNativeId(session: RemoteSession): string {
@@ -320,161 +144,8 @@ export function cursorNativeId(session: RemoteSession): string {
   if (session.backend && session.backend !== 'harness' && session.sessionId.startsWith(`${session.backend}:`)) {
     return session.sessionId.slice(session.backend.length + 1)
   }
-  if (session.sessionId.startsWith('cursor:')) return session.sessionId.slice('cursor:'.length)
-  if (session.sessionId.startsWith('pi:')) return session.sessionId.slice('pi:'.length)
-  if (session.sessionId.startsWith('antigravity:')) return session.sessionId.slice('antigravity:'.length)
-  if (session.sessionId.startsWith('claude:')) return session.sessionId.slice('claude:'.length)
-  if (session.sessionId.startsWith('hermes:')) return session.sessionId.slice('hermes:'.length)
-  if (session.sessionId.startsWith('opencode:')) return session.sessionId.slice('opencode:'.length)
-  return session.sessionId
-}
-
-export function createCursorSession(input: {
-  acpSessionId: string
-  cwd?: string
-  title?: string
-}): RemoteSession {
-  return {
-    sessionId: `cursor:${input.acpSessionId}`,
-    backend: 'cursor',
-    nativeId: input.acpSessionId,
-    updatedAt: Date.now(),
-    running: false,
-    blank: input.title === undefined,
-    ...(input.title === undefined ? {} : { title: input.title }),
-    ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
-    projections: {
-      values: { backend: 'cursor', permissions: acpPermissionsValue() },
-    },
-  }
-}
-
-export function createPiSession(input: {
-  acpSessionId: string
-  cwd?: string
-  title?: string
-}): RemoteSession {
-  return {
-    sessionId: `pi:${input.acpSessionId}`,
-    backend: 'pi',
-    nativeId: input.acpSessionId,
-    updatedAt: Date.now(),
-    running: false,
-    blank: input.title === undefined,
-    ...(input.title === undefined ? {} : { title: input.title }),
-    ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
-    projections: {
-      values: { backend: 'pi', permissions: acpPermissionsValue() },
-    },
-  }
-}
-
-export function createAntigravitySession(input: {
-  acpSessionId: string
-  cwd?: string
-  title?: string
-}): RemoteSession {
-  return {
-    sessionId: `antigravity:${input.acpSessionId}`,
-    backend: 'antigravity',
-    nativeId: input.acpSessionId,
-    updatedAt: Date.now(),
-    running: false,
-    blank: input.title === undefined,
-    ...(input.title === undefined ? {} : { title: input.title }),
-    ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
-    projections: {
-      values: { backend: 'antigravity', permissions: acpPermissionsValue(), imageLimits: {
-        maxImageBytes: 8 * 1024 * 1024, maxImagesPerMessage: 4, maxMessageImageBytes: 32 * 1024 * 1024,
-        maxImagePixels: 40_000_000, maxImageDimension: 8192, mediaTypes: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'],
-      } },
-    },
-  }
-}
-
-export function createOpencodeSession(input: {
-  acpSessionId: string
-  cwd?: string
-  title?: string
-}): RemoteSession {
-  return {
-    sessionId: `opencode:${input.acpSessionId}`,
-    backend: 'opencode',
-    nativeId: input.acpSessionId,
-    updatedAt: Date.now(),
-    running: false,
-    blank: input.title === undefined,
-    ...(input.title === undefined ? {} : { title: input.title }),
-    ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
-    projections: {
-      values: { backend: 'opencode', permissions: acpPermissionsValue() },
-    },
-  }
-}
-
-export function createHermesWorkspace(path: string, title?: string): WorkspaceView {
-  const now = new Date().toISOString()
-  const label = title?.trim() || path.split(/[\\/]/).filter(Boolean).at(-1) || path
-  return {
-    workspaceId: hermesWorkspaceId(path),
-    backend: 'hermes',
-    path,
-    title: label,
-    sessionIds: [],
-    createdAt: now,
-    updatedAt: now,
-  }
-}
-
-export function createHermesSession(input: {
-  acpSessionId: string
-  cwd?: string
-  title?: string
-}): RemoteSession {
-  return {
-    sessionId: `hermes:${input.acpSessionId}`,
-    backend: 'hermes',
-    nativeId: input.acpSessionId,
-    updatedAt: Date.now(),
-    running: false,
-    blank: input.title === undefined,
-    ...(input.title === undefined ? {} : { title: input.title }),
-    ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
-    projections: {
-      values: {
-        backend: 'hermes',
-        permissions: acpPermissionsValue(),
-        imageLimits: {
-          maxImageBytes: 8 * 1024 * 1024,
-          maxImagesPerMessage: 4,
-          maxMessageImageBytes: 32 * 1024 * 1024,
-          maxImagePixels: 40_000_000,
-          maxImageDimension: 8192,
-          mediaTypes: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'],
-        },
-      },
-    },
-  }
-}
-
-export function createClaudeSession(input: {
-  acpSessionId: string
-  cwd?: string
-  title?: string
-}): RemoteSession {
-  return {
-    sessionId: `claude:${input.acpSessionId}`,
-    backend: 'claude',
-    nativeId: input.acpSessionId,
-    updatedAt: Date.now(),
-    running: false,
-    blank: input.title === undefined,
-    ...(input.title === undefined ? {} : { title: input.title }),
-    ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
-    projections: {
-      values: { backend: 'claude', permissions: acpPermissionsValue() },
-    },
-  }
+  const matched = ACP_BUILT_IN_BACKENDS.find(backend => session.sessionId.startsWith(`${backend}:`))
+  return matched !== undefined ? session.sessionId.slice(matched.length + 1) : session.sessionId
 }
 
 /** In-flight assistant bubble; must be renamed on prompt_completed so turns do not merge. */
@@ -497,48 +168,16 @@ function acpTurn(messages: ChatItem[]): string {
   return activeAcpTurn(messages) ?? `acp-live:${++acpTurnSeq}`
 }
 
-export async function createCursorWorkspaceSession(
+export async function createAcpWorkspaceSession(
+  backend: AcpManagedBackend,
   client: AgentAcpClient,
   path: string,
   mode: 'agent' | 'plan' | 'ask' = 'agent',
 ): Promise<{ workspace: WorkspaceView; session: RemoteSession }> {
-  const created = await client.createSession(path, mode, 'cursor')
-  const workspace = createCursorWorkspace(path)
-  const session = createCursorSession({
-    acpSessionId: created.sessionId,
-    cwd: path,
-  })
-  return {
-    workspace: { ...workspace, sessionIds: [session.sessionId], updatedAt: new Date().toISOString() },
-    session,
-  }
-}
-
-export async function createAntigravityWorkspaceSession(
-  client: AgentAcpClient,
-  path: string,
-  mode: 'agent' | 'plan' | 'ask' = 'agent',
-): Promise<{ workspace: WorkspaceView; session: RemoteSession }> {
-  const created = await client.createSession(path, mode, 'antigravity')
-  const workspace = createAntigravityWorkspace(path)
-  const session = createAntigravitySession({
-    acpSessionId: created.sessionId,
-    cwd: path,
-  })
-  return {
-    workspace: { ...workspace, sessionIds: [session.sessionId], updatedAt: new Date().toISOString() },
-    session,
-  }
-}
-
-export async function createOpencodeWorkspaceSession(
-  client: AgentAcpClient,
-  path: string,
-  mode: 'agent' | 'plan' | 'ask' = 'agent',
-): Promise<{ workspace: WorkspaceView; session: RemoteSession }> {
-  const created = await client.createSession(path, mode, 'opencode')
-  const workspace = createOpencodeWorkspace(path)
-  const session = createOpencodeSession({
+  const created = await client.createSession(path, mode, backend)
+  const workspace = createAcpWorkspace(backend, path)
+  const session = createAcpSession({
+    backend,
     acpSessionId: created.sessionId,
     cwd: path,
   })
@@ -566,6 +205,154 @@ export function applyCursorFrame(messages: ChatItem[], sessionId: string, frame:
   return messages
 }
 
+/** Align pre-open prompts with their turns in the fresh transcript. */
+export function reconcileAcpCachedPrompts(history: ChatItem[], cached: ChatItem[]): {
+  history: ChatItem[]
+  confirmedIds: Set<string>
+  retainedIds: Set<string>
+} {
+  const confirmedIds = new Set<string>()
+  const retainedIds = new Set<string>()
+  if (!cached.some(item => item.id.startsWith('local:'))) return { history, confirmedIds, retainedIds }
+
+  const turns = (items: ChatItem[]) => {
+    const result: Array<{ prompt: ChatMessage; index: number; reply: string; reasoning: string; toolId?: string; completed: boolean; replyIds: string[] }> = []
+    let turn: (typeof result)[number] | undefined
+    for (const [index, item] of items.entries()) {
+      if (item.kind === 'message' && item.role === 'user') {
+        if (turn?.prompt.id.startsWith('local:') && item.id.startsWith('cursor-user:')
+          && turn.replyIds.length === 0 && turn.prompt.text === item.text) continue
+        turn = { prompt: item, index, reply: '', reasoning: '', completed: false, replyIds: [] }
+        result.push(turn)
+      } else if (turn && (item.kind === 'tool' || (item.kind === 'message' && item.role === 'assistant'))) {
+        if (item.kind === 'tool') turn.toolId ??= item.id.replace(/^cursor-tool:acp-live:\d+:/u, '')
+        else {
+          turn.reply += item.text
+          turn.reasoning += item.reasoning ?? ''
+        }
+        turn.replyIds.push(item.id)
+        turn.completed ||= item.turnEnd?.reason === 'completed' || item.turnEnd?.reason === 'stopped'
+      }
+    }
+    return result
+  }
+  const signature = (turn: ReturnType<typeof turns>[number]) => turn.reply || turn.reasoning || turn.toolId
+    ? JSON.stringify([turn.prompt.text, turn.prompt.images?.length ?? 0, turn.reply, turn.reply ? '' : turn.reasoning,
+      turn.reply || turn.reasoning ? '' : turn.toolId])
+    : undefined
+  const samePrompt = (local: ChatMessage, saved: ChatMessage) => {
+    const images = saved.images ?? []
+    const sentImages = local.promptImages ?? []
+    return local.text === saved.text && (local.images?.length ?? 0) === images.length
+      && (images.length === 0 || (sentImages.length === images.length && images.every((image, index) => {
+        const sent = sentImages[index]!
+        return image.uri === `data:${sent.mediaType};base64,${sent.data}`
+      })))
+  }
+
+  const historyTurns = turns(history)
+  const cachedTurns = turns(cached)
+  const historyTurnsById = new Map(historyTurns.map(turn => [turn.prompt.id, turn]))
+  const cachedTurnsById = new Map(cachedTurns.map(turn => [turn.prompt.id, turn]))
+  const historyTail = historyTurns.at(-1)
+  const candidates = new Map<string, typeof historyTurns>()
+  for (const turn of historyTurns) {
+    const key = signature(turn)
+    if (key === undefined) continue
+    const matches = candidates.get(key)
+    if (matches) matches.push(turn)
+    else candidates.set(key, [turn])
+  }
+
+  let lastMatchedIndex = -1
+  const claimedHistoryPrompts = new Set<string>()
+  const unmatchedTail: typeof historyTurns = []
+  const nextCandidate = new Map<string, number>()
+  for (const turn of cachedTurns) {
+    const prompt = turn.prompt
+    const key = signature(turn)
+    if (!prompt.id.startsWith('local:')) {
+      // Previously loaded turns reserve their places, including when a later
+      // user turn has exactly the same prompt and reply.
+      const previous = historyTurnsById.get(prompt.id)
+      if (previous && signature(previous) === key && previous.prompt.text === prompt.text) {
+        lastMatchedIndex = Math.max(lastMatchedIndex, previous.index)
+        unmatchedTail.length = 0
+      }
+      continue
+    }
+    if (prompt.sendState !== undefined || !turn.completed || key === undefined) {
+      // A later saved prompt marks the boundary even if the earlier reply has
+      // not been flushed. Use the predecessor recorded when the Host accepted
+      // the prompt, since a restore may already have inserted more history.
+      const after = prompt.acpPromptAfter
+      if (after !== undefined && prompt.sendState === undefined && turn.replyIds.length === 0
+        && !prompt.files?.length && !prompt.images?.length) {
+        const cachedAnchor = after === null ? undefined : cachedTurnsById.get(after)
+        const anchor = after === null ? undefined : historyTurnsById.get(after)
+        const anchored = anchor && cachedAnchor && anchor.prompt.nativeSeq !== undefined
+          && anchor.prompt.nativeTime === cachedAnchor.prompt.nativeTime
+          && anchor.prompt.text === cachedAnchor.prompt.text && signature(anchor) === signature(cachedAnchor)
+        const next = anchored ? historyTurns.find(candidate => candidate.index > anchor.index)
+          : after === null && historyTurns[0]?.index === 0 ? historyTurns[0] : undefined
+        if (next && (next !== historyTail || next.completed) && !claimedHistoryPrompts.has(next.prompt.id) && samePrompt(prompt, next.prompt)
+          && !historyTurns.some(candidate => candidate.index > next.index && samePrompt(prompt, candidate.prompt))) {
+          lastMatchedIndex = Math.max(lastMatchedIndex, next.index)
+          claimedHistoryPrompts.add(next.prompt.id)
+          // A confirmed successor proves the snapshot already reached past the
+          // locals buffered so far, so they are not a stale tail to retain.
+          unmatchedTail.length = 0
+          confirmedIds.add(prompt.id)
+        }
+      }
+      continue
+    }
+    const matches = candidates.get(key) ?? []
+    let offset = nextCandidate.get(key) ?? 0
+    while (offset < matches.length) {
+      const candidate = matches[offset]!
+      if (candidate.index > lastMatchedIndex && samePrompt(prompt, candidate.prompt)) break
+      offset++
+    }
+    const match = matches[offset]
+    if (!match) {
+      unmatchedTail.push(turn)
+      continue
+    }
+    nextCandidate.set(key, offset + 1)
+    lastMatchedIndex = match.index
+    claimedHistoryPrompts.add(match.prompt.id)
+    unmatchedTail.length = 0
+    confirmedIds.add(prompt.id)
+  }
+  const firstCachedTail = unmatchedTail[0]
+  if (historyTail && firstCachedTail && historyTail.toolId === undefined
+    && lastMatchedIndex === (historyTurns.at(-2)?.index ?? -1)
+    && samePrompt(firstCachedTail.prompt, historyTail.prompt)
+    && firstCachedTail.reply.startsWith(historyTail.reply)
+    && firstCachedTail.reasoning.startsWith(historyTail.reasoning)) {
+    // The read reached the next user message before its full reply was persisted.
+    // Keep the completed local reply in place of the unfinished history rows.
+    confirmedIds.add(firstCachedTail.prompt.id)
+    for (const id of firstCachedTail.replyIds) retainedIds.add(id)
+    if (historyTail.replyIds.length > 0) {
+      const unfinishedIds = new Set(historyTail.replyIds)
+      history = history.filter(item => !unfinishedIds.has(item.id))
+    }
+    unmatchedTail.shift()
+    lastMatchedIndex = historyTail.index
+  }
+  // A snapshot that ends at an earlier matched turn can lag the live stream.
+  // Keep the completed local suffix so the next read still has its reply anchors.
+  if (history.length === 0 || (historyTail && lastMatchedIndex === historyTail.index)) {
+    for (const turn of unmatchedTail) {
+      retainedIds.add(turn.prompt.id)
+      for (const id of turn.replyIds) retainedIds.add(id)
+    }
+  }
+  return { history, confirmedIds, retainedIds }
+}
+
 /**
  * ACP history and live have different synthetic IDs and no shared sequence cursor.
  * Only reconcile the contiguous history suffix / new-subscription prefix, never
@@ -578,7 +365,7 @@ export function mergeAcpHistoryAndLive(history: ChatItem[], live: ChatItem[]): C
   for (const item of live) {
     if (isTerminalLocalMessage(item)) {
       if (!historyIds.has(item.id)) terminalLocals.push(item)
-    } else {
+    } else if (!isSettledEphemeralInteraction(item) || historyIds.has(item.id)) {
       nonTerminalLive.push(item)
     }
   }
@@ -706,11 +493,17 @@ function applySessionUpdate(messages: ChatItem[], sessionId: string, params: Rec
     }
     // Retire the live id so the next turn opens a new left-side bubble instead
     // of appending into the previous assistant message.
-    const reason = kind === 'prompt_failed' ? 'failed'
+    const reason: 'completed' | 'stopped' | 'failed' = kind === 'prompt_failed' ? 'failed'
       : update.stopReason === 'cancelled' || update.stopReason === 'aborted' || update.stopReason === 'interrupted'
         ? 'stopped' : 'completed'
     const turn = activeAcpTurn(next)
     const time = Date.now()
+    const hostTurnId = stringValue(update.turnId)
+    const turnEnd = {
+      reason,
+      time,
+      ...(hostTurnId === undefined ? {} : { turnId: hostTurnId }),
+    }
     const usage = normalizeAcpChatUsage(update.usage)
     const finalized = finalizeAssistantLive(next)
     const lastAssistantIdx = usage === undefined
@@ -722,11 +515,28 @@ function applySessionUpdate(messages: ChatItem[], sessionId: string, params: Rec
         ? { ...item, usage }
         : item
       if (!turnMatched) return withUsage
-      return {
-        ...withUsage,
-        turnEnd: { reason, time },
-        ...(withUsage.kind === 'tool' && withUsage.state === 'running' ? { state: reason === 'completed' ? 'finished' as const : 'failed' as const } : {}),
+      if (withUsage.kind === 'tool') {
+        return {
+          ...withUsage,
+          turnEnd,
+          ...(withUsage.state === 'running' ? { state: reason === 'completed' ? 'finished' as const : 'failed' as const } : {}),
+        }
       }
+      if (withUsage.kind === 'approval') {
+        return {
+          ...withUsage,
+          turnEnd,
+          ...(withUsage.outcome === undefined ? { outcome: 'unavailable' as const } : {}),
+        }
+      }
+      if (withUsage.kind === 'question') {
+        return {
+          ...withUsage,
+          turnEnd,
+          ...(withUsage.outcome === undefined ? { outcome: 'cancelled' as const } : {}),
+        }
+      }
+      return { ...withUsage, turnEnd }
     })
   }
   if (kind === 'user_message_chunk') {
@@ -762,12 +572,29 @@ function applySessionUpdate(messages: ChatItem[], sessionId: string, params: Rec
     const delta = typeof terminalOutput.data === 'string' ? terminalOutput.data : undefined
     const output = delta === undefined ? decodeAcpToolOutput(update)
       : `${previous?.resultDetail?.text ?? ''}${delta}`.slice(-16_000)
+    // pi-acp reports bash as an `execute` call whose title is the command line and
+    // which carries no rawInput; keep that command visible as the call detail.
+    // Same rule as the Host (`commandTitleArguments`): a bare label such as
+    // `bash` is not a command line.
+    const commandTitle = argumentsText === undefined && update.kind === 'execute'
+      && typeof update.title === 'string' && /\s/.test(update.title.trim()) ? update.title.trim() : undefined
+    const callDetail = argumentsText !== undefined
+      ? { text: argumentsText, format: 'code' as const }
+      : commandTitle !== undefined && previous?.callDetail === undefined
+        ? { text: `$ ${commandTitle}`, format: 'code' as const }
+        : previous?.callDetail
+    // pi-acp only emits `kind: 'execute'` for its bash tool, so the key lets the
+    // row be categorised as a command instead of a generic tool.
+    const toolKey = stringValue(update.toolName) ?? stringValue(update.name)
+      ?? (update.kind === 'execute' ? 'bash' : previous?.toolKey)
     const next: ToolActivity = {
       ...previous,
       kind: 'tool', id, sessionId, turn, toolName, state,
-      ...(stringValue(update.toolName) ?? stringValue(update.name) ? { toolKey: stringValue(update.toolName) ?? stringValue(update.name) } : {}),
+      ...(toolKey === undefined ? {} : { toolKey }),
       createdAt: previous?.createdAt ?? Date.now(),
-      ...(argumentsText === undefined ? {} : { arguments: argumentsText, callDetail: { text: argumentsText, format: 'code' } }),
+      ...(argumentsText === undefined
+        ? (callDetail === undefined ? {} : { callDetail })
+        : { arguments: argumentsText, callDetail: { text: argumentsText, format: 'code' } }),
       ...(output === undefined ? {} : { resultDetail: { text: output, format: 'code' } }),
     }
     if (existing >= 0) {
@@ -1042,6 +869,10 @@ function decodeAcpToolOutput(update: Record<string, unknown>): string | undefine
       return []
     })
     if (decoded.length > 0) return decoded.join('\n\n').slice(0, 16_000)
+    // A bare `{ type: 'terminal' }` reference is a live-terminal handle, not
+    // result text; its JSON dump must never leak into the result detail. An
+    // empty array keeps falling through to rawOutput/output like before.
+    if (update.content.length > 0 && update.content.every(item => isRecord(item) && item.type === 'terminal')) return undefined
   }
   if (isRecord(update.rawOutput) && Array.isArray(update.rawOutput.content)) {
     const textParts = update.rawOutput.content
@@ -1066,19 +897,6 @@ function extractText(update: Record<string, unknown>): string | undefined {
     return parts.length === 0 ? undefined : parts.join('')
   }
   return typeof update.text === 'string' ? update.text : undefined
-}
-
-function summarizeTodos(params: Record<string, unknown>): string | undefined {
-  if (!Array.isArray(params.todos)) return undefined
-  const lines = params.todos
-    .map(todo => {
-      if (!isRecord(todo)) return undefined
-      const content = stringValue(todo.content)
-      const status = stringValue(todo.status) ?? 'pending'
-      return content === undefined ? undefined : `- [${status}] ${content}`
-    })
-    .filter((line): line is string => line !== undefined)
-  return lines.length === 0 ? undefined : `Todos:\n${lines.join('\n')}`
 }
 
 function summarizeQuestions(params: Record<string, unknown>): string | undefined {

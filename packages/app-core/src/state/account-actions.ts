@@ -9,6 +9,7 @@ import type { LoginOutcome } from '../services/login'
 import {
   githubOAuthLoginChannel,
   googleOAuthLoginChannel,
+  qqOAuthLoginChannel,
   loginFlow,
   oauthLoginChannel,
   passwordLoginChannel,
@@ -21,6 +22,7 @@ import {
   clearDeviceCredentials,
   clearLastConnectedDeviceId,
   clearLocalData,
+  createDeviceIdentity,
   forgetHost,
   loadChatAppearance,
   loadDefaultPermissionPreset,
@@ -35,6 +37,8 @@ import {
   loadActivityDockMode,
   loadQuickPromptActionMode,
   loadBusySendMode,
+  loadMemberShortcutScopes,
+  loadMembershipLinkHiddenUntil,
   loadStatusBarVisible,
   loadTransportPreference,
   loadTrustedHosts,
@@ -49,16 +53,19 @@ import {
   saveActivityDockMode,
   saveQuickPromptActionMode,
   saveBusySendMode,
+  saveMemberShortcutScopes,
+  saveMembershipLinkHiddenUntil,
   saveStatusBarVisible,
   trustHost,
 } from '../services/storage'
 import type { ServerConfig, WorkspaceShortcut } from '../types'
 import type { AppState, QrLoginStart, QrProviderList, StoreAccess } from './store-state'
-import { clearBrowseMemory } from '../services/browse-memory'
+import { clearBrowseMemory, hostListScope, pruneHiddenOfflineHosts } from '../services/browse-memory'
+import { useAttentionStore } from './attention-store'
 import { initialData } from './store-state'
 
 type AccountActions = Pick<AppState,
-  'bootstrap' | 'requireReauth' | 'consumePendingAutoConnect' | 'configureServer' | 'selectServer' | 'startOAuth' | 'startGithubOAuth' | 'startGoogleOAuth' | 'completeOAuth' | 'listQrProviders' | 'listLoginProviders' | 'startQrLogin' | 'pollQrLogin' | 'completeQrLogin' | 'refreshDevices' | 'trustDevice' | 'renameDevice' | 'forgetDevice' | 'resetLocalData' | 'signOut'>
+  'bootstrap' | 'requireReauth' | 'consumePendingAutoConnect' | 'configureServer' | 'selectServer' | 'startOAuth' | 'startGithubOAuth' | 'startGoogleOAuth' | 'startQQOAuth' | 'completeOAuth' | 'listQrProviders' | 'listLoginProviders' | 'startQrLogin' | 'pollQrLogin' | 'completeQrLogin' | 'refreshDevices' | 'trustDevice' | 'renameDevice' | 'forgetDevice' | 'resetLocalData' | 'signOut'>
 
 export function createAccountActions({ set, get }: StoreAccess): AccountActions {
   let accountGeneration = 0
@@ -110,11 +117,23 @@ export function createAccountActions({ set, get }: StoreAccess): AccountActions 
     return generation === accountGeneration ? url : undefined
   }
 
+  async function createSignInContext(baseUrl: string) {
+    const { identity } = get()
+    if (identity === undefined) throw new Error(zhCN.runtime.identityNotReady)
+    return loginFlow.createContext(baseUrl, identity, async () => {
+      // Persist the replacement before sending it so another sign-in can use
+      // the same identity even if the registration response is lost.
+      const nextIdentity = await createDeviceIdentity()
+      set({ identity: nextIdentity })
+      return nextIdentity
+    })
+  }
+
   const actions: AccountActions = {
     async bootstrap() {
       set({ bootPhase: 'loading', error: undefined, pendingAutoConnectDeviceId: undefined, reauthRequired: false })
       try {
-        const [config, identity, transportPreference, languagePreference, themePreference, chatAppearance, activityDockMode, quickPromptActionMode, busySendMode, statusBarVisible, favoriteWorkspaces, recentWorkspaces, lastConnectedDeviceId, defaultPermissionPreset, compactHistory] = await Promise.all([
+        const [config, identity, transportPreference, languagePreference, themePreference, chatAppearance, activityDockMode, quickPromptActionMode, busySendMode, memberShortcutScopes, membershipLinkHiddenUntil, statusBarVisible, favoriteWorkspaces, recentWorkspaces, lastConnectedDeviceId, defaultPermissionPreset, compactHistory] = await Promise.all([
           loadServerConfig(),
           loadOrCreateIdentity(),
           loadTransportPreference(),
@@ -124,6 +143,8 @@ export function createAccountActions({ set, get }: StoreAccess): AccountActions 
           loadActivityDockMode(),
           loadQuickPromptActionMode(),
           loadBusySendMode(),
+          loadMemberShortcutScopes(),
+          loadMembershipLinkHiddenUntil(),
           loadStatusBarVisible(),
           loadFavoriteWorkspaces(),
           loadRecentWorkspaces(),
@@ -144,6 +165,8 @@ export function createAccountActions({ set, get }: StoreAccess): AccountActions 
           activityDockMode,
           quickPromptActionMode,
           busySendMode,
+          memberShortcutScopes,
+          membershipLinkHiddenUntil,
           statusBarVisible,
           compactHistory,
           defaultPermissionPreset,
@@ -160,6 +183,7 @@ export function createAccountActions({ set, get }: StoreAccess): AccountActions 
 
     async requireReauth(message) {
       await get().disconnect()
+      useAttentionStore.getState().reset()
       await clearDeviceCredentials()
       const config = get().config
       const nextConfig = config === undefined
@@ -185,6 +209,7 @@ export function createAccountActions({ set, get }: StoreAccess): AccountActions 
         await new RemoteServerApi(baseUrl).health()
         if (baseUrl !== get().config?.baseUrl) {
           await get().disconnect()
+          useAttentionStore.getState().reset()
           await clearDeviceCredentials()
           for (const host of await loadTrustedHosts()) {
             await forgetHost(host.deviceId)
@@ -208,9 +233,7 @@ export function createAccountActions({ set, get }: StoreAccess): AccountActions 
     async configureServer(input, email, password, verification) {
       set({ busyAction: passwordLoginChannel.busyAction, error: undefined })
       try {
-        const identity = get().identity
-        if (identity === undefined) throw new Error(zhCN.runtime.identityNotReady)
-        const context = await loginFlow.createContext(input, identity)
+        const context = await createSignInContext(input)
         const outcome = await loginFlow.signInWith(passwordLoginChannel, context, verification ?? { email, password })
         return await finalizeLogin(set, context.baseUrl, outcome)
       } catch (error) {
@@ -276,6 +299,24 @@ export function createAccountActions({ set, get }: StoreAccess): AccountActions 
         return undefined
       }
     },
+    async startQQOAuth(input) {
+      set({ busyAction: qqOAuthLoginChannel.prepareBusyAction, error: undefined })
+      try {
+        const identity = get().identity
+        if (identity === undefined) throw new Error(zhCN.runtime.identityNotReady)
+        const context = await loginFlow.createContext(input, identity)
+        const url = await loginFlow.prepareRedirect(qqOAuthLoginChannel, context)
+        set({
+          pendingOAuthBaseUrl: context.baseUrl,
+          pendingOAuthLoginMethod: 'qq-oauth',
+          busyAction: undefined,
+        })
+        return url
+      } catch (error) {
+        set({ busyAction: undefined, error: friendlyError(error) })
+        return undefined
+      }
+    },
 
     async completeOAuth(token) {
       const baseUrl = get().pendingOAuthBaseUrl
@@ -287,9 +328,7 @@ export function createAccountActions({ set, get }: StoreAccess): AccountActions 
       }
       set({ busyAction: channel.completeBusyAction, error: undefined })
       try {
-        const identity = get().identity
-        if (identity === undefined) throw new Error(zhCN.runtime.identityNotReady)
-        const context = await loginFlow.createContext(baseUrl, identity)
+        const context = await createSignInContext(baseUrl)
         const outcome = await loginFlow.completeRedirect(channel, context, token)
         return await finalizeLogin(set, context.baseUrl, outcome)
       } catch (error) {
@@ -358,10 +397,8 @@ export function createAccountActions({ set, get }: StoreAccess): AccountActions 
     async completeQrLogin(baseUrl, token, method) {
       set({ busyAction: 'server', error: undefined })
       try {
-        const identity = get().identity
-        if (identity === undefined) throw new Error(zhCN.runtime.identityNotReady)
         if (token.length < 16) throw new Error(zhCN.setup.qrFailed)
-        const context = await loginFlow.createContext(baseUrl, identity)
+        const context = await createSignInContext(baseUrl)
         const outcome = await loginFlow.completeRedirect(redirectLoginChannelFor(method), context, token)
         return await finalizeLogin(set, context.baseUrl, outcome)
       } catch (error) {
@@ -399,6 +436,7 @@ export function createAccountActions({ set, get }: StoreAccess): AccountActions 
           }
         })
         if (!current()) return
+        pruneHiddenOfflineHosts(hostListScope(config), new Set(result.devices.map(device => device.deviceId)))
         const failedIds = new Set(result.lookupFailedDeviceIds ?? [])
         const mismatchCount = result.keyMismatchDeviceIds?.length ?? 0
         const allLookupsFailed = failedIds.size > 0 && result.devices.every(device => failedIds.has(device.deviceId))
@@ -409,19 +447,29 @@ export function createAccountActions({ set, get }: StoreAccess): AccountActions 
             : undefined
         const previousDirectoryError = lastDirectoryError
         lastDirectoryError = directoryError
-        set(state => ({
-          devices: result.devices,
-          selectedDevice: state.selectedDevice === undefined ? undefined : {
-            ...state.selectedDevice,
-            name: result.devices.find(device => device.deviceId === state.selectedDevice?.deviceId)?.name ?? state.selectedDevice.name,
-          },
-          refreshing: false,
-          ...(directoryError !== undefined
-            ? { error: directoryError }
-            : state.error !== undefined && state.error === previousDirectoryError
-              ? { error: undefined }
-              : {}),
-        }))
+        set(state => {
+          const refreshedSelected = state.selectedDevice === undefined
+            ? undefined
+            : result.devices.find(device => device.deviceId === state.selectedDevice?.deviceId)
+          const staleOfflineErrorCleared = directoryError === undefined
+            && state.error !== undefined
+            && state.error === state.connection.error
+            && (state.connection.errorCode === 'HOST_OFFLINE' || state.connection.errorCode === 'DEVICE_OFFLINE')
+            && refreshedSelected?.online === true
+          return {
+            devices: result.devices,
+            selectedDevice: state.selectedDevice === undefined ? undefined : {
+              ...state.selectedDevice,
+              name: refreshedSelected?.name ?? state.selectedDevice.name,
+            },
+            refreshing: false,
+            ...(directoryError !== undefined
+              ? { error: directoryError }
+              : state.error !== undefined && (state.error === previousDirectoryError || staleOfflineErrorCleared)
+                ? { error: undefined }
+                : {}),
+          }
+        })
       } catch (error) {
         if (!current()) return
         if (isSessionAuthError(error)) {
@@ -458,10 +506,18 @@ export function createAccountActions({ set, get }: StoreAccess): AccountActions 
       const trimmed = name.trim()
       if (accountChanges > 0 || config === undefined || identity === undefined || busyAction !== undefined || trimmed.length === 0) return false
       set({ busyAction: `rename-device:${deviceId}`, error: undefined })
+      let authenticated
       try {
-        const authenticated = await exclusive(async () => current()
+        authenticated = await exclusive(async () => current()
           ? serverSession.authenticate(config.baseUrl, identity) : undefined)
-        if (!current() || authenticated === undefined) return false
+      } catch (error) {
+        if (!current()) return false
+        set({ busyAction: undefined, error: friendlyError(error) })
+        if (isSessionAuthError(error)) await get().requireReauth(friendlyError(error))
+        return false
+      }
+      if (!current() || authenticated === undefined) return false
+      try {
         const { api } = authenticated
         const renamed = await api.renameAccountDevice(deviceId, trimmed)
         // Ignore an old account's response after sign-out or server switching.
@@ -490,7 +546,7 @@ export function createAccountActions({ set, get }: StoreAccess): AccountActions 
       } catch (error) {
         if (!current()) return false
         set({ busyAction: undefined, error: friendlyError(error) })
-        if (isSessionAuthError(error)) await get().requireReauth(friendlyError(error))
+        // The rejection can describe the target Host, even when this phone is still authorized.
         return false
       }
     },
@@ -504,6 +560,7 @@ export function createAccountActions({ set, get }: StoreAccess): AccountActions 
         await api.removeAccountDevice(deviceId)
         if (get().selectedDevice?.deviceId === deviceId) await get().disconnect()
         await forgetHost(deviceId)
+        useAttentionStore.getState().evictHost(deviceId)
         await clearCodexPermissionPresets(deviceId)
         const clearedLast = get().lastConnectedDeviceId === deviceId
         if (clearedLast) await clearLastConnectedDeviceId()
@@ -534,6 +591,7 @@ export function createAccountActions({ set, get }: StoreAccess): AccountActions 
 
     async resetLocalData() {
       await get().disconnect()
+      useAttentionStore.getState().reset()
       await clearBrowseMemory()
       await clearLocalData()
       const identity = await loadOrCreateIdentity()
@@ -548,6 +606,8 @@ export function createAccountActions({ set, get }: StoreAccess): AccountActions 
         activityDockMode: 'compact',
         quickPromptActionMode: 'fill',
         busySendMode: 'queue',
+        memberShortcutScopes: [],
+        membershipLinkHiddenUntil: 0,
         statusBarVisible: true,
         compactHistory: false,
         defaultPermissionPreset: 'default',
@@ -559,8 +619,9 @@ export function createAccountActions({ set, get }: StoreAccess): AccountActions 
     },
 
     async signOut() {
-      const { config, identity, languagePreference, themePreference, chatAppearance, activityDockMode, quickPromptActionMode, busySendMode, statusBarVisible, defaultPermissionPreset, compactHistory } = get()
+      const { config, identity, languagePreference, themePreference, chatAppearance, activityDockMode, quickPromptActionMode, busySendMode, memberShortcutScopes, membershipLinkHiddenUntil, statusBarVisible, defaultPermissionPreset, compactHistory } = get()
       await get().disconnect()
+      useAttentionStore.getState().reset()
       await clearBrowseMemory()
       if (config !== undefined && identity !== undefined) {
         try {
@@ -577,6 +638,8 @@ export function createAccountActions({ set, get }: StoreAccess): AccountActions 
       await saveActivityDockMode(activityDockMode)
       await saveQuickPromptActionMode(quickPromptActionMode)
       await saveBusySendMode(busySendMode)
+      await saveMemberShortcutScopes(memberShortcutScopes)
+      if (membershipLinkHiddenUntil > Date.now()) await saveMembershipLinkHiddenUntil(membershipLinkHiddenUntil)
       await saveStatusBarVisible(statusBarVisible)
       await saveCompactHistory(compactHistory)
       await saveDefaultPermissionPreset(defaultPermissionPreset)
@@ -625,6 +688,7 @@ export function createAccountActions({ set, get }: StoreAccess): AccountActions 
     startOAuth: input => redirect(() => actions.startOAuth(input)),
     startGithubOAuth: input => redirect(() => actions.startGithubOAuth(input)),
     startGoogleOAuth: input => redirect(() => actions.startGoogleOAuth(input)),
+    startQQOAuth: input => redirect(() => actions.startQQOAuth(input)),
     requireReauth: message => change(() => actions.requireReauth(message)),
     signOut: () => change(() => actions.signOut()),
     resetLocalData: () => change(() => actions.resetLocalData()),

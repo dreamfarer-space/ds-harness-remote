@@ -10,7 +10,6 @@ const mode = z.enum(['agent', 'plan', 'ask'])
 const RESERVED_ACP_BACKENDS = new Set([
   'codex',
   'harness',
-  'kimi',
   'acp',
   'constructor',
   'tostring',
@@ -36,6 +35,12 @@ const imageBlock = z.object({
   try { parseAcpImage(value); return true } catch { return false }
 })
 const promptBlock = z.union([textBlock, imageBlock])
+const clientRequestId = z.string().min(1).max(128).refine(
+  value => value.trim().length > 0 && !/[\r\n\0]/.test(value),
+)
+const promptMeta = z.object({
+  'openandroidintelligence/clientRequestId': clientRequestId.optional(),
+}).strict()
 
 export const acpToolStreamSchema = z.object({
   backend: backendId,
@@ -83,6 +88,7 @@ const schemas = {
     backend: backendId,
     paths: z.array(cwd).max(200),
   }).strict(),
+  'dsh/sessionRename': z.object({ backend: backendId, sessionId: id, title: z.string().trim().min(1).max(256) }).strict(),
   'dsh/sessionPin': z.object({
     backend: backendId,
     sessionId: id,
@@ -119,13 +125,16 @@ const schemas = {
     modeId: id,
   }).strict(),
   'session/prompt': z.object({
+    workspacePath: cwd.optional(),
     sessionId: id,
     backend: backendId.optional(),
     prompt: z.array(promptBlock).min(1).max(16).refine(parts => parts.filter(part => part.type === 'image').length <= 4),
+    _meta: promptMeta.optional(),
   }).strict(),
-  'session/cancel': z.object({
-    sessionId: id,
-  }).strict(),
+  'session/cancel': z.union([
+    z.object({ sessionId: id }).strict(),
+    z.object({ sessionId: id, backend: backendId, workspacePath: cwd }).strict(),
+  ]),
   'dsh/directoryList': z.object({
     path: z.string().min(1).max(4096),
   }).strict(),
@@ -136,11 +145,16 @@ const schemas = {
     path: z.string().min(1).max(4096).or(z.literal('')),
     backend: backendId.optional(),
     limit: z.number().int().positive().max(100).optional(),
+    offset: z.number().int().min(0).max(100_000).optional(),
     prewarm: z.boolean().optional(),
   }).strict(),
+  'dsh/sessionStatus': z.object({ sessionId: id, backend: backendId, workspacePath: cwd }).strict(),
   'dsh/sessionHistory': z.object({
-    sessionId: id,
+    workspacePath: cwd.optional(),
+    sessionId: z.string().min(1).max(289),
     backend: backendId.optional(),
+    beforeSeq: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
+    maxMessages: z.number().int().min(1).max(200).optional(),
   }).strict(),
 } as const
 
@@ -177,9 +191,11 @@ export function sessionIdFromParams(method: AllowedAcpMethod, params: Record<str
     || method === 'dsh/workspaceRename'
     || method === 'dsh/workspaceDelete'
     || method === 'dsh/workspaceReorder'
+    || method === 'dsh/sessionRename'
     || method === 'dsh/sessionPin'
     || method === 'dsh/sessionUnpin'
     || method === 'dsh/sessionList'
+    || method === 'dsh/sessionStatus'
     || method === 'dsh/sessionHistory'
   ) return undefined
   if (typeof params.sessionId === 'string') return params.sessionId

@@ -4,18 +4,26 @@
 
 | Component | Scope |
 | --- | --- |
-| Remote | Source version 0.6.7; Android versionCode / Expo iOS buildNumber 75. This does not establish publication status |
-| Harness development baseline | 0.2.2-rc.1, Node.js >=24.9 |
-| Older Harness | Official Typert / Session V3 paths for 0.2.1-rc.5 and 0.2.0-rc.2 / rc.1 |
-| Peer range | 0.2.1 / 0.2.2 prereleases and stable versions; range acceptance is not runtime validation of every version |
+| Remote | See the [source version](../package.json), [Android versionCode](../apps/android/app.json) and [iOS buildNumber](../apps/ios/app.json) |
+| Harness development baseline | 0.2.3-alpha.3, Node.js `^24.22.3 || >=26.13.1` |
+| Older Harness | Official Typert / Session V3 paths for 0.2.2 RCs, 0.2.1-rc.5 and 0.2.0-rc.2 / rc.1 |
+| Peer range | 0.2.1 / 0.2.2 / 0.2.3 prereleases and stable versions; range acceptance is not runtime validation of every version |
 | TUI | Matching standalone `ds-harness-remote-tui`; core Android Relay flow validated with dsh-TUI 0.20.1 + Harness 0.2.2-rc.1 |
-| DS-Bot | Fixed named routes aligned with 0.3.8; route coverage is not full mobile E2E coverage |
+| DS-Bot | Fixed named routes aligned with 0.4.6 (plus legacy compat for <0.4.6); background-task endpoints return `bot/unsupported` on 0.4.5+ Hosts; route coverage is not full mobile E2E coverage |
+
+Harness 0.2.3-alpha.3 uses React 19 for Web and Desktop. Remote uses the React and slot registry supplied by Harness. The cross-device Relay validation above used 0.2.2-rc.1.
+
+If the upload status probe returns HTTP 404 or 405 before a remote mode is reported, the upload hook passes the original request to the local uploader. After remote mode is reported, control failures stop the upload until local mode is explicitly confirmed. Remote upload mutations are never replayed locally.
 
 Enable only one Remote Host entry per TUI profile. Use the `ds-harness-remote` CLI for authorization. See the [bundle instructions](../packages/tui/README.md).
 
+## Runtime version discovery
+
+The Host reads the Harness version from the installed `@deepseek-ai/dsh` meta package. Bundle or patch distributions pin the `@deepseek-ai/dsh-*` packages to one version without shipping that meta package; there the Host resolves the same version from the sibling `dsh-app-boot` manifest, which DSH's own `getDshRuntimeVersion()` also reads. The Host's own install location is always consulted before any other location, so a meta package left behind in a global npm prefix never describes the running Host. When neither manifest is reachable from the Host process, set `DSH_REMOTE_HARNESS_VERSION` to the installed DSH version. A Typert Host with an unresolved version advertises the legacy Session v1 wire. A Session V3 Desktop client accepts a legacy Typert Host. A legacy Desktop client rejects a V3 Host with `HARNESS_VERSION_INCOMPATIBLE`.
+
 ## Harness carrier and attachments
 
-The Host, bundled Remote Client and Android use the official Typert carrier. Hosts without capability discovery or with only the early ApiProxy carrier are rejected. The retired custom `sessions.*`, `session.send`, `permissions.respond` and `sync.from` RPCs are not restored. Legacy branches in the independent VS Code client do not imply current Host support.
+The Host, bundled Remote Client and Android use the official Typert carrier. Hosts without capability discovery or with only the early ApiProxy carrier are rejected. The retired custom `sessions.*`, `session.send`, `permissions.respond` and `sync.from` RPCs are not restored.
 
 - Harness 0.2.2 requires the complete `ImageAttachmentRef`; Android retains byte length and dimensions. The Host bridge sends attachmentId to older Harness. An older client unable to supply the verified reference is explicitly rejected by the new official Gateway.
 - Virtual `session/control` sends both legacy key/value and new changes; virtual `session/page` includes cursor and accepts `session/events`.
@@ -25,7 +33,7 @@ The Host, bundled Remote Client and Android use the official Typert carrier. Hos
 
 ## CodeX, ACP and platforms
 
-CodeX uses its independent App Server domain. Cursor, AGY, Pi, OpenCode, Claude and Hermes use the ACP gateway. Catalog, models, tools and history depend on the actual CLI; see [backend integration](acp-remote.md). A failed backend never falls back to a different backend.
+CodeX uses its independent App Server domain. Cursor, AGY, Pi, OpenCode, Claude, Hermes and Kimi use the ACP gateway. Catalog, models, tools and history depend on the actual CLI; see [backend integration](acp-remote.md). A failed backend never falls back to a different backend.
 
 OpenCode v1 native archive requires its authenticated private HTTP API. Pure stdio / v2 builds without that API return unavailable; deletion must not substitute for archive. See the [archive design](acp-remote.md#opencode-与原生归档).
 

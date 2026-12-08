@@ -1,8 +1,35 @@
 import { runScenarios } from '../../../scripts/test-scenarios.mjs'
 import { describe, expect, it, vi } from 'vitest'
-import { ACP_HISTORY_RPC_TIMEOUT_MS, ACP_PROMPT_RPC_TIMEOUT_MS, AgentAcpClient } from '../src/acp-client.js'
+import { ACP_HISTORY_RPC_TIMEOUT_MS, ACP_PROMPT_RPC_TIMEOUT_MS, ACP_RELOAD_MUTATION_RPC_TIMEOUT_MS, AgentAcpClient } from '../src/acp-client.js'
 
 describe('ACP image transfer', () => {
+  it('replays only oversized read-only workspace requests using the ACP transfer route', async () => {
+    await runScenarios([
+      { name: 'oversized read uses a bounded transfer', endpoint: 'workspaceFiles/readBytes', code: 'RESPONSE_TOO_LARGE', retry: true },
+      { name: 'terminal write is never replayed', endpoint: 'terminal/write', code: 'RESPONSE_TOO_LARGE', retry: false },
+      { name: 'unrelated read failure is returned', endpoint: 'workspaceFiles/readBytes', code: 'RPC_TIMEOUT', retry: false },
+    ].map(({ name, endpoint, code, retry }) => ({ name, run: async () => {
+      const result = { data: 'AP8=' }
+      const rpc = vi.fn(async (method: string) => {
+        if (method === 'agent.acp.call') throw Object.assign(new Error(code), { code })
+        if (method === 'agent.acp.transfer.commit') return { kind: 'inline', response: result }
+        return {}
+      })
+      const client = new AgentAcpClient({ rpc } as never)
+      const call = client.workspaceToolCall('session-1', 'cursor', endpoint as 'workspaceFiles/readBytes' | 'terminal/write', { path: 'sample' })
+      if (retry) {
+        await expect(call).resolves.toEqual(result)
+        expect(rpc.mock.calls.map(([method]) => method)).toEqual([
+          'agent.acp.call', 'agent.acp.transfer.open', 'agent.acp.transfer.chunk',
+          'agent.acp.transfer.commit', 'agent.acp.transfer.close',
+        ])
+      } else {
+        await expect(call).rejects.toMatchObject({ code })
+        expect(rpc).toHaveBeenCalledOnce()
+      }
+    } })))
+  })
+
   it('requires archive capability and the exact OpenCode confirmation', async () => {
     const confirmed = { backend: 'opencode', sessionId: 'ses_1', archived: true }
     const rpc = vi.fn(async () => confirmed)
@@ -20,7 +47,7 @@ describe('ACP image transfer', () => {
   it('preserves authoritative ACP catalog/history failures instead of returning an empty successful baseline', async () => {
     const reads = [
       { backend: 'pi', kind: 'workspaces' }, { backend: 'pi', kind: 'catalog' },
-      ...['pi', 'claude', 'opencode', 'antigravity'].map(backend => ({ backend, kind: 'history' })),
+      ...['pi', 'claude', 'opencode', 'antigravity', 'custom-cli'].map(backend => ({ backend, kind: 'history' })),
     ]
     await runScenarios(reads.flatMap(({ backend, kind }) => ['transport', 'malformed', 'empty', ...(kind === 'history' ? ['busy', 'oversized'] : [])].map(outcome => ({
       name: `${backend} ${kind}: ${outcome}`,
@@ -82,6 +109,28 @@ describe('ACP image transfer', () => {
     expect(rpc.mock.calls.at(-1)?.[0]).toBe('agent.acp.transfer.close')
   })
 
+  it('closes an aborted history transfer without reusing the aborted signal', async () => {
+    const controller = new AbortController()
+    let enterCommit!: () => void
+    const enteredCommit = new Promise<void>(resolve => { enterCommit = resolve })
+    const rpc = vi.fn(async (method: string, _params: unknown, signal?: AbortSignal) => {
+      if (method !== 'agent.acp.transfer.commit') return {}
+      enterCommit()
+      return new Promise((_resolve, reject) => {
+        signal!.addEventListener('abort', () => reject(signal!.reason), { once: true })
+      })
+    })
+    const client = new AgentAcpClient({ rpc } as never)
+    const history = client.loadSessionHistory('saved', 'antigravity', controller.signal)
+    const cancelled = expect(history).rejects.toMatchObject({ name: 'AbortError' })
+    await enteredCommit
+    controller.abort()
+    await cancelled
+    const transfer = rpc.mock.calls.find(([method]) => method === 'agent.acp.transfer.commit')?.[1]
+    expect(rpc.mock.calls.at(-1)).toEqual(['agent.acp.transfer.close', transfer])
+    expect(rpc.mock.calls.some(([method]) => method === 'agent.acp.transfer.read')).toBe(false)
+  })
+
   it('releases failed or mismatched ACP response transfers', async () => {
     await runScenarios([
       {
@@ -128,11 +177,11 @@ describe('ACP image transfer', () => {
 })
 
 describe('AgentAcpClient.openStream', () => {
-  function createStreamCore(rpcImpl?: (method: string, params: unknown) => Promise<unknown>) {
+  function createStreamCore(rpcImpl?: (method: string, params: unknown, signal?: AbortSignal) => Promise<unknown>) {
     const eventHandlers = new Set<(event: { event: string; data: unknown }) => void>()
     const closeHandlers = new Set<(error?: Error) => void>()
-    const rpc = vi.fn(async (method: string, params: unknown) => {
-      if (rpcImpl) return rpcImpl(method, params)
+    const rpc = vi.fn(async (method: string, params: unknown, signal?: AbortSignal) => {
+      if (rpcImpl) return rpcImpl(method, params, signal)
       return { opened: true }
     })
     return {
@@ -155,6 +204,42 @@ describe('AgentAcpClient.openStream', () => {
       },
     }
   }
+
+  it('releases a Host stream slot when opening times out or the caller cancels', async () => {
+    await runScenarios(['timeout', 'abort'].map(outcome => ({
+      name: outcome,
+      run: async () => {
+        let rejectOpen!: (error: Error) => void
+        let activeStreamId = ''
+        const core = createStreamCore((method, params, signal) => {
+          const streamId = (params as { streamId: string }).streamId
+          if (method === 'agent.acp.stream.open') {
+            activeStreamId = streamId
+            return new Promise((_, reject) => {
+              rejectOpen = reject
+              signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { code: 'RPC_ABORTED' })), { once: true })
+            })
+          }
+          if (method === 'agent.acp.stream.close' && activeStreamId === streamId) {
+            activeStreamId = ''
+            if (outcome === 'timeout') return new Promise(() => undefined)
+          }
+          return Promise.resolve({ closed: true })
+        })
+        const controller = new AbortController()
+        const client = new AgentAcpClient(core as never)
+        const pending = client.openStream('ses-1', () => undefined, undefined, controller.signal)
+        const rejected = expect(pending).rejects.toMatchObject({ code: outcome === 'timeout' ? 'RPC_TIMEOUT' : 'RPC_ABORTED' })
+        if (outcome === 'abort') controller.abort()
+        if (outcome === 'timeout') rejectOpen(Object.assign(new Error('timeout'), { code: 'RPC_TIMEOUT' }))
+        await rejected
+        expect(activeStreamId).toBe('')
+        expect(core.rpc.mock.calls.filter(([method]) => method === 'agent.acp.stream.close')).toHaveLength(1)
+        expect(core.eventHandlers.size).toBe(0)
+        expect(core.closeHandlers.size).toBe(0)
+      },
+    })))
+  })
 
   it('unsubscribes on stream.closed so reopened streams do not invoke stale onFrame', async () => {
     const core = createStreamCore()
@@ -289,7 +374,229 @@ describe('AgentAcpClient.openStream', () => {
     await client.call('session/load', { sessionId: 'opc-1', backend: 'opencode' })
     expect(rpc).toHaveBeenCalledWith('agent.acp.call', { method: 'session/load', params: { sessionId: 'opc-1', backend: 'opencode' } }, undefined, ACP_HISTORY_RPC_TIMEOUT_MS)
 
+    const selection = { sessionId: 'opc-1', backend: 'opencode', model: 'provider/model', reasoningEffort: 'high' }
+    await client.call('dsh/selectModel', selection)
+    expect(rpc).toHaveBeenCalledWith('agent.acp.call', { method: 'dsh/selectModel', params: selection }, undefined, ACP_RELOAD_MUTATION_RPC_TIMEOUT_MS)
+
     await client.call('session/new', { cwd: '/repo', backend: 'opencode' })
     expect(rpc).toHaveBeenCalledWith('agent.acp.call', { method: 'session/new', params: { cwd: '/repo', backend: 'opencode' } }, undefined, undefined)
+  })
+
+  it('defers premature stream.closed arriving before openStream resolves and guards core close before open', async () => {
+    await runScenarios([
+      {
+        name: 'delivers replayed frames immediately and defers early stream.closed until after openStream resolves',
+        run: async () => {
+          let resolveOpen!: (value: unknown) => void
+          let openedStreamId = ''
+          const core = createStreamCore((method, params) => {
+            if (method === 'agent.acp.stream.open') {
+              openedStreamId = (params as { streamId: string }).streamId
+              return new Promise(resolve => { resolveOpen = resolve })
+            }
+            return Promise.resolve({})
+          })
+          const client = new AgentAcpClient(core as never)
+          const events: string[] = []
+          const closed: unknown[] = []
+          const pending = client.openStream(
+            'ses-1',
+            frame => events.push(`frame:${String((frame.frame.params as { delta?: unknown }).delta)}`),
+            data => {
+              events.push(`closed:${data.reason}:${streamHandle.streamId}`)
+              closed.push(data)
+            },
+          )
+          // Host replays frames then emits stream.closed before the open RPC response settles.
+          core.emit('agent.acp.frame', {
+            streamId: openedStreamId,
+            frame: { method: 'session/update', params: { sessionId: 'ses-1', delta: 'prompt_failed' } },
+          })
+          core.emit('agent.acp.stream.closed', { streamId: openedStreamId, reason: 'failed' })
+          expect(events).toEqual(['frame:prompt_failed'])
+          expect(closed).toEqual([])
+
+          resolveOpen({ opened: true })
+          const streamHandle = await pending
+          expect(closed).toEqual([])
+          await Promise.resolve()
+          expect(events).toEqual(['frame:prompt_failed', `closed:failed:${streamHandle.streamId}`])
+          expect(closed).toEqual([{ streamId: streamHandle.streamId, reason: 'failed' }])
+          expect(core.eventHandlers.size).toBe(0)
+          expect(core.closeHandlers.size).toBe(0)
+        },
+      },
+      {
+        name: 'suppresses deferred early stream.closed when caller closes stream immediately after open resolves',
+        run: async () => {
+          let resolveOpen!: (value: unknown) => void
+          let openedStreamId = ''
+          const core = createStreamCore((method, params) => {
+            if (method === 'agent.acp.stream.open') {
+              openedStreamId = (params as { streamId: string }).streamId
+              return new Promise(resolve => { resolveOpen = resolve })
+            }
+            return Promise.resolve({})
+          })
+          const client = new AgentAcpClient(core as never)
+          const closed: unknown[] = []
+          const pending = client.openStream('ses-1', () => undefined, data => closed.push(data))
+          core.emit('agent.acp.stream.closed', { streamId: openedStreamId, reason: 'failed' })
+          resolveOpen({ opened: true })
+          const stream = await pending
+          await stream.close()
+          await Promise.resolve()
+          expect(closed).toEqual([])
+          expect(core.rpc.mock.calls.filter(([method]) => method === 'agent.acp.stream.close')).toHaveLength(0)
+        },
+      },
+      {
+        name: 'suppresses deferred early stream.closed when signal aborts immediately after open resolves',
+        run: async () => {
+          let resolveOpen!: (value: unknown) => void
+          let openedStreamId = ''
+          const controller = new AbortController()
+          const core = createStreamCore((method, params) => {
+            if (method === 'agent.acp.stream.open') {
+              openedStreamId = (params as { streamId: string }).streamId
+              return new Promise(resolve => { resolveOpen = resolve })
+            }
+            return Promise.resolve({})
+          })
+          const client = new AgentAcpClient(core as never)
+          const closed: unknown[] = []
+          const pending = client.openStream('ses-1', () => undefined, data => closed.push(data), controller.signal)
+          core.emit('agent.acp.stream.closed', { streamId: openedStreamId, reason: 'failed' })
+          resolveOpen({ opened: true })
+          await pending
+          controller.abort()
+          await Promise.resolve()
+          await Promise.resolve()
+          expect(closed).toEqual([])
+        },
+      },
+      {
+        name: 'isolates a throwing deferred onClosed callback without causing an unhandled error',
+        run: async () => {
+          const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+          try {
+            let resolveOpen!: (value: unknown) => void
+            let openedStreamId = ''
+            const core = createStreamCore((method, params) => {
+              if (method === 'agent.acp.stream.open') {
+                openedStreamId = (params as { streamId: string }).streamId
+                return new Promise(resolve => { resolveOpen = resolve })
+              }
+              return Promise.resolve({})
+            })
+            const client = new AgentAcpClient(core as never)
+            const pending = client.openStream('ses-1', () => undefined, () => {
+              throw new TypeError('callback crashed')
+            })
+            core.emit('agent.acp.stream.closed', { streamId: openedStreamId, reason: 'failed' })
+            resolveOpen({ opened: true })
+            await pending
+            await Promise.resolve()
+            await Promise.resolve()
+            expect(errorSpy).toHaveBeenCalledWith('[dsh-remote] event handler error:', 'TypeError')
+          } finally {
+            errorSpy.mockRestore()
+          }
+        },
+      },
+      {
+        name: 'does not invoke deferred onClosed when stream.open RPC rejects',
+        run: async () => {
+          let rejectOpen!: (error: Error) => void
+          let openedStreamId = ''
+          const core = createStreamCore((method, params) => {
+            if (method === 'agent.acp.stream.open') {
+              openedStreamId = (params as { streamId: string }).streamId
+              return new Promise((_, reject) => { rejectOpen = reject })
+            }
+            return Promise.resolve({})
+          })
+          const client = new AgentAcpClient(core as never)
+          const closed: unknown[] = []
+          const pending = client.openStream('ses-1', () => undefined, data => closed.push(data))
+          core.emit('agent.acp.stream.closed', { streamId: openedStreamId, reason: 'failed' })
+          rejectOpen(new Error('OPEN_FAILED'))
+          await expect(pending).rejects.toThrow('OPEN_FAILED')
+          await Promise.resolve()
+          expect(closed).toEqual([])
+        },
+      },
+      {
+        name: 'rejects with TRANSPORT_CLOSED if core closed before openStream RPC resolved',
+        run: async () => {
+          let resolveOpen!: (value: unknown) => void
+          const core = createStreamCore(method => (
+            method === 'agent.acp.stream.open'
+              ? new Promise(resolve => { resolveOpen = resolve })
+              : Promise.resolve({})
+          ))
+          const client = new AgentAcpClient(core as never)
+          const closed: unknown[] = []
+          const pending = client.openStream('ses-1', () => undefined, data => closed.push(data))
+          core.drop(new Error('socket dropped'))
+          resolveOpen({ opened: true })
+          await expect(pending).rejects.toMatchObject({ code: 'TRANSPORT_CLOSED' })
+          await Promise.resolve()
+          expect(closed).toEqual([])
+        },
+      },
+      {
+        name: 'negotiates ACP history pagination and validates canonical base64 transfer chunks',
+        run: async () => {
+          const models = {
+            current: { provider: 'antigravity', model: 'gemini' },
+            groups: [{ id: 'antigravity', name: 'Antigravity', models: [{ id: 'gemini', name: 'Gemini' }] }],
+            routable: true,
+            failures: [],
+          }
+          const sentChunks: Array<Record<string, unknown>> = []
+          const rpc = vi.fn(async (method: string, params: unknown) => {
+            if (method === 'agent.acp.transfer.chunk') {
+              const raw = (params as { data: string }).data
+              sentChunks.push(JSON.parse(Buffer.from(raw, 'base64').toString('utf8')) as Record<string, unknown>)
+            }
+            if (method === 'agent.acp.transfer.open') return {}
+            if (method === 'agent.acp.transfer.commit') {
+              return { kind: 'inline', response: { events: [], hasMore: true, oldestSeq: 42, models } }
+            }
+            return {}
+          })
+          const legacyClient = new AgentAcpClient({ rpc } as never, ['agent.acp.v1'])
+          expect(legacyClient.supportsHistoryPagination()).toBe(false)
+          await legacyClient.loadSessionDetails('ses-1', 'antigravity', undefined, { beforeSeq: 100, maxMessages: 60 })
+          expect(sentChunks[0]).toEqual({
+            method: 'dsh/sessionHistory',
+            params: { sessionId: 'ses-1', backend: 'antigravity' },
+          })
+
+          const pagedClient = new AgentAcpClient({ rpc } as never, ['agent.acp.v1', 'agent.acp.history.page.v1'])
+          expect(pagedClient.supportsHistoryPagination()).toBe(true)
+          const page = await pagedClient.loadSessionDetails('ses-1', 'antigravity', undefined, { beforeSeq: 100, maxMessages: 60 })
+          expect(sentChunks[1]).toEqual({
+            method: 'dsh/sessionHistory',
+            params: { sessionId: 'ses-1', backend: 'antigravity', beforeSeq: 100, maxMessages: 60 },
+          })
+          expect(page).toMatchObject({ events: [], hasMore: true, oldestSeq: 42, models })
+
+          let nonCanonicalTransferId = ''
+          const nonCanonicalRpc = vi.fn(async (method: string, params: unknown) => {
+            if (method === 'agent.acp.transfer.open') nonCanonicalTransferId = (params as { transferId: string }).transferId
+            if (method === 'agent.acp.transfer.commit') return { kind: 'chunked', transferId: nonCanonicalTransferId, totalBytes: 1, totalChunks: 1 }
+            if (method === 'agent.acp.transfer.read') return { transferId: nonCanonicalTransferId, index: 0, data: 'AB==' }
+            return {}
+          })
+          const nonCanonicalClient = new AgentAcpClient({ rpc: nonCanonicalRpc } as never, ['agent.acp.history.page.v1'])
+          await expect(nonCanonicalClient.loadSessionDetails('ses-1', 'antigravity')).rejects.toMatchObject({
+            code: 'INVALID_RESPONSE',
+            message: 'Invalid ACP transfer chunk.',
+          })
+        },
+      },
+    ])
   })
 })

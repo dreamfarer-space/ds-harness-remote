@@ -35,7 +35,10 @@ const KEYS = {
   quickPromptActionMode: 'dshremote.quick-prompt-action-mode.v1',
   busySendMode: 'dshremote.busy-send-mode.v1',
   compactHistory: 'dshremote.compact-history.v1',
+  memberShortcutScopes: 'dshremote.member-shortcut-scopes.v1',
+  membershipLinkHiddenUntil: 'dshremote.membership-link-hidden.v1',
   statusBarVisible: 'dshremote.status-bar-visible.v1',
+  hostConnectionExpanded: 'dshremote.host-connection-expanded.v1',
   defaultPermissionPreset: 'dshremote.default-permission-preset.v1',
   collapsedWorkspaces: 'dshremote.collapsed-workspaces.v1',
   hostSessionsDrawer: 'dshremote.host-sessions-drawer.v1',
@@ -60,9 +63,9 @@ export async function saveServerConfig(config: ServerConfig): Promise<void> {
 }
 
 export async function loadOrCreateIdentity(): Promise<DeviceIdentity> {
-  const platform = Platform.OS === 'ios' ? 'ios' : 'android'
   const stored = await readJson<DeviceIdentity>(KEYS.identity)
   if (stored !== undefined) {
+    const platform = Platform.OS === 'ios' ? 'ios' : 'android'
     // Repair identities created when the shared mobile client assumed Android.
     // Keep the device ID and keys so existing credentials remain valid.
     if (stored.platform !== platform) {
@@ -72,6 +75,11 @@ export async function loadOrCreateIdentity(): Promise<DeviceIdentity> {
     return stored
   }
 
+  return createDeviceIdentity()
+}
+
+export async function createDeviceIdentity(): Promise<DeviceIdentity> {
+  const platform = Platform.OS === 'ios' ? 'ios' : 'android'
   const keyPair = generateKeyPair(Crypto.getRandomBytes(32))
   const model = Device.modelName?.trim()
   const appId = Application.applicationId
@@ -131,6 +139,20 @@ export async function loadLastConnectedDeviceId(): Promise<string | undefined> {
     : undefined
 }
 
+async function gatewayStorageKey(scope: string): Promise<string> {
+  return 'dshremote.gateway.v1.' + await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, scope)
+}
+
+export async function loadHostGateway(scope: string): Promise<string | null> {
+  return SecureStore.getItemAsync(await gatewayStorageKey(scope), secureOptions)
+}
+
+export async function saveHostGateway(scope: string, origin: string | null): Promise<void> {
+  const key = await gatewayStorageKey(scope)
+  if (origin === null) await SecureStore.deleteItemAsync(key, secureOptions)
+  else await SecureStore.setItemAsync(key, origin, secureOptions)
+}
+
 export async function saveLastConnectedDeviceId(deviceId: string): Promise<void> {
   const trimmed = deviceId.trim()
   if (trimmed === '') return
@@ -185,6 +207,32 @@ export async function saveLanguagePreference(value: LanguagePreference): Promise
   await writeJson(KEYS.languagePreference, { value })
 }
 
+export async function loadMemberShortcutScopes(): Promise<string[]> {
+  const scopes = await readJson<unknown>(KEYS.memberShortcutScopes)
+  return Array.isArray(scopes) ? scopes.filter((scope): scope is string => typeof scope === 'string') : []
+}
+
+export async function saveMemberShortcutScopes(scopes: string[]): Promise<void> {
+  await writeJson(KEYS.memberShortcutScopes, scopes)
+}
+
+export const MEMBERSHIP_LINK_HIDE_MS = 3 * 24 * 60 * 60 * 1000
+
+export async function loadMembershipLinkHiddenUntil(): Promise<number> {
+  const stored = await readJson<unknown>(KEYS.membershipLinkHiddenUntil)
+  if (stored === true) {
+    // Older versions stored a permanent dismissal without a timestamp.
+    const until = Date.now() + MEMBERSHIP_LINK_HIDE_MS
+    await saveMembershipLinkHiddenUntil(until)
+    return until
+  }
+  return typeof stored === 'number' && Number.isSafeInteger(stored) && stored > Date.now() ? stored : 0
+}
+
+export async function saveMembershipLinkHiddenUntil(until: number): Promise<void> {
+  await writeJson(KEYS.membershipLinkHiddenUntil, until)
+}
+
 export async function loadStatusBarVisible(): Promise<boolean> {
   const stored = await readJson<{ value: unknown }>(KEYS.statusBarVisible)
   return typeof stored?.value === 'boolean' ? stored.value : true
@@ -192,6 +240,19 @@ export async function loadStatusBarVisible(): Promise<boolean> {
 
 export async function saveStatusBarVisible(value: boolean): Promise<void> {
   await writeJson(KEYS.statusBarVisible, { value })
+}
+
+let hostConnectionWrite = Promise.resolve()
+
+export async function loadHostConnectionExpanded(): Promise<boolean> {
+  await hostConnectionWrite
+  return (await readJson<unknown>(KEYS.hostConnectionExpanded)) !== false
+}
+
+export function saveHostConnectionExpanded(expanded: boolean): Promise<void> {
+  const write = hostConnectionWrite.then(() => writeJson(KEYS.hostConnectionExpanded, expanded))
+  hostConnectionWrite = write.catch(() => undefined)
+  return write
 }
 
 export async function loadThemePreference(): Promise<ThemePreference> {
@@ -364,7 +425,7 @@ export function saveHostSessionsDrawerPreferences(
 export async function loadWorkspaceBackend(deviceId: string): Promise<AgentBackend | undefined> {
   const stored = await readJson<{ byDevice?: Record<string, unknown> }>(KEYS.workspaceBackends)
   const value = stored?.byDevice?.[deviceId]
-  return value === 'harness' || value === 'codex' || value === 'cursor' || value === 'antigravity' || value === 'pi' || value === 'opencode' || value === 'claude' || value === 'hermes' ? value : undefined
+  return value === 'harness' || value === 'codex' || value === 'cursor' || value === 'antigravity' || value === 'pi' || value === 'opencode' || value === 'claude' || value === 'hermes' || value === 'kimi' ? value : undefined
 }
 
 let workspaceBackendsWrite = Promise.resolve()
@@ -483,7 +544,7 @@ function workspaceShortcut(value: unknown): WorkspaceShortcut | undefined {
 
 function agentBackend(value: unknown): AgentBackend {
   return value === 'harness' || value === 'codex' || value === 'cursor' || value === 'antigravity'
-    || value === 'pi' || value === 'opencode' || value === 'claude' || value === 'hermes'
+    || value === 'pi' || value === 'opencode' || value === 'claude' || value === 'hermes' || value === 'kimi'
     ? value
     : 'harness'
 }

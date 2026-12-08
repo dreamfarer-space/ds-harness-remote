@@ -59,8 +59,8 @@ elif [[ "$os" = Linux && -x "$DSH_INSTALL_ROOT/bin/dsh" ]]; then
 elif [[ "$os" = Linux ]]; then
   for prerequisite in curl tar sha256sum; do command -v "$prerequisite" >/dev/null || fail "Required command missing: $prerequisite"; done
   case "$(uname -m)" in
-    x86_64) arch=x64; sha=d57d6c28a35785f58f33899a0aa0bfc83f7a8ef4448b6cf3f7d0961efc7b9189 ;;
-    aarch64|arm64) arch=arm64; sha=dab232a90169737a48149149dd6707e7fdcbaefbaa94b4871047a38e93db947f ;;
+    x86_64) arch=x64; sha=061ec3e3062115705b56b51fa9cc330ab50d34b6969387d4e4b1a50c6809acc2 ;;
+    aarch64|arm64) arch=arm64; sha=261af2af250dfd7e9f25cf151d1b2713a0adf8f10a9ad116c4947f68627affe8 ;;
     *) fail 'Private Node bootstrap supports Linux x64 and arm64 only.' ;;
   esac
   version=${DSH_VERSION:-latest}
@@ -69,9 +69,9 @@ elif [[ "$os" = Linux ]]; then
   mkdir -p "$DSH_INSTALL_ROOT/bin"
   chmod 755 "$DSH_INSTALL_ROOT" "$DSH_INSTALL_ROOT/bin"
   runtime=$(mktemp -d "$DSH_INSTALL_ROOT/runtime.XXXXXXXX")
-  say 'Installing private Node.js 24.9.0, Harness and pnpm (system runtime is unchanged).'
+  say 'Installing private Node.js 24.22.3, Harness and pnpm (system runtime is unchanged).'
   archive=$runtime/node.tar.gz
-  curl --fail --location --proto '=https' --tlsv1.2 --output "$archive" "https://nodejs.org/dist/v24.9.0/node-v24.9.0-linux-${arch}.tar.gz"
+  curl --fail --location --proto '=https' --tlsv1.2 --output "$archive" "https://nodejs.org/dist/v24.22.3/node-v24.22.3-linux-${arch}.tar.gz"
   printf '%s  %s\n' "$sha" "$archive" | sha256sum --check --status || fail 'Node archive checksum mismatch.'
   mkdir "$runtime/node"
   tar -xzf "$archive" --strip-components=1 -C "$runtime/node"
@@ -144,9 +144,7 @@ function abort(message) { const error = new Error(message); error.installerSafe 
   const entry = pkg.exports?.['.']?.import || pkg.main;
   if (typeof entry !== 'string') abort('Remote package has no import entry');
   const remote = await import(pathToFileURL(path.resolve(path.dirname(pkgPath), entry)).href);
-  const pluginReq = createRequire(pkgPath);
-  const cordisReq = createRequire(pluginReq.resolve('@deepseek-ai/cordis/package.json'));
-  const includeReq = createRequire(cordisReq.resolve('@deepseek-ai/cordis-plugin-include/package.json'));
+  const includeReq = createRequire(req.resolve('@deepseek-ai/cordis-plugin-include/package.json'));
   const yaml = includeReq('js-yaml');
   class Expression { constructor(source) { this.source = source; } }
   const schema = yaml.DEFAULT_SCHEMA.extend([new yaml.Type('tag:yaml.org,2002:js', {kind:'scalar', construct: source => new Expression(source)})]);
@@ -188,18 +186,21 @@ function abort(message) { const error = new Error(message); error.installerSafe 
     const identity = await new remote.IdentityStore({directory}).loadOrCreate(config.deviceName);
     const store = new remote.ServerCredentialStore(directory);
     if(typeof store.withRefreshLock !== 'function') abort('Remote version lacks credential locking');
-    await store.withRefreshLock(async () => {
+    const shouldAuthorize = await store.withRefreshLock(async () => {
       let credentialsExist = false;
       try { fs.lstatSync(store.path); credentialsExist = true; } catch(error) { if(error.code !== 'ENOENT') throw error; }
       if (credentialsExist) {
         if(token) abort('Host credentials already exist; stop Harness and sign out before registering again');
         if(!await store.load(config.serverUrl, identity.deviceId)) abort('Existing credentials do not match this Host identity');
-        process.stdout.write('Existing Host credentials preserved.\n'); return;
+        process.stdout.write('Existing Host credentials preserved.\n'); return false;
       }
-      if(!token) { process.stdout.write('No Token supplied; sign in using Remote before expecting Host connectivity.\n'); return; }
-      await new remote.HostServerApi(config.serverUrl, store).authorizeHostWithCode(identity, token);
-      process.stdout.write('Host registration completed.\n');
+      if(!token) { process.stdout.write('No Token supplied; sign in using Remote before expecting Host connectivity.\n'); return false; }
+      return true;
     });
+    if (!shouldAuthorize) return;
+    // HostServerApi takes the credential lock when it saves tokens.
+    await new remote.HostServerApi(config.serverUrl, store).authorizeHostWithCode(identity, token);
+    process.stdout.write('Host registration completed.\n');
     return;
   }
   if (mode !== 'service') abort('Invalid helper mode');

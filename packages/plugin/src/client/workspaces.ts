@@ -1,4 +1,5 @@
 import { useAccountVerification } from './account-verification.js'
+import { isNonRetryableControlError } from './control-result.js'
 import { mountAccountEntry } from './account-entry.js'
 import { watchFooterLane, type FooterForm } from './footer-lane.js'
 import { createHostPairingPanel } from './pairing.js'
@@ -122,6 +123,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
     const [opencodeWorkspaces, setOpencodeWorkspaces] = React.useState<CursorWorkspaceView[]>([])
     const [claudeWorkspaces, setClaudeWorkspaces] = React.useState<CursorWorkspaceView[]>([])
     const [hermesWorkspaces, setHermesWorkspaces] = React.useState<CursorWorkspaceView[]>([])
+    const [kimiWorkspaces, setKimiWorkspaces] = React.useState<CursorWorkspaceView[]>([])
     const [customAcpWorkspaces, setCustomAcpWorkspaces] = React.useState<Record<string, CursorWorkspaceView[]>>({})
     const [workspaceBackend, setWorkspaceBackend] = React.useState<string>('harness')
     const [codexWorkspaceId, setCodexWorkspaceId] = React.useState<string | undefined>(undefined)
@@ -131,9 +133,11 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
     const [opencodeWorkspaceId, setOpencodeWorkspaceId] = React.useState<string | undefined>(undefined)
     const [claudeWorkspaceId, setClaudeWorkspaceId] = React.useState<string | undefined>(undefined)
     const [hermesWorkspaceId, setHermesWorkspaceId] = React.useState<string | undefined>(undefined)
+    const [kimiWorkspaceId, setKimiWorkspaceId] = React.useState<string | undefined>(undefined)
     const [customAcpWorkspaceIds, setCustomAcpWorkspaceIds] = React.useState<Record<string, string | undefined>>({})
     const [directory, setDirectory] = React.useState<RemoteDirectoryListing | undefined>(undefined)
     const [path, setPath] = React.useState('')
+    const [previewPath, setPreviewPath] = React.useState<string | undefined>(undefined)
     const [addingWorkspace, setAddingWorkspace] = React.useState(false)
     const [showAllWorkspaces, setShowAllWorkspaces] = React.useState(false)
     const [showAllCodexWorkspaces, setShowAllCodexWorkspaces] = React.useState(false)
@@ -146,6 +150,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
     const [showAllOpencodeWorkspaces, setShowAllOpencodeWorkspaces] = React.useState(false)
     const [showAllClaudeWorkspaces, setShowAllClaudeWorkspaces] = React.useState(false)
     const [showAllHermesWorkspaces, setShowAllHermesWorkspaces] = React.useState(false)
+    const [showAllKimiWorkspaces, setShowAllKimiWorkspaces] = React.useState(false)
     const [showAllCustomAcpWorkspaces, setShowAllCustomAcpWorkspaces] = React.useState<Record<string, boolean>>({})
     const workspaceListId = 'dsh-remote-workspace-list'
     const codexWorkspaceHeadingId = 'dsh-remote-codex-workspace-heading'
@@ -157,11 +162,13 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
     const opencodeWorkspaceHeadingId = 'dsh-remote-opencode-workspace-heading'
     const claudeWorkspaceHeadingId = 'dsh-remote-claude-workspace-heading'
     const hermesWorkspaceHeadingId = 'dsh-remote-hermes-workspace-heading'
+    const kimiWorkspaceHeadingId = 'dsh-remote-kimi-workspace-heading'
     const antigravityWorkspaceListId = 'dsh-remote-antigravity-workspace-list'
     const piWorkspaceListId = 'dsh-remote-pi-workspace-list'
     const opencodeWorkspaceListId = 'dsh-remote-opencode-workspace-list'
     const claudeWorkspaceListId = 'dsh-remote-claude-workspace-list'
     const hermesWorkspaceListId = 'dsh-remote-hermes-workspace-list'
+    const kimiWorkspaceListId = 'dsh-remote-kimi-workspace-list'
     const [busy, setBusy] = React.useState(false)
     const [refreshingHosts, setRefreshingHosts] = React.useState(false)
     // Remain undecided until local credentials or an explicit auth rejection
@@ -185,6 +192,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
     const [qrSession, setQrSession] = React.useState<OAuthQrSession | undefined>(undefined)
     const [qrImage, setQrImage] = React.useState<string | undefined>(undefined)
     const [qrExpired, setQrExpired] = React.useState(false)
+    const [qrFailed, setQrFailed] = React.useState(false)
     const [hostEmail, setHostEmail] = React.useState('')
     const [hostPassword, setHostPassword] = React.useState('')
     const [hostRegistrationCode, setHostRegistrationCode] = React.useState('')
@@ -212,6 +220,10 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
       if (!open) {
         setDevicesOpen(false)
         qrFlowRun.current += 1
+        setQrSession(undefined)
+        setQrImage(undefined)
+        setQrExpired(false)
+        setQrFailed(false)
         setBusy(false)
       }
     }, [open])
@@ -278,6 +290,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
       setBusy(true)
       setError(undefined)
       setQrExpired(false)
+      setQrFailed(false)
       try {
         const session = await props.control<OAuthQrSession>('client.account.qr.start', { provider })
         const image = await QRCode.toDataURL(session.scanUrl, {
@@ -289,7 +302,10 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
         setQrSession(session)
         setQrImage(image)
       } catch (reason) {
-        if (run === qrFlowRun.current) setError(messageOf(reason, t))
+        if (run === qrFlowRun.current) {
+          setQrFailed(true)
+          setError(messageOf(reason, t))
+        }
       } finally {
         if (run === qrFlowRun.current) setBusy(false)
       }
@@ -304,6 +320,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
       setQrSession(undefined)
       setQrImage(undefined)
       setQrExpired(false)
+      setQrFailed(false)
       setOAuthProviders([])
       setProvidersLoading(true)
       setProvidersFailed(false)
@@ -330,13 +347,13 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
     }, [open, needsAuthorization, status?.serverUrl, props.preferredQrProvider, providerReload, savingServer, serverDirty])
 
     React.useEffect(() => {
-      if (!open || !needsAuthorization || savingServer || serverDirty || providersLoading || loginMethod === 'password'
-        || !oauthProviders.some(item => `oauth:${item.id}` === loginMethod) || qrSession !== undefined || qrExpired) return
+      if (!open || !needsAuthorization || savingServer || serverDirty || providersLoading || !loginMethod.startsWith('oauth:')
+        || !oauthProviders.some(item => `oauth:${item.id}` === loginMethod) || qrSession !== undefined || qrExpired || qrFailed) return
       void startQrLogin(loginMethod.slice(6))
-    }, [open, needsAuthorization, providersLoading, oauthProviders, loginMethod, qrSession, qrExpired, savingServer, serverDirty])
+    }, [open, needsAuthorization, providersLoading, oauthProviders, loginMethod, qrSession, qrExpired, qrFailed, savingServer, serverDirty])
 
     React.useEffect(() => {
-      if (!open || savingServer || serverDirty || loginMethod === 'password' || qrSession === undefined) return
+      if (!open || !needsAuthorization || savingServer || serverDirty || !loginMethod.startsWith('oauth:') || qrSession === undefined) return
       let active = true
       let polling = false
       let settled = false
@@ -353,18 +370,29 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
             setBusy(true)
             setError(undefined)
             setQrExpired(false)
+            setQrFailed(false)
+            setNeedsAuthorization(false)
             try {
-              const [nextDevices, nextStatus] = await Promise.all([
-                props.control<RemoteDevice[]>('devices'),
+              const [statusResult, devicesResult] = await Promise.allSettled([
                 props.control<RemoteStatus>('status'),
+                props.control<RemoteDevice[]>('devices'),
               ])
               if (active && run === qrFlowRun.current) {
-                setDevices(nextDevices)
-                setStatus(nextStatus)
-                setNeedsAuthorization(false)
+                if (statusResult.status === 'fulfilled') setStatus(statusResult.value)
+                if (devicesResult.status === 'fulfilled') {
+                  setDevices(devicesResult.value)
+                  setDiscoveryUnavailable(false)
+                } else {
+                  const reason = devicesResult.reason
+                  const code = typeof reason === 'object' && reason !== null && 'code' in reason
+                    ? String((reason as { code: unknown }).code) : ''
+                  if (code === 'CONNECTION_FAILED' || messageOf(reason, t) === t('serverUnavailableError')) {
+                    setDiscoveryUnavailable(true)
+                  } else {
+                    setError(connectionErrorMessageFor(reason, t))
+                  }
+                }
               }
-            } catch (reason) {
-              if (active && run === qrFlowRun.current) setError(connectionErrorMessageFor(reason, t))
             } finally {
               if (run === qrFlowRun.current) {
                 setQrSession(undefined)
@@ -380,7 +408,15 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
             setQrImage(undefined)
           }
         }).catch(reason => {
-          if (active && !settled && run === qrFlowRun.current) setError(messageOf(reason, t))
+          if (!active || settled || run !== qrFlowRun.current) return
+          if (isNonRetryableControlError(reason)) {
+            settled = true
+            if (timer !== undefined) window.clearInterval(timer)
+            setQrFailed(true)
+            setQrSession(undefined)
+            setQrImage(undefined)
+          }
+          setError(messageOf(reason, t))
         }).finally(() => {
           polling = false
         })
@@ -401,6 +437,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
       setQrSession(undefined)
       setQrImage(undefined)
       setQrExpired(false)
+      setQrFailed(false)
       setError(undefined)
     }
 
@@ -430,6 +467,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
       setOpencodeWorkspaces([])
       setClaudeWorkspaces([])
       setHermesWorkspaces([])
+      setKimiWorkspaces([])
       setCustomAcpWorkspaces({})
       setShowAllWorkspaces(false)
       setShowAllCodexWorkspaces(false)
@@ -439,6 +477,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
       setShowAllOpencodeWorkspaces(false)
       setShowAllClaudeWorkspaces(false)
       setShowAllHermesWorkspaces(false)
+      setShowAllKimiWorkspaces(false)
       setShowAllCustomAcpWorkspaces({})
       try {
         const result = await runConnectHostProgress(
@@ -460,7 +499,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
             // together keeps an unavailable or slow ACP backend from delaying
             // CodeX discovery and the picker transition.
             const [nextCodexWorkspaces, nextCursorWorkspaces, nextAntigravityWorkspaces,
-              nextPiWorkspaces, nextOpencodeWorkspaces, nextClaudeWorkspaces, nextHermesWorkspaces, nextStatus] = await Promise.all([
+              nextPiWorkspaces, nextOpencodeWorkspaces, nextClaudeWorkspaces, nextHermesWorkspaces, nextKimiWorkspaces, nextStatus] = await Promise.all([
               props.control<CodexWorkspaceView[]>('codex.workspaces.list', { targetDeviceId: host.deviceId }).catch(() => []),
               props.control<CursorWorkspaceView[]>('cursor.workspaces.list', { targetDeviceId: host.deviceId }).catch(() => []),
               props.control<CursorWorkspaceView[]>('antigravity.workspaces.list', { targetDeviceId: host.deviceId }).catch(() => []),
@@ -468,9 +507,10 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
               props.control<CursorWorkspaceView[]>('opencode.workspaces.list', { targetDeviceId: host.deviceId }).catch(() => []),
               props.control<CursorWorkspaceView[]>('claude.workspaces.list', { targetDeviceId: host.deviceId }).catch(() => []),
               props.control<CursorWorkspaceView[]>('hermes.workspaces.list', { targetDeviceId: host.deviceId }).catch(() => []),
+              props.control<CursorWorkspaceView[]>('kimi.workspaces.list', { targetDeviceId: host.deviceId }).catch(() => []),
               props.control<RemoteStatus>('status').catch(() => undefined),
             ])
-            const builtinIds = new Set(['harness', 'codex', 'cursor', 'antigravity', 'pi', 'opencode', 'claude', 'hermes'])
+            const builtinIds = new Set(['harness', 'codex', 'cursor', 'antigravity', 'pi', 'opencode', 'claude', 'hermes', 'kimi'])
             const customTypes = (nextStatus?.remoteFeatures?.workspaceTypes ?? []).filter(w => w.available && !builtinIds.has(w.id))
             const nextCustomEntries = await Promise.all(customTypes.map(async wt => {
               const items = await props.control<CursorWorkspaceView[]>('acp.workspaces.list', { targetDeviceId: host.deviceId, backend: wt.id }).catch(() => [])
@@ -486,6 +526,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
               opencodeWorkspaces: nextOpencodeWorkspaces,
               claudeWorkspaces: nextClaudeWorkspaces,
               hermesWorkspaces: nextHermesWorkspaces,
+              kimiWorkspaces: nextKimiWorkspaces,
               customAcpWorkspaces: Object.fromEntries(nextCustomEntries),
               status: nextStatus,
             }
@@ -500,6 +541,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
         setOpencodeWorkspaces(result.opencodeWorkspaces)
         setClaudeWorkspaces(result.claudeWorkspaces)
         setHermesWorkspaces(result.hermesWorkspaces)
+        setKimiWorkspaces(result.kimiWorkspaces)
         setCustomAcpWorkspaces(result.customAcpWorkspaces)
         setWorkspaceBackend('harness')
         setCodexWorkspaceId(undefined)
@@ -509,6 +551,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
         setOpencodeWorkspaceId(undefined)
         setClaudeWorkspaceId(undefined)
         setHermesWorkspaceId(undefined)
+        setKimiWorkspaceId(undefined)
         setCustomAcpWorkspaceIds({})
         setSelectedHost(host)
         setPath('')
@@ -524,8 +567,24 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
       }
     }
 
+    React.useEffect(() => {
+      const targetDeviceId = selectedHost?.deviceId
+      if (!addingWorkspace || !previewPath || !targetDeviceId || busy) return
+      let active = true
+      const timer = window.setTimeout(() => {
+        void props.control<RemoteDirectoryListing>('directory.list', { targetDeviceId, path: previewPath }).then(listing => {
+          if (active) setDirectory(listing)
+        }).catch(() => {
+          // A typed path may be incomplete or name a directory the user intends to create.
+          if (active) setDirectory(undefined)
+        })
+      }, 350)
+      return () => { active = false; window.clearTimeout(timer) }
+    }, [addingWorkspace, previewPath, selectedHost?.deviceId, busy, props.control])
+
     const browseDirectory = async (nextPath?: string): Promise<void> => {
       if (selectedHost === undefined) return
+      setPreviewPath(undefined)
       setBusy(true)
       setError(undefined)
       try {
@@ -541,6 +600,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
         setOpencodeWorkspaceId(undefined)
         setClaudeWorkspaceId(undefined)
         setHermesWorkspaceId(undefined)
+        setKimiWorkspaceId(undefined)
         setCustomAcpWorkspaceIds({})
         setPath(listing.path)
       } catch (reason) {
@@ -560,6 +620,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
       setOpencodeWorkspaceId(undefined)
       setClaudeWorkspaceId(undefined)
       setHermesWorkspaceId(undefined)
+      setKimiWorkspaceId(undefined)
       setCustomAcpWorkspaceIds({})
       setShowAllWorkspaces(false)
       setShowAllCodexWorkspaces(false)
@@ -569,6 +630,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
       setShowAllOpencodeWorkspaces(false)
       setShowAllClaudeWorkspaces(false)
       setShowAllHermesWorkspaces(false)
+      setShowAllKimiWorkspaces(false)
       setShowAllCustomAcpWorkspaces({})
       setDirectory(undefined)
       setPath('')
@@ -585,6 +647,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
       setOpencodeWorkspaceId(undefined)
       setClaudeWorkspaceId(undefined)
       setHermesWorkspaceId(undefined)
+      setKimiWorkspaceId(undefined)
       setCustomAcpWorkspaceIds({})
       setDirectory(undefined)
       setPath('')
@@ -615,6 +678,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
           setOpencodeWorkspaces([])
           setClaudeWorkspaces([])
           setHermesWorkspaces([])
+          setKimiWorkspaces([])
           setShowAllWorkspaces(false)
           setShowAllCodexWorkspaces(false)
           setShowAllCursorWorkspaces(false)
@@ -623,6 +687,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
           setShowAllOpencodeWorkspaces(false)
           setShowAllClaudeWorkspaces(false)
           setShowAllHermesWorkspaces(false)
+          setShowAllKimiWorkspaces(false)
           setWorkspaceBackend('harness')
           setCodexWorkspaceId(undefined)
           setCursorWorkspaceId(undefined)
@@ -631,6 +696,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
           setOpencodeWorkspaceId(undefined)
           setClaudeWorkspaceId(undefined)
           setHermesWorkspaceId(undefined)
+          setKimiWorkspaceId(undefined)
           setPath('')
           setAddingWorkspace(false)
           setDirectory(undefined)
@@ -658,6 +724,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
           setOpencodeWorkspaces([])
           setClaudeWorkspaces([])
           setHermesWorkspaces([])
+          setKimiWorkspaces([])
           setShowAllWorkspaces(false)
           setShowAllCodexWorkspaces(false)
           setShowAllCursorWorkspaces(false)
@@ -666,6 +733,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
           setShowAllOpencodeWorkspaces(false)
           setShowAllClaudeWorkspaces(false)
           setShowAllHermesWorkspaces(false)
+          setShowAllKimiWorkspaces(false)
           setWorkspaceBackend('harness')
           setCodexWorkspaceId(undefined)
           setCursorWorkspaceId(undefined)
@@ -674,6 +742,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
           setOpencodeWorkspaceId(undefined)
           setClaudeWorkspaceId(undefined)
           setHermesWorkspaceId(undefined)
+          setKimiWorkspaceId(undefined)
           setPath('')
           setAddingWorkspace(false)
           setDirectory(undefined)
@@ -705,6 +774,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
               setOpencodeWorkspaces([])
               setClaudeWorkspaces([])
               setHermesWorkspaces([])
+              setKimiWorkspaces([])
               setShowAllWorkspaces(false)
               setShowAllCodexWorkspaces(false)
               setShowAllCursorWorkspaces(false)
@@ -713,6 +783,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
               setShowAllOpencodeWorkspaces(false)
               setShowAllClaudeWorkspaces(false)
               setShowAllHermesWorkspaces(false)
+              setShowAllKimiWorkspaces(false)
               setWorkspaceBackend('harness')
               setCodexWorkspaceId(undefined)
               setCursorWorkspaceId(undefined)
@@ -721,6 +792,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
               setOpencodeWorkspaceId(undefined)
               setClaudeWorkspaceId(undefined)
               setHermesWorkspaceId(undefined)
+              setKimiWorkspaceId(undefined)
               setPath('')
               setAddingWorkspace(false)
               setDirectory(undefined)
@@ -742,6 +814,8 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
                 .then(w => setClaudeWorkspaces(w)).catch(() => undefined)
               void props.control<CursorWorkspaceView[]>('hermes.workspaces.list', { targetDeviceId: nextSelectedHost.deviceId })
                 .then(w => setHermesWorkspaces(w)).catch(() => undefined)
+              void props.control<CursorWorkspaceView[]>('kimi.workspaces.list', { targetDeviceId: nextSelectedHost.deviceId })
+                .then(w => setKimiWorkspaces(w)).catch(() => undefined)
             }
           }
         } catch (reason) {
@@ -762,6 +836,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
             setOpencodeWorkspaces([])
             setClaudeWorkspaces([])
             setHermesWorkspaces([])
+            setKimiWorkspaces([])
             setShowAllWorkspaces(false)
             setShowAllCodexWorkspaces(false)
             setShowAllCursorWorkspaces(false)
@@ -770,6 +845,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
             setShowAllOpencodeWorkspaces(false)
             setShowAllClaudeWorkspaces(false)
             setShowAllHermesWorkspaces(false)
+            setShowAllKimiWorkspaces(false)
             setWorkspaceBackend('harness')
             setCodexWorkspaceId(undefined)
             setCursorWorkspaceId(undefined)
@@ -778,6 +854,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
             setOpencodeWorkspaceId(undefined)
             setClaudeWorkspaceId(undefined)
             setHermesWorkspaceId(undefined)
+            setKimiWorkspaceId(undefined)
             setPath('')
             setAddingWorkspace(false)
             setDirectory(undefined)
@@ -805,6 +882,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
       setShowAllOpencodeWorkspaces(false)
       setShowAllClaudeWorkspaces(false)
       setShowAllHermesWorkspaces(false)
+      setShowAllKimiWorkspaces(false)
       setOpen(true)
       await refreshRemote()
     }
@@ -840,6 +918,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
       setOpencodeWorkspaces([])
       setClaudeWorkspaces([])
       setHermesWorkspaces([])
+      setKimiWorkspaces([])
       setShowAllWorkspaces(false)
       setShowAllCodexWorkspaces(false)
       setShowAllCursorWorkspaces(false)
@@ -848,6 +927,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
       setShowAllOpencodeWorkspaces(false)
       setShowAllClaudeWorkspaces(false)
       setShowAllHermesWorkspaces(false)
+      setShowAllKimiWorkspaces(false)
       setWorkspaceBackend('harness')
       setCodexWorkspaceId(undefined)
       setCursorWorkspaceId(undefined)
@@ -856,6 +936,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
       setOpencodeWorkspaceId(undefined)
       setClaudeWorkspaceId(undefined)
       setHermesWorkspaceId(undefined)
+      setKimiWorkspaceId(undefined)
       setDirectory(undefined)
       setPath('')
       setAddingWorkspace(false)
@@ -868,6 +949,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
       setQrSession(undefined)
       setQrImage(undefined)
       setQrExpired(false)
+      setQrFailed(false)
       setOAuthProviders([])
       setPairingServerUrl(undefined)
       setProvidersFailed(false)
@@ -1001,6 +1083,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
         setOpencodeWorkspaces([])
         setClaudeWorkspaces([])
         setHermesWorkspaces([])
+        setKimiWorkspaces([])
         setDirectory(undefined)
         setPath('')
         setPassword('')
@@ -1009,6 +1092,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
         setQrSession(undefined)
         setQrImage(undefined)
         setQrExpired(false)
+        setQrFailed(false)
         setStatus(await props.control<RemoteStatus>('status'))
       } catch (reason) {
         setError(messageOf(reason, t))
@@ -1042,6 +1126,9 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
       const targetHermesWorkspaceId = selection?.backend === 'hermes'
         ? selection.workspaceId
         : selection === undefined ? hermesWorkspaceId : undefined
+      const targetKimiWorkspaceId = selection?.backend === 'kimi'
+        ? selection.workspaceId
+        : selection === undefined ? kimiWorkspaceId : undefined
       const createWorkspace = selection === undefined && addingWorkspace
       if (selectedHost === undefined
         || targetPath === ''
@@ -1065,9 +1152,9 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
             ? (() => {
               const workspaceId = ({ cursor: targetCursorWorkspaceId, antigravity: targetAntigravityWorkspaceId,
                 pi: targetPiWorkspaceId, opencode: targetOpencodeWorkspaceId, claude: targetClaudeWorkspaceId,
-                hermes: targetHermesWorkspaceId } as Record<string, string | undefined>)[targetBackend]
+                hermes: targetHermesWorkspaceId, kimi: targetKimiWorkspaceId } as Record<string, string | undefined>)[targetBackend]
                 ?? (selection?.workspaceId ?? (selection === undefined ? customAcpWorkspaceIds[targetBackend] : undefined))
-              const isBuiltinAcp = ['cursor', 'antigravity', 'pi', 'opencode', 'claude', 'hermes'].includes(targetBackend)
+              const isBuiltinAcp = ['cursor', 'antigravity', 'pi', 'opencode', 'claude', 'hermes', 'kimi'].includes(targetBackend)
               if (isBuiltinAcp) {
                 return createWorkspace || workspaceId === undefined
                   ? props.control<RemoteStatus>(`${targetBackend}.workspace.create`, { targetDeviceId: selectedHost.deviceId, path: targetPath })
@@ -1107,6 +1194,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
     const visibleOpencodeWorkspaces = showAllOpencodeWorkspaces ? opencodeWorkspaces : opencodeWorkspaces.slice(0, 3)
     const visibleClaudeWorkspaces = showAllClaudeWorkspaces ? claudeWorkspaces : claudeWorkspaces.slice(0, 3)
     const visibleHermesWorkspaces = showAllHermesWorkspaces ? hermesWorkspaces : hermesWorkspaces.slice(0, 3)
+    const visibleKimiWorkspaces = showAllKimiWorkspaces ? kimiWorkspaces : kimiWorkspaces.slice(0, 3)
     // Runtime features already validate both negotiated capabilities and
     // workspace readiness, including the existing CodeX legacy fallback.
     const codexAvailable = status?.remoteFeatures?.codex === true
@@ -1116,8 +1204,9 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
     const opencodeAvailable = status?.remoteFeatures?.opencode === true
     const claudeAvailable = status?.remoteFeatures?.claude === true
     const hermesAvailable = status?.remoteFeatures?.hermes === true
+    const kimiAvailable = status?.remoteFeatures?.kimi === true
     const customAcpBackends = (status?.remoteFeatures?.workspaceTypes ?? [])
-      .filter(wt => wt.available && !['harness', 'codex', 'cursor', 'antigravity', 'pi', 'opencode', 'claude', 'hermes'].includes(wt.id))
+      .filter(wt => wt.available && !['harness', 'codex', 'cursor', 'antigravity', 'pi', 'opencode', 'claude', 'hermes', 'kimi'].includes(wt.id))
     // The status payload crosses the loopback SSE wire; a malformed update
     // field reads as "no update info" rather than feeding render-time parsing.
     const rawUpdate = status?.update
@@ -1241,16 +1330,16 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
 
     const computerIcon = React.createElement('svg', {
       className: 'dshRemoteComputerIcon',
-      viewBox: '0 0 24 24',
+      viewBox: '0 0 16 16',
       fill: 'none',
       stroke: 'currentColor',
-      strokeWidth: 1.7,
+      strokeWidth: 1,
       strokeLinecap: 'round',
       strokeLinejoin: 'round',
       'aria-hidden': true,
     },
-      React.createElement('rect', { x: 3, y: 4, width: 18, height: 13, rx: 2 }),
-      React.createElement('path', { d: 'M8 21h8M12 17v4' }))
+      React.createElement('rect', { x: 1.5, y: 2.5, width: 13, height: 9, rx: 1.5 }),
+      React.createElement('path', { d: 'M5 14h6M8 11.5v2.5' }))
     const remoteActive = status?.mode === 'remote'
     // `wide` is the sidebar being expanded; the row decides whether the seat
     // also carries its label, so the two are kept apart here.
@@ -1421,24 +1510,37 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
                     className: 'dshRemoteQrLogin', role: 'tabpanel', id: `dsh-remote-${loginMethod}-panel`,
                     'aria-labelledby': `dsh-remote-${loginMethod}-tab`,
                   },
-                    qrImage === undefined
-                      ? React.createElement('div', { className: 'dshRemoteQrPlaceholder', 'aria-busy': busy },
-                        qrExpired ? React.createElement('p', null, t('qrLoginExpired')) : React.createElement('span', null, t('checkingConnection')))
-                      : qrSession !== undefined
-                        ? React.createElement('a', {
-                          className: 'dshRemoteQrOpen', href: qrSession.scanUrl,
-                          target: '_blank', rel: 'noopener noreferrer',
-                          'aria-label': t('openInBrowser'),
-                        },
-                          React.createElement('img', {
-                            src: qrImage, width: 184, height: 184,
-                            alt: scanLabel,
-                          }),
-                          React.createElement('span', null, t('openInBrowser'), ' ↗'))
-                        : null,
+                    qrFailed
+                      ? React.createElement('div', { className: 'dshRemoteInlineSignInQrState' },
+                        React.createElement('p', null, t('retryLoginProviders')),
+                        React.createElement('button', {
+                          type: 'button', className: 'dshRemoteReconnect', disabled: busy,
+                          onClick: () => {
+                            setError(undefined)
+                            setQrFailed(false)
+                            setQrExpired(false)
+                            setQrSession(undefined)
+                            setQrImage(undefined)
+                          },
+                        }, t('retryLoginProviders')))
+                      : qrImage === undefined
+                        ? React.createElement('div', { className: 'dshRemoteQrPlaceholder', 'aria-busy': busy },
+                          qrExpired ? React.createElement('p', null, t('qrLoginExpired')) : React.createElement('span', null, t('checkingConnection')))
+                        : qrSession !== undefined
+                          ? React.createElement('a', {
+                            className: 'dshRemoteQrOpen', href: qrSession.scanUrl,
+                            target: '_blank', rel: 'noopener noreferrer',
+                            'aria-label': t('openInBrowser'),
+                          },
+                            React.createElement('img', {
+                              src: qrImage, width: 184, height: 184,
+                              alt: scanLabel,
+                            }),
+                            React.createElement('span', null, t('openInBrowser'), ' ↗'))
+                          : null,
                     React.createElement('strong', null, scanLabel),
                     React.createElement('p', null, t('scanLoginHint')),
-                    !qrExpired && (busy || qrSession !== undefined) ? React.createElement('div', {
+                    !qrFailed && !qrExpired && (busy || qrSession !== undefined) ? React.createElement('div', {
                       className: 'dshRemoteLoginProgress', role: 'status', 'aria-live': 'polite',
                     }, React.createElement('span', { className: 'dshRemoteLoginSpinner', 'aria-hidden': true }),
                     t(busy && qrSession !== undefined ? 'loginLoadingDevices' : 'loginWaitingAuthorization')) : null,
@@ -1619,7 +1721,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
                             ? t('addAntigravityWorkspace')
                             : workspaceBackend === 'pi'
                               ? t('addPiWorkspace')
-                              : workspaceBackend === 'claude' ? t('addClaudeWorkspace') : workspaceBackend === 'hermes' ? t('addHermesWorkspace')
+                              : workspaceBackend === 'claude' ? t('addClaudeWorkspace') : workspaceBackend === 'hermes' ? t('addHermesWorkspace') : workspaceBackend === 'kimi' ? t('addKimiWorkspace')
                               : workspaceBackend === 'opencode'
                                 ? t('addOpencodeWorkspace')
                                 : workspaceBackend === 'harness'
@@ -1645,8 +1747,27 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
                       }, React.createElement('path', { d: 'M8 3v10M3 8h10', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' })))),
                   addingWorkspace
                     ? React.createElement('div', { className: 'dshRemoteFolderBrowser' },
+                      React.createElement('form', {
+                        className: 'dshRemotePathBar',
+                        onSubmit: (event: Event) => {
+                          event.preventDefault()
+                          if (!busy && path.trim()) void browseDirectory(path.trim())
+                        },
+                      }, React.createElement('input', {
+                        type: 'text', value: path, disabled: busy, spellCheck: false, autoComplete: 'off',
+                        'aria-label': t('currentDirectory'),
+                        onChange: (event: Event) => {
+                          const value = (event.target as HTMLInputElement).value
+                          setPath(value)
+                          setPreviewPath(value.trim())
+                          setDirectory(undefined)
+                          setError(undefined)
+                        },
+                      }), React.createElement('button', {
+                        type: 'submit', disabled: busy || !path.trim(),
+                      }, t('browsePath'))),
                       directory === undefined
-                        ? React.createElement('p', null, t('loadingDirectory'))
+                        ? busy ? React.createElement('p', null, t('loadingDirectory')) : null
                         : React.createElement(React.Fragment, null,
                           React.createElement('nav', { className: 'dshRemoteCrumbs', 'aria-label': t('currentDirectory') },
                             directory.crumbs.map(crumb => React.createElement('button', {
@@ -1766,6 +1887,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
                               setOpencodeWorkspaceId(undefined)
                               setClaudeWorkspaceId(undefined)
                               setHermesWorkspaceId(undefined)
+                              setKimiWorkspaceId(undefined)
                               setPath(workspace.path)
                             },
                             onDoubleClick: () => void openWorkspace({
@@ -1819,6 +1941,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
                               setOpencodeWorkspaceId(undefined)
                               setClaudeWorkspaceId(undefined)
                               setHermesWorkspaceId(undefined)
+                              setKimiWorkspaceId(undefined)
                               setCodexWorkspaceId(undefined)
                               setCursorWorkspaceId(undefined)
                               setPath(workspace.path)
@@ -1925,6 +2048,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
                               setPiWorkspaceId(undefined)
                               setClaudeWorkspaceId(undefined)
                               setHermesWorkspaceId(undefined)
+                              setKimiWorkspaceId(undefined)
                               setAntigravityWorkspaceId(undefined)
                               setCodexWorkspaceId(undefined)
                               setCursorWorkspaceId(undefined)
@@ -1978,6 +2102,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
                               setWorkspaceBackend('hermes')
                               setClaudeWorkspaceId(undefined)
                               setHermesWorkspaceId(workspace.workspaceId)
+                              setKimiWorkspaceId(undefined)
                               setPiWorkspaceId(undefined)
                               setOpencodeWorkspaceId(undefined)
                               setAntigravityWorkspaceId(undefined)
@@ -2000,6 +2125,62 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
                           'aria-controls': hermesWorkspaceListId,
                           'aria-label': t('showAllHermesWorkspaces'),
                           onClick: () => setShowAllHermesWorkspaces(true),
+                        }, React.createElement('span', { 'aria-hidden': true }, '…'))),
+                      !kimiAvailable ? null : React.createElement('section', { className: 'dshRemoteCodexWorkspaceGroup' },
+                        React.createElement('div', {
+                          id: kimiWorkspaceHeadingId,
+                          className: 'dshRemoteWorkspaceSourceHeading',
+                        },
+                          React.createElement('span', { className: 'dshRemoteWorkspaceSourceText' }, React.createElement('strong', null, t('kimiVirtualWorkspace'))),
+                          React.createElement('button', {
+                            type: 'button',
+                            className: 'dshRemoteAddWorkspace',
+                            disabled: busy,
+                            title: t('addKimiWorkspace'),
+                            'aria-label': t('addKimiWorkspace'),
+                            onClick: () => startAddingWorkspace('kimi'),
+                          }, React.createElement('svg', {
+                            className: 'dshRemoteAddWorkspaceIcon', viewBox: '0 0 16 16', 'aria-hidden': true, focusable: false,
+                          }, React.createElement('path', { d: 'M8 3v10M3 8h10', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' })))),
+                        React.createElement('div', {
+                          id: kimiWorkspaceListId,
+                          className: 'dshRemoteDirectoryList dshRemoteCodexWorkspaceList',
+                          'aria-labelledby': kimiWorkspaceHeadingId,
+                        }, visibleKimiWorkspaces.length === 0
+                          ? React.createElement('p', null, t('noKimiWorkspaces'))
+                          : visibleKimiWorkspaces.map(workspace => React.createElement('button', {
+                            type: 'button',
+                            key: workspace.workspaceId,
+                            disabled: busy,
+                            className: workspaceBackend === 'kimi' && kimiWorkspaceId === workspace.workspaceId ? 'isSelected' : '',
+                            'aria-pressed': workspaceBackend === 'kimi' && kimiWorkspaceId === workspace.workspaceId,
+                            onClick: () => {
+                              setWorkspaceBackend('kimi')
+                              setClaudeWorkspaceId(undefined)
+                              setHermesWorkspaceId(undefined)
+                              setKimiWorkspaceId(workspace.workspaceId)
+                              setPiWorkspaceId(undefined)
+                              setOpencodeWorkspaceId(undefined)
+                              setAntigravityWorkspaceId(undefined)
+                              setCodexWorkspaceId(undefined)
+                              setCursorWorkspaceId(undefined)
+                              setPath(workspace.path)
+                            },
+                            onDoubleClick: () => void openWorkspace({
+                              backend: 'kimi',
+                              path: workspace.path,
+                              workspaceId: workspace.workspaceId,
+                            }),
+                          }, React.createElement('img', { className: 'dshRemoteWorkspaceIcon', src: deepSeekWorkspaceIcon, alt: '', 'aria-hidden': true }),
+                            React.createElement('span', null, workspace.title),
+                            React.createElement('small', null, `${workspace.path} · ${workspace.sessionCount}`)))),
+                        kimiWorkspaces.length <= 3 || showAllKimiWorkspaces ? null : React.createElement('button', {
+                          type: 'button',
+                          className: 'dshRemoteWorkspaceMore',
+                          disabled: busy,
+                          'aria-controls': kimiWorkspaceListId,
+                          'aria-label': t('showAllKimiWorkspaces'),
+                          onClick: () => setShowAllKimiWorkspaces(true),
                         }, React.createElement('span', { 'aria-hidden': true }, '…'))),
                       !claudeAvailable ? null : React.createElement('section', { className: 'dshRemoteCodexWorkspaceGroup' },
                         React.createElement('div', {
@@ -2033,6 +2214,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
                               setWorkspaceBackend('claude')
                               setClaudeWorkspaceId(workspace.workspaceId)
                               setHermesWorkspaceId(undefined)
+                              setKimiWorkspaceId(undefined)
                               setPiWorkspaceId(undefined)
                               setOpencodeWorkspaceId(undefined)
                               setAntigravityWorkspaceId(undefined)
@@ -2093,6 +2275,7 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
                                 setCustomAcpWorkspaceIds({ [customBackend.id]: workspace.workspaceId })
                                 setClaudeWorkspaceId(undefined)
                                 setHermesWorkspaceId(undefined)
+                                setKimiWorkspaceId(undefined)
                                 setPiWorkspaceId(undefined)
                                 setOpencodeWorkspaceId(undefined)
                                 setAntigravityWorkspaceId(undefined)
@@ -2127,7 +2310,8 @@ export function createRemoteWorkspaceAction(React: ClientReact, portal?: PortalR
                         || !addingWorkspace && workspaceBackend === 'pi' && piWorkspaceId === undefined && path === ''
                         || !addingWorkspace && workspaceBackend === 'opencode' && opencodeWorkspaceId === undefined && path === ''
                         || !addingWorkspace && workspaceBackend === 'claude' && claudeWorkspaceId === undefined && path === ''
-                        || !addingWorkspace && workspaceBackend === 'hermes' && hermesWorkspaceId === undefined && path === '',
+                        || !addingWorkspace && workspaceBackend === 'hermes' && hermesWorkspaceId === undefined && path === ''
+                        || !addingWorkspace && workspaceBackend === 'kimi' && kimiWorkspaceId === undefined && path === '',
                       onClick: () => void openWorkspace(),
                     }, t(busy ? 'openingWorkspace' : addingWorkspace ? 'confirmAddWorkspace' : 'openWorkspace')))))),
           notice === undefined ? null : React.createElement('p', { className: 'dshRemoteNotice', role: 'status' }, notice),

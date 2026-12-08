@@ -1,4 +1,4 @@
-import { mkdtemp, realpath, writeFile, rm, truncate } from 'node:fs/promises'
+import { mkdtemp, open, realpath, symlink, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -76,20 +76,79 @@ describe('CodeX workspace and terminal bridge', () => {
     const other = await mkdtemp(join(tmpdir(), 'dsh-codex-other-'))
     await writeFile(join(root, 'hello.txt'), 'hello')
     await writeFile(join(other, 'secret.txt'), 'secret')
+    await symlink(other, join(root, 'dirlink'), process.platform === 'win32' ? 'junction' : 'dir')
     const resolvedRoot = await realpath(root)
     const bridge = new CodexWorkspaceBridge(async thread => thread === 'one' ? root : other, () => true)
     await expect(bridge.call('workspaceFiles/list', { args: { workspaceFileScopeId: 'codex:one', path: '.' } }, signal)).resolves.toMatchObject({ ok: true, value: { entries: [{ name: 'hello.txt' }] } })
-    await expect(bridge.call('workspaceFiles/read', { args: { workspaceFileScopeId: 'codex:one', path: 'hello.txt', range: { offset: 0, limit: 5 } } }, signal)).resolves.toMatchObject({ ok: true, value: { text: 'hello' } })
+    await expect(bridge.call('workspaceFiles/read', { args: { workspaceFileScopeId: 'codex:one', path: 'hello.txt', range: { offset: 0, limit: 5 } } }, signal)).resolves.toMatchObject({ ok: true, value: { text: 'hello', offset: 1, lines: 1, eof: true } })
     await expect(bridge.call('workspaceFiles/stat', { args: { workspaceFileScopeId: 'codex:one', path: 'hello.txt' } }, signal)).resolves.toMatchObject({ ok: true, value: { absolutePath: join(resolvedRoot, 'hello.txt'), version: expect.any(String), bytes: 5 } })
     await expect(bridge.call('workspaceFiles/readBytes', { args: { workspaceFileScopeId: 'codex:one', path: 'hello.txt', range: { offset: 1, length: 3 } } }, signal)).resolves.toMatchObject({ ok: true, value: { absolutePath: join(resolvedRoot, 'hello.txt'), version: expect.any(String), bytes: 5, offset: 1, data: 'ZWxs', eof: false } })
-    await expect(bridge.call('workspaceFiles/readBytes', { args: { workspaceFileScopeId: 'codex:one', path: '../secret.txt' } }, signal)).rejects.toMatchObject({ code: 'CODEX_WORKSPACE_PATH_DENIED' })
-    // Sparse multi-GiB files must be rejected before an unbounded read/allocation.
-    await writeFile(join(root, 'oversized.bin'), '')
-    await truncate(join(root, 'oversized.bin'), 8 * 1024 * 1024 * 1024)
-    for (const endpoint of ['workspaceFiles/read', 'workspaceFiles/readBytes']) {
-      await expect(bridge.call(endpoint, { args: { workspaceFileScopeId: 'codex:one', path: 'oversized.bin' } }, signal)).rejects.toMatchObject({ code: 'CODEX_WORKSPACE_TOO_LARGE' })
-    }
+    await expect(bridge.call('workspaceFiles/readBytes', { args: { workspaceFileScopeId: 'codex:one', path: '../secret.txt' } }, signal)).rejects.toMatchObject({ code: 'CODEX_WORKSPACE_PATH_DENIED', details: { reason: 'outside-root' } })
+    await expect(bridge.call('workspaceFiles/readBytes', { args: { workspaceFileScopeId: 'codex:one', path: join(other, 'secret.txt') } }, signal)).rejects.toMatchObject({ code: 'CODEX_WORKSPACE_PATH_DENIED', details: { reason: 'outside-root' } })
+    await expect(bridge.call('workspaceFiles/readBytes', { args: { workspaceFileScopeId: 'codex:one', path: 'dirlink/secret.txt' } }, signal)).rejects.toMatchObject({ code: 'CODEX_WORKSPACE_PATH_DENIED', details: { reason: 'symlink' } })
+    await expect(bridge.call('workspaceFiles/readBytes', { args: { workspaceFileScopeId: 'codex:one', path: 'missing.txt' } }, signal)).rejects.toMatchObject({ code: 'CODEX_WORKSPACE_PATH_DENIED', details: { reason: 'not-found' } })
+    await expect(bridge.call('workspaceFiles/list', { args: { workspaceFileScopeId: 'codex:one', path: 'hello.txt' } }, signal)).rejects.toMatchObject({ code: 'CODEX_WORKSPACE_PATH_DENIED', details: { reason: 'not-regular-file' } })
     await bridge.closeAll(); await rm(root, { recursive: true, force: true }); await rm(other, { recursive: true, force: true })
+  })
+
+  it('pages text by one-based line ranges and preserves line endings', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-codex-text-'))
+    const bridge = new CodexWorkspaceBridge(async () => root, () => true)
+    const firstPage = '第一行🙂\r\n'.repeat(199) + '\r\n'
+    const lastPage = '第 201 行\n最后一行'
+    const read = (path: string, offset: number, limit = 200) =>
+      bridge.call('workspaceFiles/read', { args: { workspaceFileScopeId: 'codex:one', path, range: { offset, limit } } }, signal)
+    try {
+      await writeFile(join(root, 'paged.txt'), firstPage + lastPage)
+      await writeFile(join(root, 'terminated.txt'), '最后一行\r\n')
+      await writeFile(join(root, 'empty.txt'), '')
+
+      await expect(read('paged.txt', 1)).resolves.toMatchObject({
+        ok: true, value: { text: firstPage, offset: 1, lines: 200, eof: false },
+      })
+      await expect(read('paged.txt', 201)).resolves.toMatchObject({
+        ok: true, value: { text: lastPage, offset: 201, lines: 2, eof: true },
+      })
+      await expect(read('paged.txt', 203)).resolves.toMatchObject({
+        ok: true, value: { text: '', offset: 203, lines: 0, eof: true },
+      })
+      await expect(read('terminated.txt', 1, 1)).resolves.toMatchObject({
+        ok: true, value: { text: '最后一行\r\n', offset: 1, lines: 1, eof: true },
+      })
+      await expect(read('empty.txt', 1)).resolves.toMatchObject({
+        ok: true, value: { text: '', offset: 1, lines: 0, eof: true },
+      })
+    } finally {
+      await bridge.closeAll()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('reads bounded byte ranges of large files while keeping the whole-file text limit', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-codex-download-'))
+    const bridge = new CodexWorkspaceBridge(async () => root, () => true)
+    const path = 'large.apk'
+    const args = { workspaceFileScopeId: 'codex:one', path }
+    const offset = 8 * 1024 * 1024 * 1024
+    try {
+      const file = await open(join(root, path), 'wx')
+      try {
+        await file.write(Buffer.from('end'), 0, 3, offset)
+      } finally { await file.close() }
+      await expect(bridge.call('workspaceFiles/read', { args }, signal))
+        .rejects.toMatchObject({ code: 'CODEX_WORKSPACE_TOO_LARGE' })
+      const stat = await bridge.call('workspaceFiles/stat', { args }, signal)
+      expect(stat).toMatchObject({ ok: true, value: { bytes: offset + 3, version: expect.any(String) } })
+      const tail = await bridge.call('workspaceFiles/readBytes', { args: { ...args, range: { offset, length: 512 } } }, signal)
+      expect(tail).toMatchObject({ ok: true, value: {
+        bytes: offset + 3, offset, data: Buffer.from('end').toString('base64'), eof: true,
+      } })
+      await expect(bridge.call('workspaceFiles/readBytes', { args: { ...args, range: { offset: offset + 3, length: 1 } } }, signal))
+        .resolves.toMatchObject({ ok: true, value: { bytes: offset + 3, offset: offset + 3, data: '', eof: true } })
+    } finally {
+      await bridge.closeAll()
+      await rm(root, { recursive: true, force: true })
+    }
   })
 
   it('returns stable errors for invalid or cwd-less threads', async () => {

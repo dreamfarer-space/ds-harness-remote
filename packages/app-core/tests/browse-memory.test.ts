@@ -49,6 +49,32 @@ it('restores encrypted scoped drafts and sanitized message snapshots without raw
   await b.clearBrowseMemory(); const c = await load(); expect(c.useBrowseMemory.getState().entries).toEqual({})
 })
 
+it('persists subagent routing fields across reloads so cached sessions keep their durable parent address', async () => {
+  const a = await load()
+  const subagent = {...session(3), sessionId: 'dsh:sub', nativeId: 'sub',
+    parentSessionId: 'dsh:root', origin: 'subagent' as const}
+  a.saveBrowseCatalog('host-a', [], [subagent])
+  a.updateBrowseEntry('host-a', 'dsh:sub', {session: subagent})
+  await a.flushBrowseMemory()
+  const b = await load(), state = b.useBrowseMemory.getState()
+  // `origin` must survive sanitization: `isSubagentSession` requires the explicit
+  // origin to route through the durable parent address; dropping it while keeping
+  // `parentSessionId` makes the client send a plain session address the Host rejects
+  // with `session/agent-busy` ("subagent Sessions require their durable parent address").
+  const cached = state.entries[b.browseKey('host-a', 'dsh:sub')]!.session!
+  expect(cached).toMatchObject({origin: 'subagent', parentSessionId: 'dsh:root'})
+  expect(state.catalogs['host-a']!.sessions[0]).toMatchObject({origin: 'subagent', parentSessionId: 'dsh:root'})
+  // Sessions without subagent origin keep staying unmarked (fork routing relies on this).
+  const plain = await (async () => {
+    b.saveBrowseCatalog('host-a', [], [session(4)])
+    b.updateBrowseEntry('host-a', 'codex:s', {session: session(4)})
+    await b.flushBrowseMemory()
+    return b.useBrowseMemory.getState().entries[b.browseKey('host-a', 'codex:s')]!.session!
+  })()
+  expect(plain.origin).toBeUndefined()
+  await b.clearBrowseMemory()
+})
+
 it('enforces MAX_CACHED_MESSAGES_PER_SESSION (30) limit on messages snapshot', async () => {
   const a = await load()
   const scope = 'scope-1'
@@ -246,4 +272,92 @@ it('persists and restores valid draft images and quotes while dropping malformed
   expect(cEntries[c.browseKey(scope, 's-img-1')]?.draft).toBe('draft-1')
   expect(cEntries[c.browseKey(scope, 's-img-12')]?.images).toEqual([validImage])
   await c.clearBrowseMemory()
+})
+
+it('persists encrypted scoped hiddenHosts, isolates accounts, prunes removed devices, and restores legacy snapshots', async () => {
+  const name = 'file:///app/remote-browse.enc', aad = 'dsh-remote-private-browse-v1'
+  const secret = () => fromBase64Url(keys.get('dshremote.browse-key.v1')!)
+  const rewrite = (mutate: (data: any) => void): void => {
+    const data = JSON.parse(new TextDecoder().decode(decryptFrame(secret(), JSON.parse(files.get(name)!), aad)))
+    mutate(data)
+    files.set(name, JSON.stringify(encryptFrame(secret(), new TextEncoder().encode(JSON.stringify(data)), aad)))
+  }
+
+  const a = await load()
+  const scopeA = a.hostListScope({ baseUrl: 'https://dsh.r2049.cn', account: 'alice@example.com' })
+  const scopeB = a.hostListScope({ baseUrl: 'https://dsh.r2049.cn', account: 'bob@example.com' })
+  expect(a.hostListScope(undefined)).toBe('')
+
+  a.hideOfflineHost(scopeA, 'retired-win-rc1')
+  a.hideOfflineHost(scopeA, 'retired-linux-rc1')
+  a.hideOfflineHost(scopeA, 'retired-win-rc1')
+  a.hideOfflineHost(scopeB, 'bob-old-host')
+  await a.flushBrowseMemory()
+
+  // Ciphertext never leaks hidden device IDs in plaintext.
+  expect(files.get(name)!).not.toMatch(/retired-win-rc1|retired-linux-rc1|bob-old-host/)
+
+  const b = await load()
+  expect(b.useBrowseMemory.getState().hiddenHosts[scopeA]).toEqual(['retired-win-rc1', 'retired-linux-rc1'])
+  expect(b.useBrowseMemory.getState().hiddenHosts[scopeB]).toEqual(['bob-old-host'])
+
+  //Unhiding one host leaves the rest; pruning against active server directory removes stale IDs.
+  b.unhideOfflineHost(scopeA, 'retired-win-rc1')
+  expect(b.useBrowseMemory.getState().hiddenHosts[scopeA]).toEqual(['retired-linux-rc1'])
+  b.pruneHiddenOfflineHosts(scopeA, new Set(['active-win-rc5']))
+  expect(b.useBrowseMemory.getState().hiddenHosts[scopeA]).toBeUndefined()
+  await b.flushBrowseMemory()
+
+  // Legacy snapshots without hiddenHosts or malformed entries hydrate safely.
+  rewrite(data => {
+    delete data.hiddenHosts
+  })
+  const c = await load()
+  expect(c.useBrowseMemory.getState().hiddenHosts).toEqual({})
+
+  rewrite(data => {
+    data.hiddenHosts = { [scopeA]: ['host-1', '', 42, 'host-1'], '': ['ignored'] }
+  })
+  const d = await load()
+  expect(d.useBrowseMemory.getState().hiddenHosts).toEqual({ [scopeA]: ['host-1'] })
+
+  await d.clearBrowseMemory()
+  const e = await load()
+  expect(e.useBrowseMemory.getState().hiddenHosts).toEqual({})
+})
+
+it('excludes approval items and handles from message snapshots and legacy hydrated caches', async () => {
+  const name = 'file:///app/remote-browse.enc', aad = 'dsh-remote-private-browse-v1'
+  const secret = () => fromBase64Url(keys.get('dshremote.browse-key.v1')!)
+  const a = await load()
+  const scope = a.browseScope({ config: { baseUrl: 'https://example.com', account: 'a' }, selectedDevice: { deviceId: 'host', identityKey: 'key' } } as never)
+  a.saveSessionMessagesSnapshot(scope, 's-approval', [
+    { id: 'm1', kind: 'message', role: 'user', text: 'run cmd', createdAt: 1 },
+    { id: 'approval:a1', kind: 'approval', sessionId: 's-approval', approvalId: 'secret-approval-id', frameRpcId: 'secret-rpc-id', toolName: 'bash', reason: 'secret-cmd', createdAt: 2 },
+    { id: 't1', kind: 'tool', sessionId: 's-approval', toolName: 'bash', state: 'finished', createdAt: 3 },
+  ] as never)
+  await a.flushBrowseMemory()
+
+  const ciphertext = files.get(name)!
+  expect(ciphertext).not.toMatch(/secret-approval-id|secret-rpc-id|secret-cmd/)
+
+  const b = await load()
+  const cached = b.getCachedSessionMessages(scope, 's-approval')
+  expect(cached?.map(item => item.kind)).toEqual(['message', 'tool'])
+
+  // Legacy encrypted caches that already contain an approval entry must also strip it on load.
+  const raw = JSON.parse(new TextDecoder().decode(decryptFrame(secret(), JSON.parse(files.get(name)!), aad)))
+  raw.entries[a.browseKey(scope, 's-approval')].messages.push({
+    id: 'approval:legacy',
+    kind: 'approval',
+    sessionId: 's-approval',
+    approvalId: 'legacy-handle',
+    frameRpcId: 'legacy-rpc',
+    toolName: 'bash',
+    createdAt: 4,
+  })
+  files.set(name, JSON.stringify(encryptFrame(secret(), new TextEncoder().encode(JSON.stringify(raw)), aad)))
+
+  const c = await load()
+  expect(c.getCachedSessionMessages(scope, 's-approval')?.map(item => item.kind)).toEqual(['message', 'tool'])
 })

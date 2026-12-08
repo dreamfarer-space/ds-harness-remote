@@ -2,17 +2,14 @@ import { loadAcpModels } from '../services/acp-models'
 import type { AcpStream, CodexStream, CodexTimelineState } from '@dsh-remote/client-core'
 import { isAcpManagedBackend, workspaceStableKey, type AcpCatalogFilterOptions, type AcpManagedBackend } from '../lib/workspace-key'
 import { strings as zhCN } from '../locales/i18n'
-import { loadAntigravityCatalog, mergeAntigravityCatalog } from '../services/antigravity'
+import { loadAcpBackendCatalog, mergeAcpBackendCatalog } from '../services/acp-backends'
 import * as browseMemory from '../services/browse-memory'
 import { codexModelSelectionFromSession, loadCodexModels } from '../services/codex'
-import { cursorNativeId, loadCursorCatalog, loadCustomAcpCatalog, mergeCursorCatalog, mergeCustomAcpCatalog } from '../services/cursor'
-import { loadOpencodeCatalog, loadOpencodeModels, mergeOpencodeCatalog } from '../services/opencode'
-import { loadClaudeCatalog, loadClaudeModels, mergeClaudeCatalog } from '../services/claude'
-import { loadHermesCatalog, loadHermesModels, mergeHermesCatalog } from '../services/hermes'
-import { loadPiCatalog, loadPiModels, mergePiCatalog } from '../services/pi'
+import { cursorNativeId } from '../services/cursor'
 import { AndroidRemoteRuntime } from '../services/remote-runtime'
 import { saveRecentWorkspaces } from '../services/storage'
 import type { ModelSelection, MuxStreamFrame, RemoteSession, WorkspaceShortcut, WorkspaceView } from '../types'
+import { acpClientForBackend, acpUnavailableMessage, hasAcpBackendFor } from './acp-backend-helpers'
 import type { StoreAccess } from './store-state'
 
 export interface SessionAccess extends StoreAccess {
@@ -23,6 +20,17 @@ const MUX_FLUSH_MS = 100
 const MUX_FLUSH_MAX = 250
 const RECENT_WORKSPACE_LIMIT = 3
 const CATALOG_SYNC_DEBOUNCE_MS = 300
+const ACP_STREAM_RECOVERY_DELAYS_MS = [1_500, 3_000, 6_000, 12_000] as const
+const ACP_NON_RETRYABLE_RECOVERY_CODES = new Set([
+  'ACP_BACKEND_DISABLED',
+  'ACP_CLOSED',
+  'ACP_PROCESS_LIMIT',
+  'CLIENT_CLOSED',
+  'CURSOR_CLOSED',
+  'CURSOR_SESSION_OWNED',
+  'FEATURE_NOT_SUPPORTED',
+  'TRANSPORT_CLOSED',
+])
 
 /** Owns mutable connection generations, active streams and event-coalescing state. */
 export class SessionRuntime {
@@ -44,12 +52,17 @@ export class SessionRuntime {
   private pendingCodexFrames: { generation: number; frame: { method: string; params: unknown } }[] = []
   private codexFlushTimer: ReturnType<typeof setTimeout> | undefined
   private codexRecoveryTimer: ReturnType<typeof setTimeout> | undefined
+  private cursorRecoveryTimer: ReturnType<typeof setTimeout> | undefined
+  private cursorStreamGeneration = 0
   private readonly completedCodexTurns = new Set<string>()
+  /** Sessions currently displaying an offline/connecting snapshot awaiting live open. */
+  readonly offlineOnlySessionIds = new Set<string>()
   historyCompactMode?: boolean
   readonly browsePages = new Map<string, {oldestLoadedSeq?: number; historyHasMore: boolean}>()
   sessionReadAbort: AbortController | undefined
   sessionReadRetry = false
   sessionLoadGeneration = 0
+  emptyAcpHistory: { sessionId: string; loadGeneration: number; connectionGeneration: number } | undefined
   reconnectFlight: Promise<boolean> | undefined
   createSessionFlight: Promise<boolean> | undefined
   private catalogSyncTimer: ReturnType<typeof setTimeout> | undefined
@@ -182,26 +195,22 @@ export class SessionRuntime {
     }
   }
 
-  private async refreshAcpCatalog(spec: {
-    backend: AcpManagedBackend
-    has: () => boolean
-    require: () => Parameters<typeof loadPiCatalog>[0]
-    load: typeof loadPiCatalog
-    merge: typeof mergePiCatalog
-  }): Promise<void> {
-    if (!spec.has()) return
-    const client = spec.require()
+  async refreshAcpCatalog(backend: AcpManagedBackend): Promise<void> {
+    if (!hasAcpBackendFor(this.connection, backend)) return
+    const client = acpClientForBackend(this.connection, backend)
     const deviceId = this.store.get().selectedDevice?.deviceId
     try {
       const options = this.acpCatalogOptions()
-      const catalog = await spec.load(client, this.store.get().workspaces, undefined, options)
-      if (!spec.has() || spec.require() !== client || this.store.get().selectedDevice?.deviceId !== deviceId) return
+      const catalog = await loadAcpBackendCatalog(backend, client, this.store.get().workspaces, undefined, options)
+      if (!hasAcpBackendFor(this.connection, backend)
+        || acpClientForBackend(this.connection, backend) !== client
+        || this.store.get().selectedDevice?.deviceId !== deviceId) return
       this.store.set(state => {
-        const merged = spec.merge(catalog, state.workspaces, state.sessions, this.acpCatalogOptions())
+        const merged = mergeAcpBackendCatalog(backend, catalog, state.workspaces, state.sessions, this.acpCatalogOptions())
         return {
-          workspaces: [...state.workspaces.filter(item => item.backend !== spec.backend), ...merged.workspaces],
-          sessions: [...state.sessions.filter(item => item.backend !== spec.backend), ...merged.sessions],
-          selectedSession: state.selectedSession?.backend === spec.backend
+          workspaces: [...state.workspaces.filter(item => item.backend !== backend), ...merged.workspaces],
+          sessions: [...state.sessions.filter(item => item.backend !== backend), ...merged.sessions],
+          selectedSession: state.selectedSession?.backend === backend
             ? merged.sessions.find(item => item.sessionId === state.selectedSession?.sessionId) ?? state.selectedSession
             : state.selectedSession,
         }
@@ -209,75 +218,14 @@ export class SessionRuntime {
     } catch { /* Keep the live projection while the backend is still persisting its summary. */ }
   }
 
-  async refreshAntigravityCatalog(): Promise<void> {
-    return this.refreshAcpCatalog({
-      backend: 'antigravity',
-      has: () => this.connection.hasAntigravity(),
-      require: () => this.connection.requireAntigravity(),
-      load: loadAntigravityCatalog,
-      merge: mergeAntigravityCatalog,
-    })
-  }
-
-  async refreshPiCatalog(): Promise<void> {
-    return this.refreshAcpCatalog({
-      backend: 'pi',
-      has: () => this.connection.hasPi(),
-      require: () => this.connection.requirePi(),
-      load: loadPiCatalog,
-      merge: mergePiCatalog,
-    })
-  }
-
-  async refreshOpencodeCatalog(): Promise<void> {
-    return this.refreshAcpCatalog({
-      backend: 'opencode',
-      has: () => this.connection.hasOpencode(),
-      require: () => this.connection.requireOpencode(),
-      load: loadOpencodeCatalog,
-      merge: mergeOpencodeCatalog,
-    })
-  }
-
-  async refreshClaudeCatalog(): Promise<void> {
-    return this.refreshAcpCatalog({
-      backend: 'claude',
-      has: () => this.connection.hasClaude(),
-      require: () => this.connection.requireClaude(),
-      load: loadClaudeCatalog,
-      merge: mergeClaudeCatalog,
-    })
-  }
-
-  async refreshHermesCatalog(): Promise<void> {
-    return this.refreshAcpCatalog({
-      backend: 'hermes',
-      has: () => this.connection.hasHermes(),
-      require: () => this.connection.requireHermes(),
-      load: loadHermesCatalog,
-      merge: mergeHermesCatalog,
-    })
-  }
-
-  async refreshCursorCatalog(): Promise<void> {
-    return this.refreshAcpCatalog({
-      backend: 'cursor',
-      has: () => this.connection.hasCursor(),
-      require: () => this.connection.requireCursor(),
-      load: loadCursorCatalog,
-      merge: mergeCursorCatalog,
-    })
-  }
-
-  async refreshCustomAcpCatalog(backend: AcpManagedBackend): Promise<void> {
-    return this.refreshAcpCatalog({
-      backend,
-      has: () => this.connection.hasAcpBackend(backend),
-      require: () => this.connection.requireAcpBackend(backend),
-      load: (client, remembered, warmPath, options) => loadCustomAcpCatalog(backend, client, remembered, warmPath, options),
-      merge: (catalog, workspaces, sessions, options) => mergeCustomAcpCatalog(backend, catalog, workspaces, sessions, options),
-    })
-  }
+  refreshAntigravityCatalog(): Promise<void> { return this.refreshAcpCatalog('antigravity') }
+  refreshPiCatalog(): Promise<void> { return this.refreshAcpCatalog('pi') }
+  refreshOpencodeCatalog(): Promise<void> { return this.refreshAcpCatalog('opencode') }
+  refreshClaudeCatalog(): Promise<void> { return this.refreshAcpCatalog('claude') }
+  refreshHermesCatalog(): Promise<void> { return this.refreshAcpCatalog('hermes') }
+  refreshKimiCatalog(): Promise<void> { return this.refreshAcpCatalog('kimi') }
+  refreshCursorCatalog(): Promise<void> { return this.refreshAcpCatalog('cursor') }
+  refreshCustomAcpCatalog(backend: AcpManagedBackend): Promise<void> { return this.refreshAcpCatalog(backend) }
 
   clearCodexRecoveryTimer(): void {
     if (this.codexRecoveryTimer !== undefined) clearTimeout(this.codexRecoveryTimer)
@@ -308,6 +256,10 @@ export class SessionRuntime {
     return this.completedCodexTurns.has(`${threadId}:${turnId}`)
   }
 
+  clearCompletedCodexTurns(): void {
+    this.completedCodexTurns.clear()
+  }
+
   async closeActiveCodexStream(notifyRemote = true): Promise<void> {
     this.clearCodexRecoveryTimer()
     this.clearPendingCodexFrames()
@@ -318,63 +270,142 @@ export class SessionRuntime {
     if (notifyRemote && stream !== undefined) await stream.close().catch(() => undefined)
   }
 
+  clearCursorRecoveryTimer(): void {
+    if (this.cursorRecoveryTimer !== undefined) clearTimeout(this.cursorRecoveryTimer)
+    this.cursorRecoveryTimer = undefined
+  }
+
+  private scheduleCursorRecovery(delayMs: number, task: () => void): void {
+    this.clearCursorRecoveryTimer()
+    this.cursorRecoveryTimer = setTimeout(() => {
+      this.cursorRecoveryTimer = undefined
+      task()
+    }, delayMs)
+    this.cursorRecoveryTimer.unref?.()
+  }
+
   async closeActiveCursorStream(notifyRemote = true): Promise<void> {
+    this.cursorStreamGeneration++
+    this.clearCursorRecoveryTimer()
     const stream = this.activeCursorStream
     this.activeCursorStream = undefined
     if (notifyRemote && stream !== undefined) await stream.close().catch(() => undefined)
   }
 
-  async ensureCursorStream(session: RemoteSession, current: () => boolean = () => true): Promise<void> {
-    await this.closeActiveCursorStream()
-    if (!current()) return
-    const client = session.backend === 'claude' ? this.connection.requireClaude()
-      : session.backend === 'hermes' ? this.connection.requireHermes()
-      : session.backend === 'opencode'
-      ? this.connection.requireOpencode()
-      : session.backend === 'pi'
-        ? this.connection.requirePi()
-        : session.backend === 'antigravity' ? this.connection.requireAntigravity()
-        : session.backend === 'cursor' ? this.connection.requireCursor()
-        : this.connection.requireAcpBackend(session.backend ?? 'cursor')
+  async ensureCursorStream(
+    session: RemoteSession,
+    current: () => boolean = () => true,
+    recoveryAttempt = 0,
+  ): Promise<void> {
+    const streamGeneration = ++this.cursorStreamGeneration
+    this.clearCursorRecoveryTimer()
+    const previous = this.activeCursorStream
+    this.activeCursorStream = undefined
+    if (previous !== undefined) await previous.close().catch(() => undefined)
+    if (!current() || streamGeneration !== this.cursorStreamGeneration) return
+    const client = acpClientForBackend(this.connection, session.backend ?? 'cursor')
     const nativeId = cursorNativeId(session)
-    const stream = await client.openStream(
-      nativeId,
-      frame => { if (current()) this.store.get().handleCursorFrame(frame) },
-      closed => {
-        if (!current()) return
-        if (this.store.get().selectedSession?.sessionId !== session.sessionId) return
-        if (this.activeCursorStream?.streamId !== stream.streamId) return
-        this.activeCursorStream = undefined
-        this.store.set(state => ({
-          sessions: state.sessions.map(item => item.sessionId === session.sessionId ? { ...item, running: false } : item),
-          selectedSession: state.selectedSession?.sessionId === session.sessionId
-            ? { ...state.selectedSession, running: false }
-            : state.selectedSession,
-          ...(closed.reason === 'failed' ? { error: session.backend === 'claude' ? zhCN.runtime.claudeUnavailable : session.backend === 'hermes' ? zhCN.runtime.hermesUnavailable : session.backend === 'opencode' ? zhCN.runtime.opencodeUnavailable : session.backend === 'pi' ? zhCN.runtime.piUnavailable : session.backend === 'antigravity' ? zhCN.runtime.antigravityUnavailable : zhCN.runtime.cursorUnavailable } : {}),
-        }))
-        // Transport flaps can close the ACP stream while the secure channel is
-        // still up. Re-open so the next prompt does not miss live frames.
-        if (closed.reason === 'peer-disconnected') return
-        const phase = this.store.get().connection.phase
-        if (phase !== 'connected') return
+    let openedStream: AcpStream | undefined
+    let closedBeforeAssign: { streamId: string; reason: string } | undefined
+    let nextAttempt = recoveryAttempt
+
+    const canRecover = () => {
+      if (!current() || streamGeneration !== this.cursorStreamGeneration) return false
+      if (this.activeCursorStream !== undefined) return false
+      const state = this.store.get()
+      if (state.connection.phase !== 'connected') return false
+      return state.selectedSession?.sessionId === session.sessionId
+        && isAcpManagedBackend(state.selectedSession.backend)
+    }
+
+    const scheduleRecoveryAttempt = (attempt: number) => {
+      const delayMs = ACP_STREAM_RECOVERY_DELAYS_MS[attempt]
+      if (delayMs === undefined || !canRecover()) return
+      this.scheduleCursorRecovery(delayMs, () => {
+        if (!canRecover()) return
         const selected = this.store.get().selectedSession
-        if (selected?.sessionId !== session.sessionId || !isAcpManagedBackend(selected.backend)) return
-        void this.ensureCursorStream(selected, current).catch(() => undefined)
-      },
-    )
-    if (!current()) { await stream.close().catch(() => undefined); return }
+        if (selected === undefined || selected.sessionId !== session.sessionId || !isAcpManagedBackend(selected.backend)) return
+        void this.ensureCursorStream(selected, current, attempt + 1).catch(() => undefined)
+      })
+    }
+
+    const handleClosed = (closed: { streamId: string; reason: string }) => {
+      if (!current() || streamGeneration !== this.cursorStreamGeneration) return
+      if (this.store.get().selectedSession?.sessionId !== session.sessionId) return
+      if (this.activeCursorStream?.streamId !== closed.streamId) return
+      this.activeCursorStream = undefined
+      this.store.set(state => ({
+        sessions: state.sessions.map(item => item.sessionId === session.sessionId ? { ...item, running: false } : item),
+        selectedSession: state.selectedSession?.sessionId === session.sessionId
+          ? { ...state.selectedSession, running: false }
+          : state.selectedSession,
+        ...(closed.reason === 'failed' ? { error: acpUnavailableMessage(session.backend) } : {}),
+      }))
+      // Transport flaps can close the ACP stream while the secure channel is
+      // still up. Re-open with bounded backoff so a downed backend cannot loop.
+      if (closed.reason === 'peer-disconnected') return
+      scheduleRecoveryAttempt(nextAttempt)
+    }
+
+    let stream: AcpStream
+    try {
+      stream = await client.openStream(
+        nativeId,
+        frame => {
+          if (!current() || (openedStream === undefined && streamGeneration !== this.cursorStreamGeneration)) return
+          if (openedStream !== undefined) nextAttempt = 0
+          this.store.get().handleCursorFrame(frame)
+        },
+        closed => {
+          if (openedStream === undefined) {
+            closedBeforeAssign = closed
+            return
+          }
+          handleClosed(closed)
+        },
+      )
+    } catch (error) {
+      if (recoveryAttempt > 0) {
+        if (!current() || streamGeneration !== this.cursorStreamGeneration) return
+        const code = typeof (error as { code?: unknown })?.code === 'string'
+          ? (error as { code: string }).code
+          : undefined
+        if (code !== undefined && ACP_NON_RETRYABLE_RECOVERY_CODES.has(code)) return
+        scheduleRecoveryAttempt(recoveryAttempt)
+        return
+      }
+      throw error
+    }
+    if (!current() || streamGeneration !== this.cursorStreamGeneration) {
+      await stream.close().catch(() => undefined)
+      return
+    }
+    openedStream = stream
     this.activeCursorStream = stream
+    if (closedBeforeAssign !== undefined) {
+      const pending = closedBeforeAssign
+      closedBeforeAssign = undefined
+      handleClosed(pending)
+    }
   }
 
-  async refreshCustomAcpModels(session: RemoteSession, current: () => boolean): Promise<void> {
+  async refreshAcpModels(session: RemoteSession, current: () => boolean): Promise<void> {
     if (!isAcpManagedBackend(session.backend)) return
     const generation = this.connectionGeneration
     try {
-      const models = await loadAcpModels(this.connection.requireAcpBackend(session.backend), cursorNativeId(session), session.backend)
+      const models = await loadAcpModels(
+        acpClientForBackend(this.connection, session.backend),
+        cursorNativeId(session),
+        session.backend,
+      )
       if (!current() || generation !== this.connectionGeneration) return
       this.store.set(state => state.selectedSession?.sessionId === session.sessionId
         ? { sessionModels: models } : {})
     } catch { /* Optional model discovery must not prevent conversation recovery. */ }
+  }
+
+  refreshCustomAcpModels(session: RemoteSession, current: () => boolean): Promise<void> {
+    return this.refreshAcpModels(session, current)
   }
 
   async rememberRecentWorkspace(session: RemoteSession): Promise<void> {
@@ -404,66 +435,6 @@ export class SessionRuntime {
       return
     }
     this.store.set({ recentWorkspaces: next })
-  }
-
-  async refreshAntigravityModels(session: RemoteSession, current: () => boolean): Promise<void> {
-    const generation = this.connectionGeneration
-    try {
-      const models = await loadAcpModels(this.connection.requireAntigravity(), cursorNativeId(session), 'antigravity')
-      if (!current() || generation !== this.connectionGeneration) return
-      this.store.set(state => state.selectedSession?.sessionId === session.sessionId
-        ? { sessionModels: models } : {})
-    } catch { /* Optional model discovery must not prevent conversation recovery. */ }
-  }
-
-  async refreshCursorModels(session: RemoteSession, current: () => boolean): Promise<void> {
-    const generation = this.connectionGeneration
-    try {
-      const models = await loadAcpModels(this.connection.requireCursor(), cursorNativeId(session), 'cursor')
-      if (!current() || generation !== this.connectionGeneration) return
-      this.store.set(state => state.selectedSession?.sessionId === session.sessionId
-        ? { sessionModels: models } : {})
-    } catch { /* Optional model discovery must not prevent conversation recovery. */ }
-  }
-
-  async refreshPiModels(session: RemoteSession, current: () => boolean): Promise<void> {
-    const generation = this.connectionGeneration
-    try {
-      const models = await loadPiModels(this.connection.requirePi(), cursorNativeId(session))
-      if (!current() || generation !== this.connectionGeneration) return
-      this.store.set(state => state.selectedSession?.sessionId === session.sessionId
-        ? { sessionModels: models } : {})
-    } catch { /* Optional model discovery must not prevent conversation recovery. */ }
-  }
-
-  async refreshOpencodeModels(session: RemoteSession, current: () => boolean): Promise<void> {
-    const generation = this.connectionGeneration
-    try {
-      const models = await loadOpencodeModels(this.connection.requireOpencode(), cursorNativeId(session))
-      if (!current() || generation !== this.connectionGeneration) return
-      this.store.set(state => state.selectedSession?.sessionId === session.sessionId
-        ? { sessionModels: models } : {})
-    } catch { /* Optional model discovery must not prevent conversation recovery. */ }
-  }
-
-  async refreshClaudeModels(session: RemoteSession, current: () => boolean): Promise<void> {
-    const generation = this.connectionGeneration
-    try {
-      const models = await loadClaudeModels(this.connection.requireClaude(), cursorNativeId(session))
-      if (!current() || generation !== this.connectionGeneration) return
-      this.store.set(state => state.selectedSession?.sessionId === session.sessionId
-        ? { sessionModels: models } : {})
-    } catch { /* Optional model discovery must not prevent conversation recovery. */ }
-  }
-
-  async refreshHermesModels(session: RemoteSession, current: () => boolean): Promise<void> {
-    const generation = this.connectionGeneration
-    try {
-      const models = await loadHermesModels(this.connection.requireHermes(), cursorNativeId(session))
-      if (!current() || generation !== this.connectionGeneration) return
-      this.store.set(state => state.selectedSession?.sessionId === session.sessionId
-        ? { sessionModels: models } : {})
-    } catch { /* Optional model discovery must not prevent conversation recovery. */ }
   }
 
   async refreshSessionModels(sessionId: string): Promise<void> {

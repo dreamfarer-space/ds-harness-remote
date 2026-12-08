@@ -34,7 +34,7 @@ https://dsh.r2049.cn
 https://remote.example.com
 ```
 
-插件应将地址规范化为不带末尾 `/` 的 HTTPS origin。除显式开发模式外，不接受 HTTP。一次接入中的登录、Host 注册、token refresh 和 WebSocket 必须使用同一个 origin：
+插件应将地址规范化为不带末尾 `/` 的 HTTPS origin。除显式开发模式外，不接受 HTTP。账号登录、Host 注册和 token refresh 使用配置的主站 origin。普通线路的默认入口如下：
 
 ```text
 REST:      {serverUrl}/api/v1/...
@@ -42,6 +42,8 @@ WebSocket: wss://{serverHost}/ws/v1/connect
 ```
 
 切换 Server 时，不得把旧 Server 的账号 token、设备 token、deviceId 或账号授权状态发送给新 Server。建议按规范化后的 `serverUrl` 隔离本地凭证和设备身份。
+
+Host 按主站地址和设备身份在本地持久化线路，无固定有效期。启动和普通断线重连优先复用有效缓存；Gateway 明确通知换线或握手失败后，下次连接向配置的 `serverUrl` 请求 `GET /api/v1/routing/host`。普通线路和不支持该接口的旧 Server 沿用原地址；获分配 Pro 时，控制 WebSocket 和该连接的 TURN 凭据请求使用对应 Gateway。身份、注册、设备查询及凭据刷新仍归属原 Server。线路改变后重新建立会话，旧 Gateway 的恢复票据仅可在原线路使用。
 
 ## 3. 账号登录
 
@@ -316,15 +318,15 @@ Server 每次首次刷新都会轮换 refresh token。插件必须将整组新�
 
 Plugin 在凭据文件旁保存 `server-credentials.json.refresh-lock` 文件。文件内容为
 `DSH_REFRESH_LOCK_V2`。它标记 V2 刷新队列，也阻止 0.6.3 创建同名目录锁。
-每个刷新进程用独立 Holder 文件排队。进程退出后，新进程清理已确认死亡的 Holder。
+每个刷新进程用独立 Holder 文件（`.holder-<pid>-<uuidV7>`）排队，不按时间抢锁。进程退出后，新进程清理已确认死亡的 Holder。
 获得队列后，Plugin 重新读取凭据，再执行刷新和原子落盘。等待 15 秒后仍未入队时，
 Plugin 返回 `SERVER_CREDENTIALS_BUSY`。进程状态不明时，Plugin 保留 Holder。
 如果旧版在 `server-credentials.json.refresh-lock` 路径留下目录，Plugin 会报告
 `SERVER_CREDENTIALS_LOCK_DIRECTORY`。先停止所有 Harness 实例，确认没有进程仍在使用该目录，
 再将这一个旧锁目录移到凭据目录之外，重启 Host。正常的 V2 标记文件和凭据文件应保留。
-硬链接不可用时，Plugin 返回 `SERVER_CREDENTIALS_LOCK_UNSUPPORTED`，不执行刷新。
-默认目录迁移和刷新共用目录外的闸门。迁移等待活跃刷新，并清理死亡 Holder。
-迁移识别队列写入留下的 `.tmp` 文件；这些文件不授予队列所有权。
+硬链接不可用时，Plugin 返回 `SERVER_CREDENTIALS_LOCK_UNSUPPORTED`，停止自动重连。检查凭据目录写权限和文件系统的硬链接支持后，可在 Remote 设置中手动重连。
+
+默认凭据根目录为 `$DSH_HOME/ds-harness-remote`（日志前缀统一为 `ds-harness-remote`；自定义 `IdentityStore.directory` 保持原路径）。默认目录迁移与刷新共用凭据树外的 `.ds-harness-remote-migration/` 闸门串行执行：迁移等待活跃刷新并清理死亡 Holder，识别队列写入留下的 `.tmp` 文件（这些文件不授予队列所有权）。迁移前只读全验旧 `remote` 目录白名单、设备公私钥配对、信任指纹与 Server scope 哈希；容忍 `trusted-peers.json.<pid>.<UUIDv7>.tmp` 及普通 `.DS_Store`/`desktop.ini`/`Thumbs.db`，拒绝 `._*`、符号链接、硬链接与未知文件。若目录 `rename` 失败（如权限、占用或跨文件系统），在凭据树外写入 `legacy-root.json` 固定原目录的 `dev/inode` 沿用，禁止合并覆盖或另建替代身份。
 刷新失败日志只标记 `phase: credential_refresh` 与错误码，不记录响应正文或 token。
 
 此锁正式支持 Linux 单机本地 ext4 和 XFS。WSL2 ext4.vhdx 用于开发和测试。
@@ -463,7 +465,7 @@ Authorization: Bearer <accountToken>
 该接口用于插件登录后的设备恢复/展示，不替代本机私钥。若 Server 返回某个 Host，
 但本机没有对应私钥，插件不能冒充或自动认领该设备，应创建新的 device identity。
 
-完整 hosted Server 的网页管理和 Android 使用以下接口修改账号拥有的 Host 名称：
+托管与自部署 Server 均支持以下接口。网页管理可使用账号凭据，移动端使用已授权的 Client 设备凭据修改本账号的 Host 名称。
 
 ```http
 PATCH /api/v1/account/devices/{deviceId}
@@ -473,11 +475,10 @@ Content-Type: application/json
 {"name":"书房电脑"}
 ```
 
-请求名称去除首尾空白，长度为 1–128 个字符；成功响应包含服务端保存的 `name`。
+请求名称去除首尾空白，UTF-8 长度为 1–128 字节；成功响应包含服务端保存的 `name`。
 Host 在线或离线均可修改名称，设备 ID、身份密钥和 membership 保持原值。
 Android 使用已授权的 Client device token，不保存账号 token 或重新注册 Host；
-服务端仍负责检查账号设备归属。此接口尚未在本仓库的最小自部署 Server 中实现，
-不支持的 Server 会返回错误，Android 保留编辑内容供重试。
+服务端仍负责检查账号设备归属。改名请求失败时，移动端保留登录状态与编辑内容供重试。
 
 ## 10. 最小状态机
 

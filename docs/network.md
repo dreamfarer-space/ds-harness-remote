@@ -182,7 +182,7 @@ Relay 通过分配的 WSS data endpoint 转发 Base64URL 编码的 Noise ciphert
 - Relay frame 携带 `connectionId`、目标设备、递增诊断 counter 与 Noise ciphertext。
 - Noise transport 单消息上限为 65,535 bytes；超过 48 KiB 的业务消息先在 secure channel 层分片，完整消息上限为 4 MiB。
 - WebRTC 层还会对较大的 Noise ciphertext 做透明 chunking，以适配不同 DataChannel 实现的发送限制；重组发生在 Noise 之下，不改变加密语义。
-- 图片 Prompt、attachment response 与 File Viewer range read 还有各自的有界业务分块和并发限制。
+- 图片 Prompt、attachment response 与工作区二进制下载（见[下载协议](protocol.md#workspacedownloadbinaryv1)）还有各自的有界业务分块和并发限制。
 
 任何未知 connection、错误 target、非法顺序、重复分片或超限消息都必须 fail closed，不能因为网络重试而放宽身份或消息校验。
 
@@ -232,7 +232,7 @@ Client 可以把当前模式显示为 `LAN`、`P2P`、`TURN`、`Relay` 或 `Disc
 - Protocol v1 Control/Relay 与 capability 协商；
 - WebRTC offer/answer/ICE、STUN/TURN 短期 credential 接入；
 - LAN/P2P/TURN 路径识别、DataChannel chunking 与 Relay fallback；
-- Desktop Plugin、Android 和 VS Code Client 的 Adaptive transport 接入；
+- Desktop Plugin 与 Android Client 的 Adaptive transport 接入；
 - 所有路径上的 Noise E2EE 与按 connection 隔离。
 
 当前路径、后端与平台的已知限制统一维护在 [TODO](TODO.md)。已有 P2P/TURN 互操作不保证所有 NAT、代理、休眠和移动网络条件均可用。

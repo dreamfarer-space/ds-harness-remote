@@ -1,13 +1,25 @@
 import type { DshWebLanPeer } from './dsh-web-lan.js'
-import { DSH_WEB_CAPABILITY, DSH_WEB_LAN_CAPABILITY, DSH_WEB_LAN_IPV6_CAPABILITY } from '@dsh-remote/protocol'
+import { DSH_WEB_CAPABILITY, DSH_WEB_SERVICE_CAPABILITY, DSH_WEB_LAN_CAPABILITY, DSH_WEB_LAN_IPV6_CAPABILITY } from '@dsh-remote/protocol'
 import type { DshWebPeer } from './dsh-web-host.js'
 import type { LanUploadHost } from './lan-upload.js'
 import { TRANSPORT_UPGRADE_CAPABILITY, type TransportUpgradeHost } from './transport-upgrade.js'
 import {
+  ATTENTION_INBOX_CAPABILITY,
   BINARY_UPLOAD_CAPABILITY,
+  NEGOTIATED_SECURE_MESSAGE_BYTES,
+  LARGE_SECURE_MESSAGES_CAPABILITY,
+  BINARY_WORKSPACE_READ_CAPABILITY,
+  WORKSPACE_DOWNLOAD_CAPABILITY,
+  WORKSPACE_DOWNLOAD_LARGE_CHUNK_CAPABILITY,
   LAN_UPLOAD_CAPABILITY,
+  attentionAckUnreadRequestSchema,
+  attentionFollowRequestSchema,
+  attentionResolveTokenRequestSchema,
+  attentionRpcMethods,
   WORKSPACE_GIT_CAPABILITY,
   WORKSPACE_GIT_METHODS,
+  TRANSPORT_UPGRADE_METHODS,
+  WORKSPACE_GIT_TURN_CAPABILITY,
   createRpcError,
   createRpcResponse,
   parseRemoteWorkspaceTypes,
@@ -20,8 +32,8 @@ import {
   type RpcRequestPayload,
 } from '@dsh-remote/protocol'
 import { z } from 'zod'
+import type { AttentionPeerRoute } from './attention-tracker.js'
 import type { LoopbackHost } from './loopback-host.js'
-import type { RemoteFileViewerBridge } from './file-viewer-bridge.js'
 import type { HarnessRemoteBridge } from './harness-remote-bridge.js'
 import type { SafeLogger } from './logging.js'
 import type { AuthenticatedPeerChannel } from './types.js'
@@ -52,8 +64,10 @@ const compactionOperationSchema = z.object({
 }).strict()
 const apiMethods = new Set([
   ...sessionTransferMethods,
+  ...attentionRpcMethods,
   ...WORKSPACE_GIT_METHODS,
   'harness.transport.describe',
+  'remote.secure.negotiate',
   'dsh.web.open',
   'dsh.web.close',
   'dsh.web.lan.direct.open',
@@ -64,6 +78,11 @@ const apiMethods = new Set([
   'harness.remote.transfer.chunk',
   'harness.remote.transfer.commit',
   'harness.remote.transfer.read',
+  'workspace.read.binary.open',
+  'workspace.read.binary.chunk',
+  'workspace.download.open',
+  'workspace.download.chunk',
+  'workspace.download.close',
   'harness.remote.transfer.close',
   'harness.remote.stream.open',
   'harness.remote.stream.close',
@@ -71,7 +90,6 @@ const apiMethods = new Set([
   'harness.remote.compaction.status',
   'harness.remote.compaction.cancel',
   'loopback.call',
-  'fileviewer.call',
   'codex.app.call',
   'codex.app.respond',
   'codex.app.stream.open',
@@ -97,20 +115,16 @@ const apiMethods = new Set([
   'workspace.upload.chunk.binary',
   'workspace.upload.commit',
   'workspace.upload.abort',
-  'remote.transport.upgrade.offer',
-  'remote.transport.upgrade.ice',
-  'remote.transport.upgrade.activate',
-  'remote.transport.upgrade.drain',
-  'remote.transport.upgrade.abort',
+  ...TRANSPORT_UPGRADE_METHODS,
 ])
 
 export const HOST_CAPABILITIES = [
   'harness.remote.v1',
   'harness.remote.transfer.v1',
-  'fileviewer.read.v1',
   'workspace.upload.v1',
   'codex.appserver.v1',
   'codex.appserver.transfer.v1',
+  'codex.project.manage.v1',
   'agent.acp.v1',
   'agent.acp.transfer.v1',
 ] as const
@@ -127,7 +141,8 @@ export class RpcRouter {
   constructor(
     private readonly maxPending = 128,
     private readonly logger?: SafeLogger,
-    private readonly fileViewer?: RemoteFileViewerBridge,
+    /** Retain positional constructor compatibility for downstream callers. */
+    _reserved?: undefined,
     private readonly harnessRemote?: HarnessRemoteBridge,
     private readonly capabilities: () => readonly string[] | Promise<readonly string[]> = () => HOST_CAPABILITIES,
     private readonly codex?: CodexPeerBridge,
@@ -144,10 +159,13 @@ export class RpcRouter {
     private readonly lanWeb?: DshWebLanPeer,
     private readonly sameLinkIpv6Endpoints?: AuthenticatedPeerChannel['sameLinkIpv6Endpoints'],
     private readonly workspaceGit?: WorkspaceGitHost,
+    private readonly attention?: AttentionPeerRoute,
+    private readonly enableLargeSecureMessages?: () => void,
   ) {}
 
   async closePeerStreams(): Promise<void> {
     this.lanWeb?.dispose()
+    this.attention?.close()
     this.loopback?.closeAll()
     this.sessionTransfer?.close()
     await Promise.all([
@@ -182,20 +200,17 @@ export class RpcRouter {
       const subMethod = !request.payload.method.startsWith('session.transfer.') && typeof (request.payload.params as Record<string, unknown> | undefined)?.method === 'string'
         ? String((request.payload.params as Record<string, unknown>).method)
         : undefined
+      const endpoint = safeLogEndpoint(request.payload.method, request.payload.params)
       this.logger?.info('host rpc ok', {
         method: request.payload.method,
         ...(subMethod ? { subMethod } : {}),
+        ...(endpoint ? { endpoint } : {}),
         durationMs: Math.round(performance.now() - startedAt),
       })
       return createRpcResponse(request.id, result)
     } catch (error: unknown) {
       const response = errorResponse(request.id, error)
-      const failedEndpoint = !request.payload.method.startsWith('workspace.upload.')
-        && !request.payload.method.startsWith('workspace.git.')
-        && !request.payload.method.startsWith('session.transfer.')
-        && typeof (request.payload.params as Record<string, unknown> | undefined)?.endpoint === 'string'
-        ? String((request.payload.params as Record<string, unknown>).endpoint)
-        : undefined
+      const failedEndpoint = safeLogEndpoint(request.payload.method, request.payload.params)
       const reason = workspaceFileFailureReason(error)
       this.logger?.warn('host rpc failed', {
         method: request.payload.method,
@@ -218,28 +233,39 @@ export class RpcRouter {
         if (!this.lanWeb) throw new RpcError('FEATURE_NOT_SUPPORTED', 'LAN Web is unavailable.')
         if (method === 'dsh.web.lan.direct.open') return this.lanWeb.open(params)
         return this.lanWeb.close(params)
-      case 'dsh.web.open':
-        emptyParamsSchema.parse(params)
+      case 'dsh.web.open': {
+        const { port } = z.object({ port: z.number().int().min(1024).max(65535).optional() }).strict().parse(params)
         if (!this.dshWeb) throw new RpcError('FEATURE_NOT_SUPPORTED', 'DSH Web is unavailable.')
-        return this.dshWeb.open()
+        return this.dshWeb.open(port)
+      }
       case 'dsh.web.close':
         emptyParamsSchema.parse(params)
         await this.dshWeb?.close()
         return { closed: true }
+      case 'remote.secure.negotiate': {
+        z.object({ maxMessageBytes: z.literal(NEGOTIATED_SECURE_MESSAGE_BYTES) }).strict().parse(params)
+        if (!this.enableLargeSecureMessages) throw new RpcError('FEATURE_NOT_SUPPORTED', 'This channel uses the default secure message limit.')
+        this.enableLargeSecureMessages()
+        return { maxMessageBytes: NEGOTIATED_SECURE_MESSAGE_BYTES }
+      }
       case 'harness.transport.describe': {
         const { sameLinkIpv6Pair } = z.object({ sameLinkIpv6Pair: sameLinkIpv6PairSchema.optional() }).strict().parse(params)
-        const hostCapabilities = (await this.capabilities()).filter(capability => capability !== BINARY_UPLOAD_CAPABILITY && capability !== LAN_UPLOAD_CAPABILITY)
+        const hostCapabilities = (await this.capabilities()).filter(capability => capability !== BINARY_UPLOAD_CAPABILITY && capability !== LAN_UPLOAD_CAPABILITY && capability !== BINARY_WORKSPACE_READ_CAPABILITY && capability !== WORKSPACE_DOWNLOAD_CAPABILITY && capability !== WORKSPACE_DOWNLOAD_LARGE_CHUNK_CAPABILITY && capability !== LARGE_SECURE_MESSAGES_CAPABILITY)
         const remoteAvailable = hostCapabilities.includes('harness.remote.v1') || hostCapabilities.includes('harness.remote.v3')
         const capabilities = [...new Set([...hostCapabilities, 'remote.history.compact.v1',
+          ...(this.enableLargeSecureMessages ? [LARGE_SECURE_MESSAGES_CAPABILITY] : []),
           ...(this.harnessRemote === undefined || !remoteAvailable ? [] : ['harness.remote.stream.transfer.v1']),
+          ...(remoteAvailable && this.harnessRemote?.supportsBinaryWorkspaceRead() ? [BINARY_WORKSPACE_READ_CAPABILITY, WORKSPACE_DOWNLOAD_CAPABILITY, WORKSPACE_DOWNLOAD_LARGE_CHUNK_CAPABILITY] : []),
           ...(this.compaction === undefined ? [] : [REMOTE_COMPACTION_CAPABILITY]),
           ...(this.workspaceUpload === undefined || !hostCapabilities.includes('workspace.upload.v1') ? [] : [BINARY_UPLOAD_CAPABILITY, ...(this.lanUpload ? [LAN_UPLOAD_CAPABILITY] : [])]),
-          ...(this.workspaceGit === undefined ? [] : [WORKSPACE_GIT_CAPABILITY]),
+          ...(this.workspaceGit === undefined ? [] : [WORKSPACE_GIT_CAPABILITY, WORKSPACE_GIT_TURN_CAPABILITY]),
           ...(this.sessionTransfer?.capabilities() ?? []),
           ...(this.lanWeb?.available() ? [DSH_WEB_LAN_CAPABILITY] : []),
           ...(this.lanWeb?.available() && this.sameLinkIpv6Endpoints && process.platform === 'linux' ? [DSH_WEB_LAN_IPV6_CAPABILITY] : []),
           ...(this.dshWeb?.available() ? [DSH_WEB_CAPABILITY] : []),
+          ...(this.dshWeb?.supportsServices() ? [DSH_WEB_SERVICE_CAPABILITY] : []),
           ...(this.transportUpgrade === undefined ? [] : [TRANSPORT_UPGRADE_CAPABILITY]),
+          ...(this.attention === undefined ? [] : [ATTENTION_INBOX_CAPABILITY]),
         ])]
         let workspaceTypes: RemoteWorkspaceTypeDescription[] | undefined
         if (this.workspaceTypes !== undefined) {
@@ -282,6 +308,15 @@ export class RpcRouter {
       case 'harness.remote.transfer.open': return this.requireRemoteGateway().openTransfer(params)
       case 'harness.remote.transfer.chunk': return this.requireRemoteGateway().appendTransfer(params)
       case 'harness.remote.transfer.commit': return this.requireRemoteGateway().commitTransfer(params)
+      case 'workspace.download.open': {
+        const bridge = this.requireRemoteGateway()
+        if (!bridge.supportsBinaryWorkspaceRead()) throw new RpcError('FEATURE_NOT_SUPPORTED', 'Workspace downloads are unavailable.')
+        return bridge.workspaceDownloads.open(params)
+      }
+      case 'workspace.download.chunk': return this.requireRemoteGateway().workspaceDownloads.chunk(params)
+      case 'workspace.download.close': return this.requireRemoteGateway().workspaceDownloads.close(params)
+      case 'workspace.read.binary.open': return this.requireRemoteGateway().openBinaryWorkspaceRead(params)
+      case 'workspace.read.binary.chunk': return this.requireRemoteGateway().readBinaryWorkspaceChunk(params)
       case 'harness.remote.transfer.read': return this.requireRemoteGateway().readTransfer(params)
       case 'harness.remote.transfer.close': return this.requireRemoteGateway().closeTransfer(params)
       case 'harness.remote.stream.open': return this.requireRemoteGateway().openStream(params)
@@ -289,12 +324,6 @@ export class RpcRouter {
       case 'loopback.call': {
         if (this.loopback === undefined) throw new RpcError('FEATURE_NOT_SUPPORTED', 'Loopback preview is unavailable on this Host.')
         return this.loopback.call(params)
-      }
-      case 'fileviewer.call': {
-        if (this.fileViewer === undefined) {
-          throw new RpcError('FILE_VIEWER_UNAVAILABLE', 'The Remote Host does not have DSH File Viewer available.')
-        }
-        return this.fileViewer.call(params)
       }
       case 'codex.app.call': return this.requireCodex().call(params)
       case 'codex.app.respond': return this.requireCodex().respond(params)
@@ -334,12 +363,34 @@ export class RpcRouter {
         if (!this.workspaceGit) throw new RpcError('FEATURE_NOT_SUPPORTED', 'Workspace Git is unavailable on this Host.')
         return this.workspaceGit.diff(params)
       }
+      case 'workspace.git.turns': {
+        if (!this.workspaceGit) throw new RpcError('FEATURE_NOT_SUPPORTED', 'Workspace Git is unavailable on this Host.')
+        return this.workspaceGit.turns(params)
+      }
       case 'plugin.route.call': return this.requirePluginRoute().call(params)
       case 'remote.transport.upgrade.offer': return this.requireTransportUpgrade().offer(params)
       case 'remote.transport.upgrade.ice': return this.requireTransportUpgrade().addIce(params)
       case 'remote.transport.upgrade.activate': return this.requireTransportUpgrade().activate(params)
       case 'remote.transport.upgrade.drain': return this.requireTransportUpgrade().drain(params)
       case 'remote.transport.upgrade.abort': return this.requireTransportUpgrade().abort(params)
+      case 'attention.list':
+        emptyParamsSchema.parse(params)
+        return this.requireAttention().list()
+      case 'attention.follow': {
+        const parsed = attentionFollowRequestSchema.parse(params)
+        return this.requireAttention().follow(parsed.enabled ?? true)
+      }
+      case 'attention.unfollow':
+        emptyParamsSchema.parse(params)
+        return this.requireAttention().unfollow()
+      case 'attention.resolveToken': {
+        const { token } = attentionResolveTokenRequestSchema.parse(params)
+        return this.requireAttention().resolveToken(token)
+      }
+      case 'attention.ackUnread': {
+        const { itemIds } = attentionAckUnreadRequestSchema.parse(params)
+        return this.requireAttention().ackUnread(itemIds)
+      }
       default:
         if (method.startsWith('session.transfer.')) {
           if (!this.sessionTransfer) throw new RpcError('FEATURE_NOT_SUPPORTED', 'Session transfer is unavailable on this Host.')
@@ -390,6 +441,27 @@ export class RpcRouter {
     }
     return this.transportUpgrade
   }
+
+  private requireAttention(): AttentionPeerRoute {
+    if (this.attention === undefined) {
+      throw new RpcError('FEATURE_NOT_SUPPORTED', 'Attention Inbox is unavailable on this Host.')
+    }
+    return this.attention
+  }
+}
+
+const LOGGED_ENDPOINT_METHODS = new Set([
+  'harness.remote.call',
+  'harness.remote.stream.open',
+  'fileviewer.call',
+])
+
+function safeLogEndpoint(method: string, params: unknown): string | undefined {
+  if (!LOGGED_ENDPOINT_METHODS.has(method)) {
+    return undefined
+  }
+  const endpoint = (params as Record<string, unknown> | undefined)?.endpoint
+  return typeof endpoint === 'string' && endpoint.length > 0 ? endpoint : undefined
 }
 
 function errorResponse(requestId: string, error: unknown): RemoteMessage<RpcErrorPayload> {

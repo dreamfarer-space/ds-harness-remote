@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ControlRouteUnavailableError } from '../src/client/control-result.js'
 import { createRemotePluginOptions } from '../src/client/settings.js'
 import { createHostPairingPanel } from '../src/client/pairing.js'
 import { createRemoteWorkspaceAction } from '../src/client/workspaces.js'
@@ -247,6 +248,46 @@ describe.each(['settings', 'workspace'] as const)('%s provider fallback', entran
     expect(findElement(tree, (node: any) => node.props?.role === 'tabpanel' && node.props?.id?.endsWith('pairing-panel'))).toBeTruthy()
     expect(findElement(tree, (node: any) => node.props?.className === 'dshRemoteError' && node.props.role === 'alert')).toBeNull()
   })
+})
+
+it('recovers a missing settings route while Host status stays online', async () => {
+  const { React, resetRender, unmount } = createTestHarness()
+  const status = { mode: 'local', host: { online: true } }
+  const statusFeed = {
+    getSnapshot: () => status,
+    subscribe(listener: (value: typeof status) => void) { listener(status); return () => {} },
+  }
+  let available = false
+  const control = vi.fn(async (endpoint: string) => {
+    if (endpoint === 'status') return status
+    if (endpoint !== 'settings.get') throw new Error('Unexpected endpoint')
+    if (!available) throw new ControlRouteUnavailableError('route unavailable')
+    return { config: {}, writable: true, associations: { host: {} } }
+  })
+  const Component = createRemotePluginOptions(React) as any
+  const render = () => {
+    resetRender()
+    return Component({ control, statusFeed, t: (key: string) => key, view: 'page' })
+  }
+  vi.useFakeTimers()
+  try {
+    render()
+    await vi.advanceTimersByTimeAsync(0)
+    const warning = (node: any) => node.children?.includes('remoteControlUnavailable')
+    expect(findElement(render(), warning)).toBeTruthy()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(findElement(render(), warning)).toBeTruthy()
+    available = true
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(findElement(render(), warning)).toBeNull()
+    expect(findElement(render(), node => node.children?.includes('allowControlCurrentDevice'))).toBeTruthy()
+    const reads = control.mock.calls.length
+    await vi.advanceTimersByTimeAsync(30000)
+    expect(control).toHaveBeenCalledTimes(reads)
+  } finally {
+    unmount()
+    vi.useRealTimers()
+  }
 })
 
 describe('RemotePluginOptions inline sign-in suite', () => {
@@ -1040,4 +1081,236 @@ describe('HostPairingPanel completion and polling lifecycle', () => {
       unmount()
     }
   })
+})
+
+describe.each(['settings', 'workspace'] as const)('%s OAuth QR poll recovery and completion', entrance => {
+  const cleanups: Array<() => void> = []
+  afterEach(() => {
+    cleanups.splice(0).forEach(cleanup => cleanup())
+    vi.unstubAllGlobals()
+  })
+
+  it('stops polling and exposes retry when QR poll hits a non-retryable error', async () => {
+    const { React, resetRender, unmount } = createTestHarness()
+    cleanups.push(unmount)
+    vi.stubGlobal('window', {
+      requestAnimationFrame: vi.fn(), cancelAnimationFrame: vi.fn(),
+      addEventListener: vi.fn(), removeEventListener: vi.fn(),
+      setInterval: globalThis.setInterval.bind(globalThis),
+      clearInterval: globalThis.clearInterval.bind(globalThis),
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+    })
+    vi.stubGlobal('document', { documentElement: { classList: { toggle: vi.fn(), remove: vi.fn() } } })
+
+    let pollCount = 0
+    let qrStartCount = 0
+    const control = vi.fn(async (endpoint: string) => {
+      if (endpoint === 'settings.get') {
+        return { config: { serverUrl: 'https://dsh.r2049.cn' }, writable: true, associations: {} } as PluginSettingsView
+      }
+      if (endpoint === 'status') {
+        return { mode: 'local', available: true, serverUrl: 'https://dsh.r2049.cn', hostAuthorizationAvailable: true, clientAuthRequired: true }
+      }
+      if (endpoint === 'client.account.providers') {
+        return [{ id: 'zhihu', displayName: 'Zhihu', qrStartUrl: '/api/v1/auth/oauth/qr/start?provider=zhihu' }]
+      }
+      if (endpoint === 'client.account.qr.start') {
+        qrStartCount += 1
+        return { qrId: `qr-session-nonretryable-${qrStartCount}`, scanUrl: `https://dsh.r2049.cn/qr/${qrStartCount}`, expiresIn: 120 }
+      }
+      if (endpoint === 'client.account.qr.poll') {
+        pollCount += 1
+        if (pollCount === 1) {
+          throw Object.assign(new Error('The client identity is not ready.'), {
+            code: 'IDENTITY_INVALID',
+            details: { remoteCode: 'IDENTITY_INVALID', retryable: false },
+          })
+        }
+        return { status: 'pending' }
+      }
+      return {}
+    })
+
+    const Component = (entrance === 'settings' ? createRemotePluginOptions(React) : createRemoteWorkspaceAction(React)) as any
+    const props = {
+      control,
+      statusFeed: { subscribe: () => () => {}, getSnapshot: () => undefined },
+      t: (k: string) => k,
+      view: 'page',
+      wide: true,
+      preferredQrProvider: 'zhihu',
+      subscribeOpen: () => () => {},
+      sidebarEntry: { read: () => 'standard', subscribe: () => () => {}, publish: () => {} },
+    }
+    const render = () => { resetRender(); return Component(props) }
+
+    render()
+    await new Promise(r => setTimeout(r, 20))
+    let tree = render()
+    findElement(tree, (n: any) => entrance === 'settings'
+      ? n.props?.['aria-controls'] === 'dsh-remote-inline-signin'
+      : n.props?.className === 'dshRemoteModeButton').props.onClick()
+
+    const { tree: failedTree, el: retryBtn } = await waitForElement(
+      render,
+      (n: any) => n.type === 'button' && n.children?.includes('retryLoginProviders'),
+    )
+    tree = failedTree
+    await new Promise(r => setTimeout(r, 1_650))
+    tree = render()
+
+    expect(pollCount).toBe(1)
+    expect(findElement(tree, (n: any) => n.props?.className === 'dshRemoteLoginSpinner')).toBeNull()
+    expect(retryBtn).not.toBeNull()
+    expect(findElement(tree, (n: any) => n.props?.role === 'alert')?.children).toContain('identityCorrupted')
+
+    retryBtn.props.onClick()
+    const { el: recoveredImg } = await waitForElement(render, (n: any) => n.type === 'img')
+    expect(recoveredImg).not.toBeNull()
+    expect(qrStartCount).toBe(2)
+  })
+
+  if (entrance === 'workspace') {
+    it('leaves authorization screen after QR completion even when device discovery fails', async () => {
+      const { React, resetRender, unmount } = createTestHarness()
+      cleanups.push(unmount)
+      vi.stubGlobal('window', {
+        requestAnimationFrame: vi.fn(), cancelAnimationFrame: vi.fn(),
+        addEventListener: vi.fn(), removeEventListener: vi.fn(),
+        setInterval: globalThis.setInterval.bind(globalThis),
+        clearInterval: globalThis.clearInterval.bind(globalThis),
+        setTimeout: globalThis.setTimeout.bind(globalThis),
+        clearTimeout: globalThis.clearTimeout.bind(globalThis),
+      })
+      vi.stubGlobal('document', { documentElement: { classList: { toggle: vi.fn(), remove: vi.fn() } } })
+
+      let qrStartCount = 0
+      const control = vi.fn(async (endpoint: string) => {
+        if (endpoint === 'settings.get') {
+          return { config: { serverUrl: 'https://dsh.r2049.cn' }, writable: true, associations: {} } as PluginSettingsView
+        }
+        if (endpoint === 'status') {
+          return { mode: 'local', available: true, serverUrl: 'https://dsh.r2049.cn', hostAuthorizationAvailable: true, clientAuthRequired: true }
+        }
+        if (endpoint === 'client.account.providers') {
+          return [{ id: 'zhihu', displayName: 'Zhihu', qrStartUrl: '/api/v1/auth/oauth/qr/start?provider=zhihu' }]
+        }
+        if (endpoint === 'client.account.qr.start') {
+          qrStartCount += 1
+          return { qrId: `qr-session-complete-${qrStartCount}`, scanUrl: 'https://dsh.r2049.cn/qr/ok', expiresIn: 120 }
+        }
+        if (endpoint === 'client.account.qr.poll') {
+          return { status: 'complete' }
+        }
+        if (endpoint === 'devices') {
+          throw Object.assign(new Error('Host revoked'), { code: 'DEVICE_REVOKED' })
+        }
+        return {}
+      })
+
+      const Component = createRemoteWorkspaceAction(React) as any
+      const render = () => {
+        resetRender()
+        return Component({
+          control,
+          statusFeed: { subscribe: () => () => {}, getSnapshot: () => undefined },
+          t: (k: string) => k,
+          wide: true,
+          preferredQrProvider: 'zhihu',
+          subscribeOpen: () => () => {},
+          sidebarEntry: { read: () => 'standard', subscribe: () => () => {}, publish: () => {} },
+        })
+      }
+
+      render()
+      await new Promise(r => setTimeout(r, 20))
+      let tree = render()
+      findElement(tree, (n: any) => n.props?.className === 'dshRemoteModeButton').props.onClick()
+
+      const { tree: hostsTree } = await waitForElement(
+        render,
+        (n: any) => n.props?.className === 'dshRemoteHosts',
+      )
+      tree = hostsTree
+
+      expect(qrStartCount).toBe(1)
+      expect(findElement(tree, (n: any) => n.props?.className === 'dshRemoteQrLogin')).toBeNull()
+      expect(findElement(tree, (n: any) => n.props?.className === 'dshRemoteHosts')).not.toBeNull()
+    })
+  }
+
+  if (entrance === 'settings') {
+    it('shows skipLegacyStorageMigration only for writable foreign STORAGE_CONFLICT and recovers via settings.legacyStorage.skip', async () => {
+      const { React, resetRender, unmount } = createTestHarness()
+      cleanups.push(unmount)
+      vi.stubGlobal('window', {
+        requestAnimationFrame: vi.fn(), cancelAnimationFrame: vi.fn(),
+        addEventListener: vi.fn(), removeEventListener: vi.fn(),
+      })
+
+      const foreignStartupError = {
+        code: 'STORAGE_CONFLICT',
+        message: 'Remote storage ownership could not be verified; nothing was moved. Legacy directory contains no Remote identity records and matches another Remote/tunnel plugin layout. Skip legacy migration in Remote settings to start with fresh ds-harness-remote storage. Unexpected entries "access.json", "bin", "machines.json" were found.',
+      }
+      let recovered = false
+      const control = vi.fn(async (endpoint: string) => {
+        if (endpoint === 'settings.get') {
+          return {
+            config: { logLevel: 'info' },
+            deviceName: 'test-host',
+            writable: true,
+            applies: 'restart',
+            associations: {},
+            ...(recovered ? {} : { startupError: foreignStartupError }),
+          } satisfies PluginSettingsView
+        }
+        if (endpoint === 'settings.legacyStorage.skip') {
+          recovered = true
+          return {
+            config: { logLevel: 'info' },
+            deviceName: 'test-host',
+            writable: true,
+            applies: 'live',
+            associations: {},
+          } satisfies PluginSettingsView
+        }
+        if (endpoint === 'status') {
+          return {
+            mode: 'local',
+            available: false,
+            hostAuthorizationAvailable: recovered,
+            ...(recovered ? {} : { startupError: foreignStartupError }),
+          }
+        }
+        return {}
+      })
+
+      const Component = createRemotePluginOptions(React) as any
+      const render = () => {
+        resetRender()
+        return Component({
+          control,
+          statusFeed: { subscribe: () => () => {}, getSnapshot: () => undefined },
+          t: (k: string) => k,
+          view: 'page',
+          sidebarEntry: { read: () => 'standard', subscribe: () => () => {}, publish: () => {} },
+        })
+      }
+
+      const { el: skipBtn } = await waitForElement(
+        render,
+        (n: any) => n.type === 'button' && n.children?.includes('skipLegacyStorageMigration'),
+      )
+      expect(skipBtn).not.toBeNull()
+      skipBtn.props.onClick()
+      const { tree: treeAfter, el: noticeEl } = await waitForElement(
+        render,
+        (n: any) => n.props?.className === 'dshRemoteNotice',
+      )
+      expect(noticeEl).not.toBeNull()
+      expect(control).toHaveBeenCalledWith('settings.legacyStorage.skip', {})
+      expect(findElement(treeAfter, (n: any) => n.props?.className === 'dshRemoteError')).toBeNull()
+    })
+  }
 })

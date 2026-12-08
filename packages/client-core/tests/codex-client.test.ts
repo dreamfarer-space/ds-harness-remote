@@ -314,12 +314,16 @@ describe('Codex display projection', () => {
       params: { turn: { id: 'turn_status', status: 'inProgress', items: [] } },
     })
     expect(state.activeTurnId).toBe('turn_status')
+    state = reduceCodexTimelineFrame(state, {
+      method: 'dsh/goalStatus',
+      params: { goalActive: true },
+    })
 
     state = reduceCodexTimelineFrame(state, {
       method: 'thread/status/changed',
       params: { status: { type: 'idle' } },
     })
-    expect(state).toMatchObject({ session: { status: 'idle' } })
+    expect(state).toMatchObject({ session: { status: 'idle', goalActive: true } })
     expect(state.activeTurnId).toBeUndefined()
     expect(state.items.every(item => item.status !== 'running')).toBe(true)
 
@@ -331,7 +335,12 @@ describe('Codex display projection', () => {
       method: 'thread/status/changed',
       params: { status: { type: 'systemError' } },
     })
-    expect(state).toMatchObject({ session: { status: 'failed' } })
+    expect(state).toMatchObject({ session: { status: 'failed', goalActive: true } })
+    state = reduceCodexTimelineFrame(state, {
+      method: 'dsh/goalStatus',
+      params: { goalActive: false },
+    })
+    expect(state.session.goalActive).toBe(false)
     expect(state.activeTurnId).toBeUndefined()
     expect(state.items.every(item => item.status !== 'running')).toBe(true)
   })
@@ -404,6 +413,35 @@ describe('Codex display projection', () => {
           expect(next.session.status).toBe('waiting')
           expect(next.items[0]).toMatchObject({ nativeRef: { requestHandle: 'approval_1' }, status: 'running' })
         }
+      },
+    })))
+  })
+
+  it('settles running approval items when turn/completed arrives without serverRequest/resolved', async () => {
+    const base = [
+      { method: 'turn/started', params: { turn: { id: 'turn_1', status: 'inProgress', items: [] } } },
+      { method: 'item/commandExecution/requestApproval', params: { turnId: 'turn_1', requestHandle: 'approval_1', command: ['pnpm', 'test'] } },
+    ].reduce(
+      (acc, frame) => reduceCodexTimelineFrame(acc, frame),
+      createCodexTimelineState({ id: 'thr_123', cwd: '/workspace/repo', createdAt: 1, updatedAt: 2, turns: [] })!,
+    )
+
+    await runScenarios([
+      { name: 'completed turn', status: 'completed', expectedItemStatus: 'completed' },
+      { name: 'failed turn', status: 'failed', expectedItemStatus: 'failed' },
+    ].map(({ name, status, expectedItemStatus }) => ({
+      name,
+      run: () => {
+        const next = reduceCodexTimelineFrame(base, {
+          method: 'turn/completed',
+          params: { turn: { id: 'turn_1', status, items: [] } },
+        })
+        expect(next.approval).toBeUndefined()
+        expect(next.items[0]).toMatchObject({
+          kind: 'approval',
+          nativeRef: { requestHandle: 'approval_1' },
+          status: expectedItemStatus,
+        })
       },
     })))
   })

@@ -1,10 +1,15 @@
-import { createContext, useContext, useEffect, useMemo, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { ActivityIndicator, Image, Modal, Pressable, StyleSheet, Text, View } from 'react-native'
+import * as Haptics from 'expo-haptics'
 import { strings } from '../locales/i18n'
 import type { ChatImage } from '../types'
+import { chatImageError } from '../services/chat-image-error'
+import { createDefaultChatImageSaver } from '../services/chat-image-save-native'
 import type { ChatImageLoader } from '../services/chat-image-loader'
 import { validatedImageDataUri } from '../services/chat-image-loader'
+import { Alert } from './alert'
 import { useTheme } from './theme-context'
+import { PinchZoomView } from './pinch-zoom-view'
 
 const imageLoaderContext = createContext<ChatImageLoader | undefined>(undefined)
 export const ChatImageProvider = imageLoaderContext.Provider
@@ -15,10 +20,37 @@ export function ChatImageView({ image, remoteSource = false }: { image: ChatImag
   const { colors } = useTheme()
   const [attempt, setAttempt] = useState(0)
   const [expanded, setExpanded] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [notice, setNotice] = useState<string>()
+  const noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const source = useMemo(() => image, [image.sessionId, image.attachmentId, image.uri, image.name])
-  const [result, setResult] = useState<{ source: ChatImage; load: typeof load; uri?: string; failed?: boolean }>()
+  const [result, setResult] = useState<{ source: ChatImage; load: typeof load; uri?: string; error?: string }>()
   const current = result?.source === source && result.load === load ? result : undefined
   const label = image.name || strings.chat.unnamedImage
+  const saver = useMemo(() => createDefaultChatImageSaver(), [])
+  useEffect(() => () => {
+    if (noticeTimer.current !== undefined) clearTimeout(noticeTimer.current)
+  }, [])
+  const showNotice = useCallback((text: string) => {
+    if (noticeTimer.current !== undefined) clearTimeout(noticeTimer.current)
+    setNotice(text)
+    noticeTimer.current = setTimeout(() => setNotice(undefined), 2500)
+  }, [])
+  const saveImage = useCallback(async () => {
+    const uri = current?.uri
+    if (uri === undefined || saving) return
+    setSaving(true)
+    try {
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {})
+      const outcome = await saver(uri, image.name)
+      if (outcome === 'downloads') showNotice(strings.tools.savedToDownloads)
+      else if (outcome === 'saved') showNotice(strings.tools.downloaded)
+    } catch (error) {
+      Alert.alert(strings.chat.imageSaveFailed, error instanceof Error ? error.message : undefined)
+    } finally {
+      setSaving(false)
+    }
+  }, [current?.uri, image.name, saver, saving, showNotice])
   useEffect(() => {
     const controller = new AbortController()
     setResult(undefined)
@@ -32,39 +64,50 @@ export function ChatImageView({ image, remoteSource = false }: { image: ChatImag
     }
     void resolve().then(uri => {
       if (!controller.signal.aborted) setResult({ source, load, uri })
-    }).catch(() => {
-      if (!controller.signal.aborted) setResult({ source, load, failed: true })
+    }).catch(err => {
+      if (!controller.signal.aborted) setResult({ source, load, error: chatImageError(err) })
     })
     return () => controller.abort()
   }, [source, load, attempt, remoteSource])
-  const fail = () => setResult({ source, load, failed: true })
+  const fail = () => setResult({ source, load, error: chatImageError(new Error('Image decode failed')) })
   return <View style={[styles.frame, { backgroundColor: colors.surface }]}>
-    <Pressable accessibilityRole="button" accessibilityLabel={current?.failed ? `${label} · ${strings.common.retry}` : label}
-      onPress={() => current?.uri ? setExpanded(true) : current?.failed && setAttempt(value => value + 1)} style={styles.frame}>
+    <Pressable accessibilityRole="button" accessibilityLabel={current?.error ? `${label} · ${current.error} · ${strings.common.retry}` : label}
+      onPress={() => current?.uri ? setExpanded(true) : current?.error !== undefined && setAttempt(value => value + 1)} style={styles.frame}>
       {current?.uri
         ? <Image source={{ uri: current.uri }} style={styles.frame} resizeMode="contain" onError={fail} />
         : <View style={styles.placeholder}>
-            {current?.failed ? <Text style={{ color: colors.muted }}>{strings.common.unavailable} · {strings.common.retry}</Text>
+            {current?.error !== undefined
+              ? <Text numberOfLines={4} style={[styles.errorText, { color: colors.muted }]}>{current.error}</Text>
               : <ActivityIndicator color={colors.primary} />}
             <Text numberOfLines={2} style={{ color: colors.muted }}>{label}</Text>
           </View>}
     </Pressable>
-    <Modal visible={expanded && current?.uri !== undefined} transparent onRequestClose={() => setExpanded(false)}>
-      <View style={styles.backdrop}>
-        <Pressable accessibilityRole="button" accessibilityLabel={strings.common.close} onPress={() => setExpanded(false)} style={styles.close}>
-          <Text style={styles.closeText}>{strings.common.close}</Text>
-        </Pressable>
-        {current?.uri && <Image accessibilityLabel={label} source={{ uri: current.uri }} resizeMode="contain" style={styles.full} onError={fail} />}
-      </View>
-    </Modal>
+    {expanded && current?.uri !== undefined && (
+      <Modal visible transparent statusBarTranslucent onRequestClose={() => setExpanded(false)}>
+        <View style={styles.backdrop}>
+          <PinchZoomView disabled={saving} onLongPress={saveImage}>
+            <Image accessibilityLabel={label} source={{ uri: current.uri }} resizeMode="contain" style={styles.full} onError={fail} />
+          </PinchZoomView>
+          {notice !== undefined && <View pointerEvents="none" style={styles.noticeWrap}>
+            <Text style={styles.noticeText}>{notice}</Text>
+          </View>}
+          <Pressable accessibilityRole="button" accessibilityLabel={strings.common.close} onPress={() => setExpanded(false)} style={styles.close}>
+            <Text style={styles.closeText}>{strings.common.close}</Text>
+          </Pressable>
+        </View>
+      </Modal>
+    )}
   </View>
 }
 
 const styles = StyleSheet.create({
   frame: { width: 220, height: 160, borderRadius: 8, overflow: 'hidden' },
   placeholder: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 12, gap: 8 },
+  errorText: { fontSize: 12, lineHeight: 16, textAlign: 'center' },
   backdrop: { flex: 1, backgroundColor: '#000', paddingTop: 52, paddingBottom: 24 },
-  close: { alignSelf: 'flex-end', padding: 16 },
+  close: { position: 'absolute', top: 40, right: 0, padding: 16, zIndex: 2 },
   closeText: { color: '#fff', fontSize: 16 },
   full: { flex: 1, width: '100%' },
+  noticeWrap: { position: 'absolute', left: 0, right: 0, bottom: 40, alignItems: 'center', zIndex: 3 },
+  noticeText: { color: '#fff', backgroundColor: 'rgba(0,0,0,0.75)', fontSize: 13, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 999, overflow: 'hidden' },
 })

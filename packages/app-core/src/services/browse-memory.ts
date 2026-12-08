@@ -2,6 +2,8 @@ import { strings } from '../locales/i18n'
 import { create } from 'zustand'
 const filesystem = () => import('expo-file-system/legacy')
 import { encryptFrame, decryptFrame, fromBase64Url, toBase64Url } from '@dsh-remote/crypto'
+import { parseHandoffMessage, parseHandoffMeta, type PendingHandoffDraft } from '../lib/handoff-context'
+import { firstLineSnippet, isHandoffRawText, type SessionHandoffOrigin } from '../lib/handoff-preview'
 import { acpWorkspaceSuppressionKey, isAcpManagedBackend, isDeletedAcpWorkspace } from '../lib/workspace-key'
 import type { AgentBackend, ChatImage, ChatItem, PromptImage, RemoteDevice, RemoteSession, ServerConfig, WorkspaceView } from '../types'
 
@@ -9,25 +11,36 @@ export { isDeletedAcpWorkspace }
 
 export type ReadingPosition = { key?: string; offset: number; atBottom: boolean }
 export type BrowseEntry = {
-  draft?: string; images?: PromptImage[]; quotes?: string[]; position?: ReadingPosition; starred?: boolean
+  draft?: string; images?: PromptImage[]; quotes?: string[]; handoff?: PendingHandoffDraft
+  position?: ReadingPosition; starred?: boolean
   seenAt?: number; visitedAt?: number; session?: RemoteSession
   groupRounds?: Record<string, Record<string, string | number | boolean | null>[]>
   messages?: ChatItem[]
 }
+export type CatalogSnapshot = {
+  workspaces: WorkspaceView[]
+  sessions: RemoteSession[]
+  pinnedSessionIds?: string[]
+  archivedSessionIds?: string[]
+}
 type Snapshot = {
   entries: Record<string, BrowseEntry>
-  catalogs: Record<string, { workspaces: WorkspaceView[]; sessions: RemoteSession[] }>
+  catalogs: Record<string, CatalogSnapshot>
   deletedWorkspaces: Record<string, string[]>
+  hiddenHosts: Record<string, string[]>
   hostModes: Record<string, 'agent' | 'bot'>
+  handoffOrigins: Record<string, Record<string, SessionHandoffOrigin>>
   resume: boolean; notifications: boolean; autoConnectHost: boolean
   last?: { scope: string; deviceId: string; sessionId: string }
 }
 type Memory = Snapshot & { ready: boolean; error?: string }
-const empty = (): Snapshot => ({ entries: {}, catalogs: {}, deletedWorkspaces: {}, hostModes: {}, resume: false, notifications: true, autoConnectHost: true })
+const empty = (): Snapshot => ({ entries: {}, catalogs: {}, deletedWorkspaces: {}, hiddenHosts: {}, hostModes: {}, handoffOrigins: {}, resume: false, notifications: true, autoConnectHost: true })
 export const useBrowseMemory = create<Memory>(() => ({ ...empty(), ready: false }))
 export const browseScope = (state: {config?: ServerConfig; selectedDevice?: RemoteDevice}): string => JSON.stringify([
   state.config?.baseUrl, state.config?.account, state.selectedDevice?.deviceId, state.selectedDevice?.identityKey,
 ])
+export const hostListScope = (config?: { readonly baseUrl?: string | undefined; readonly account?: string | undefined } | undefined): string =>
+  config?.baseUrl && config?.account ? JSON.stringify([config.baseUrl, config.account]) : ''
 export const browseKey = (scope: string, id: string): string => JSON.stringify([scope, id])
 let key: Uint8Array | undefined
 let timer: ReturnType<typeof setTimeout> | undefined
@@ -40,6 +53,8 @@ const aad = 'dsh-remote-private-browse-v1'
 export const MAX_CACHED_MESSAGES_PER_SESSION = 30
 export const MAX_CACHED_SESSIONS = 10
 const MAX_DELETED_WORKSPACES_PER_SCOPE = 500
+const MAX_HIDDEN_HOSTS_PER_SCOPE = 500
+const MAX_HANDOFF_ORIGINS_PER_SCOPE = 500
 const MAX_TEXT_CHARS = 32768
 
 const capText = (text?: string): string | undefined =>
@@ -80,7 +95,7 @@ export function isValidCachedChatItem(item: unknown): item is ChatItem {
   if (!item || typeof item !== 'object') return false
   const candidate = item as Record<string, unknown>
   return typeof candidate.id === 'string' && typeof candidate.kind === 'string' &&
-    ['message', 'tool', 'approval', 'question'].includes(candidate.kind)
+    ['message', 'tool', 'question'].includes(candidate.kind)
 }
 
 export function sanitizeCachedMessages(items?: ChatItem[]): ChatItem[] | undefined {
@@ -125,19 +140,107 @@ export function enforceSessionMessageLimits(
 function safeSession(session: RemoteSession): RemoteSession {
   return { sessionId: session.sessionId, nativeId: session.nativeId, backend: session.backend,
     title: session.title, cwd: session.cwd, updatedAt: session.updatedAt, blank: session.blank,
-    parentSessionId: session.parentSessionId, running: false,
+    parentSessionId: session.parentSessionId, origin: session.origin, running: false,
     projections: {values: {remoteStatusKnown: false, codexStatus: 'unknown'}} }
 }
-function sanitizeDeletedWorkspaces(value: unknown): Record<string, string[]> {
+function sanitizeHandoffOrigin(value: unknown): SessionHandoffOrigin | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const record = value as Record<string, unknown>
+  const sourceBackend = typeof record.sourceBackend === 'string' ? record.sourceBackend.trim() : ''
+  if (!sourceBackend) return undefined
+  const targetBackend = typeof record.targetBackend === 'string' && record.targetBackend.trim()
+    ? record.targetBackend.trim()
+    : undefined
+  const sourceSessionId = typeof record.sourceSessionId === 'string' && record.sourceSessionId.trim()
+    ? record.sourceSessionId.trim()
+    : undefined
+  const rawTitle = typeof record.sourceTitle === 'string'
+    ? record.sourceTitle.replace(/\s+/gu, ' ').trim().slice(0, 200)
+    : undefined
+  const sourceTitle = rawTitle && !isHandoffRawText(rawTitle) ? rawTitle : undefined
+  const fallbackTitle = typeof record.fallbackTitle === 'string'
+    ? firstLineSnippet(record.fallbackTitle, 120)
+    : undefined
+  const preset = record.preset === 'review' || record.preset === 'continue' || record.preset === 'custom'
+    ? record.preset
+    : undefined
+  const createdAt = typeof record.createdAt === 'number' && Number.isFinite(record.createdAt) && record.createdAt >= 0
+    ? record.createdAt
+    : undefined
+  return {
+    sourceBackend,
+    ...(targetBackend !== undefined ? { targetBackend } : {}),
+    ...(sourceSessionId !== undefined ? { sourceSessionId } : {}),
+    ...(sourceTitle !== undefined ? { sourceTitle } : {}),
+    ...(fallbackTitle !== undefined ? { fallbackTitle } : {}),
+    ...(preset !== undefined ? { preset } : {}),
+    ...(createdAt !== undefined ? { createdAt } : {}),
+  }
+}
+
+function capScopeHandoffOrigins(
+  map: Record<string, SessionHandoffOrigin>,
+): Record<string, SessionHandoffOrigin> {
+  const entries = Object.entries(map)
+  if (entries.length <= MAX_HANDOFF_ORIGINS_PER_SCOPE) return map
+  entries.sort((a, b) => (b[1].createdAt ?? 0) - (a[1].createdAt ?? 0))
+  return Object.fromEntries(entries.slice(0, MAX_HANDOFF_ORIGINS_PER_SCOPE))
+}
+
+function sanitizeHandoffOrigins(
+  value: unknown,
+): Record<string, Record<string, SessionHandoffOrigin>> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+  const result: Record<string, Record<string, SessionHandoffOrigin>> = {}
+  for (const [scope, rawMap] of Object.entries(value)) {
+    if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) continue
+    const cleanScope: Record<string, SessionHandoffOrigin> = {}
+    for (const [sessionId, origin] of Object.entries(rawMap)) {
+      if (!sessionId) continue
+      const sanitized = sanitizeHandoffOrigin(origin)
+      if (sanitized !== undefined) cleanScope[sessionId] = sanitized
+    }
+    if (Object.keys(cleanScope).length > 0) {
+      result[scope] = capScopeHandoffOrigins(cleanScope)
+    }
+  }
+  return result
+}
+
+function handoffOriginEqual(a: SessionHandoffOrigin | undefined, b: SessionHandoffOrigin): boolean {
+  if (a === undefined) return false
+  return a.sourceBackend === b.sourceBackend
+    && a.targetBackend === b.targetBackend
+    && a.sourceSessionId === b.sourceSessionId
+    && a.sourceTitle === b.sourceTitle
+    && a.fallbackTitle === b.fallbackTitle
+    && a.preset === b.preset
+    && a.createdAt === b.createdAt
+}
+
+function sanitizeScopedStringLists(value: unknown, maxPerScope: number): Record<string, string[]> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
   const result: Record<string, string[]> = {}
   for (const [scope, items] of Object.entries(value)) {
-    if (!Array.isArray(items)) continue
+    if (!scope || !Array.isArray(items)) continue
     const deduped = [...new Set(items.filter((item): item is string => typeof item === 'string' && item.length > 0))]
-      .slice(-MAX_DELETED_WORKSPACES_PER_SCOPE)
+      .slice(-maxPerScope)
     if (deduped.length > 0) result[scope] = deduped
   }
   return result
+}
+
+function sanitizeDeletedWorkspaces(value: unknown): Record<string, string[]> {
+  return sanitizeScopedStringLists(value, MAX_DELETED_WORKSPACES_PER_SCOPE)
+}
+
+function sanitizeHiddenHosts(value: unknown): Record<string, string[]> {
+  return sanitizeScopedStringLists(value, MAX_HIDDEN_HOSTS_PER_SCOPE)
+}
+
+function sanitizeCatalogSessionIds(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  return [...new Set(value.filter((item): item is string => typeof item === 'string' && item.length > 0))]
 }
 
 function filterCatalogByDeletedKeys(
@@ -167,11 +270,19 @@ function filterCatalogByDeletedKeys(
       && session.cwd !== undefined
       && isDeletedAcpWorkspace(deletedKeys, session.backend, session.cwd, platform)
     ) {
+      removedSessionIds.add(session.sessionId)
       return false
     }
     return true
   })
-  return { workspaces: keptWorkspaces, sessions: keptSessions }
+  const pinnedSessionIds = catalog.pinnedSessionIds?.filter(id => !removedSessionIds.has(id))
+  const archivedSessionIds = catalog.archivedSessionIds?.filter(id => !removedSessionIds.has(id))
+  return {
+    workspaces: keptWorkspaces,
+    sessions: keptSessions,
+    ...(pinnedSessionIds !== undefined ? { pinnedSessionIds } : {}),
+    ...(archivedSessionIds !== undefined ? { archivedSessionIds } : {}),
+  }
 }
 
 function restoreCatalog(catalog: Snapshot['catalogs'][string], deletedKeys?: ReadonlySet<string>): Snapshot['catalogs'][string] {
@@ -183,6 +294,8 @@ function restoreCatalog(catalog: Snapshot['catalogs'][string], deletedKeys?: Rea
     const previous = sessions.get(id)
     if (previous === undefined || session.updatedAt > previous.updatedAt) sessions.set(id, safeSession(session))
   }
+  const pinnedSessionIds = sanitizeCatalogSessionIds(catalog.pinnedSessionIds)
+  const archivedSessionIds = sanitizeCatalogSessionIds(catalog.archivedSessionIds)
   return filterCatalogByDeletedKeys(
     {
       sessions: [...sessions.values()],
@@ -190,6 +303,8 @@ function restoreCatalog(catalog: Snapshot['catalogs'][string], deletedKeys?: Rea
         ...workspace,
         sessionIds: [...new Set(workspace.sessionIds)],
       })),
+      ...(pinnedSessionIds !== undefined ? { pinnedSessionIds } : {}),
+      ...(archivedSessionIds !== undefined ? { archivedSessionIds } : {}),
     },
     deletedKeys,
   )
@@ -234,16 +349,41 @@ function sanitizeDraftQuotes(quotes?: string[]): string[] | undefined {
   return valid.length === 0 ? undefined : valid
 }
 
+function sanitizePendingHandoff(value: unknown): PendingHandoffDraft | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const candidate = value as Record<string, unknown>
+  if (
+    typeof candidate.contextBlock !== 'string'
+    || candidate.contextBlock.length === 0
+    || candidate.contextBlock.length > MAX_TEXT_CHARS
+  ) {
+    return undefined
+  }
+  const meta = parseHandoffMeta(candidate.meta)
+  if (meta === undefined) return undefined
+  if (parseHandoffMessage(candidate.contextBlock) === undefined) return undefined
+  return {
+    meta: {
+      ...meta,
+      ...(meta.sourceTitle !== undefined ? { sourceTitle: capText(meta.sourceTitle) } : {}),
+      ...(meta.cwd !== undefined ? { cwd: capText(meta.cwd) } : {}),
+    },
+    contextBlock: candidate.contextBlock,
+  }
+}
+
 function savedEntry(value: BrowseEntry): BrowseEntry {
   const messages = sanitizeCachedMessages(value.messages)
   const images = sanitizeDraftImages(value.images)
   const quotes = sanitizeDraftQuotes(value.quotes)
+  const handoff = sanitizePendingHandoff(value.handoff)
   return { draft: value.draft, position: value.position, starred: value.starred,
     seenAt: value.seenAt, visitedAt: value.visitedAt,
     session: value.session === undefined ? undefined : safeSession(value.session),
     groupRounds: sanitizeGroupRounds(value.groupRounds),
     ...(images !== undefined ? { images } : {}),
     ...(quotes !== undefined ? { quotes } : {}),
+    ...(handoff !== undefined ? { handoff } : {}),
     ...(messages !== undefined ? { messages } : {}) }
 }
 function snapshot(): Snapshot {
@@ -254,7 +394,9 @@ function snapshot(): Snapshot {
     entries: limitedEntries,
     catalogs: state.catalogs,
     deletedWorkspaces: sanitizeDeletedWorkspaces(state.deletedWorkspaces),
+    hiddenHosts: sanitizeHiddenHosts(state.hiddenHosts),
     hostModes: state.hostModes,
+    handoffOrigins: sanitizeHandoffOrigins(state.handoffOrigins),
     resume: state.resume,
     notifications: state.notifications,
     autoConnectHost: state.autoConnectHost,
@@ -295,6 +437,8 @@ export async function hydrateBrowseMemory(): Promise<void> {
       const encrypted = JSON.parse(await FileSystem.readAsStringAsync(file(FileSystem)))
       const data = JSON.parse(new TextDecoder().decode(decryptFrame(key, encrypted, aad))) as Snapshot
       const deletedWorkspaces = sanitizeDeletedWorkspaces(data.deletedWorkspaces)
+      const hiddenHosts = sanitizeHiddenHosts(data.hiddenHosts)
+      const handoffOrigins = sanitizeHandoffOrigins(data.handoffOrigins)
       const catalogs = Object.fromEntries(
         Object.entries(data.catalogs ?? {}).map(([scope, catalog]) => [
           scope,
@@ -310,6 +454,8 @@ export async function hydrateBrowseMemory(): Promise<void> {
         entries: limitedEntries,
         catalogs,
         deletedWorkspaces,
+        hiddenHosts,
+        handoffOrigins,
         ready: true,
       })
       if (Object.values(data.entries ?? {}).some(value => value.messages && !value.messages.every(isValidCachedChatItem))) {
@@ -360,11 +506,84 @@ export function unmarkDeletedAcpWorkspace(scope: string, backend: AgentBackend, 
   })
   schedule()
 }
-export function saveBrowseCatalog(scope: string, workspaces: WorkspaceView[], sessions: RemoteSession[]): void {
-  const catalog = {workspaces, sessions: sessions.map(safeSession)}
-  if (JSON.stringify(useBrowseMemory.getState().catalogs[scope]) === JSON.stringify(catalog)) return
+
+/**
+ * Local-only offline host hiding, scoped by `[baseUrl, account]`.
+ * Online or currently selected Hosts are never treated as hidden so a host
+ * coming back online reappears automatically without mutating Server state.
+ */
+export function isHostHidden(
+  device: Pick<RemoteDevice, 'deviceId' | 'online'>,
+  hiddenIds: readonly string[],
+  selectedDeviceId?: string | undefined,
+): boolean {
+  if (device.online || device.deviceId === selectedDeviceId) return false
+  return hiddenIds.includes(device.deviceId)
+}
+
+export function hideOfflineHost(scope: string, deviceId: string): void {
+  if (!scope || !deviceId) return
+  useBrowseMemory.setState(state => {
+    const existing = state.hiddenHosts[scope] ?? []
+    if (existing.includes(deviceId)) return {}
+    const nextList = [...existing, deviceId].slice(-MAX_HIDDEN_HOSTS_PER_SCOPE)
+    return { hiddenHosts: { ...state.hiddenHosts, [scope]: nextList } }
+  })
+  schedule()
+}
+
+export function unhideOfflineHost(scope: string, deviceId: string): void {
+  if (!scope || !deviceId) return
+  useBrowseMemory.setState(state => {
+    const existing = state.hiddenHosts[scope]
+    if (!existing || !existing.includes(deviceId)) return {}
+    const filtered = existing.filter(item => item !== deviceId)
+    const nextHidden = { ...state.hiddenHosts }
+    if (filtered.length === 0) delete nextHidden[scope]
+    else nextHidden[scope] = filtered
+    return { hiddenHosts: nextHidden }
+  })
+  schedule()
+}
+
+export function pruneHiddenOfflineHosts(scope: string, activeDeviceIds: ReadonlySet<string>): void {
+  if (!scope) return
+  useBrowseMemory.setState(state => {
+    const existing = state.hiddenHosts[scope]
+    if (!existing || existing.length === 0) return {}
+    const filtered = existing.filter(item => activeDeviceIds.has(item))
+    if (filtered.length === existing.length) return {}
+    const nextHidden = { ...state.hiddenHosts }
+    if (filtered.length === 0) delete nextHidden[scope]
+    else nextHidden[scope] = filtered
+    return { hiddenHosts: nextHidden }
+  })
+  schedule()
+}
+
+export function saveBrowseCatalog(
+  scope: string,
+  workspaces: WorkspaceView[],
+  sessions: RemoteSession[],
+  meta?: { pinnedSessionIds?: readonly string[]; archivedSessionIds?: readonly string[] },
+): boolean {
+  const existing = useBrowseMemory.getState().catalogs[scope]
+  const pinnedSessionIds = meta?.pinnedSessionIds !== undefined
+    ? sanitizeCatalogSessionIds(meta.pinnedSessionIds)
+    : existing?.pinnedSessionIds
+  const archivedSessionIds = meta?.archivedSessionIds !== undefined
+    ? sanitizeCatalogSessionIds(meta.archivedSessionIds)
+    : existing?.archivedSessionIds
+  const catalog: CatalogSnapshot = {
+    workspaces,
+    sessions: sessions.map(safeSession),
+    ...(pinnedSessionIds !== undefined ? { pinnedSessionIds } : {}),
+    ...(archivedSessionIds !== undefined ? { archivedSessionIds } : {}),
+  }
+  if (JSON.stringify(existing) === JSON.stringify(catalog)) return false
   useBrowseMemory.setState(state => ({catalogs: {...state.catalogs, [scope]: catalog}}))
   schedule()
+  return true
 }
 export function saveSessionMessagesSnapshot(scope: string, id: string, messages: ChatItem[]): void {
   updateBrowseEntry(scope, id, { messages: sanitizeCachedMessages(messages) })
@@ -387,6 +606,42 @@ export async function clearBrowseMemory(): Promise<void> {
 export function saveHostMode(scope: string, mode: 'agent' | 'bot'): void {
   useBrowseMemory.setState(state => ({hostModes: {...state.hostModes, [scope]: mode}}))
   void flushBrowseMemory()
+}
+
+export function getHandoffOrigin(scope: string, sessionId: string): SessionHandoffOrigin | undefined {
+  return useBrowseMemory.getState().handoffOrigins[scope]?.[sessionId]
+}
+
+export function recordHandoffOrigin(
+  scope: string,
+  sessionId: string,
+  origin: SessionHandoffOrigin,
+): void {
+  if (!scope || !sessionId) return
+  const incoming = sanitizeHandoffOrigin(origin)
+  if (incoming === undefined) return
+  const currentScopeMap = useBrowseMemory.getState().handoffOrigins[scope]
+  const existing = currentScopeMap?.[sessionId]
+  const merged: SessionHandoffOrigin = existing === undefined
+    ? incoming
+    : {
+        sourceBackend: incoming.sourceBackend || existing.sourceBackend,
+        targetBackend: incoming.targetBackend ?? existing.targetBackend,
+        sourceSessionId: incoming.sourceSessionId ?? existing.sourceSessionId,
+        sourceTitle: incoming.sourceTitle ?? existing.sourceTitle,
+        fallbackTitle: incoming.fallbackTitle ?? existing.fallbackTitle,
+        preset: incoming.preset ?? existing.preset,
+        createdAt: incoming.createdAt ?? existing.createdAt,
+      }
+  if (handoffOriginEqual(existing, merged)) return
+  useBrowseMemory.setState(state => {
+    const scopeMap = state.handoffOrigins[scope] ?? {}
+    const nextScopeMap = capScopeHandoffOrigins({ ...scopeMap, [sessionId]: merged })
+    return {
+      handoffOrigins: { ...state.handoffOrigins, [scope]: nextScopeMap },
+    }
+  })
+  schedule()
 }
 
 // Keep the same session LRU, encryption and reset lifecycle as ordinary history.

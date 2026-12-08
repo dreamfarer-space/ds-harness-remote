@@ -5,6 +5,8 @@ import type {
   CodexAppTransferReadResult,
 } from '@dsh-remote/protocol'
 import {
+  base64ToBytes as decodeCanonicalBase64,
+  bytesToBase64,
   CODEX_APP_TRANSFER_CHUNK_BYTES,
   MAX_CODEX_APP_TRANSFER_BYTES,
 } from '@dsh-remote/protocol'
@@ -27,6 +29,7 @@ export interface DisplaySession {
   createdAt: number
   updatedAt: number
   status: 'idle' | 'running' | 'waiting' | 'failed'
+  goalActive?: boolean
   archived?: boolean
   pinned?: boolean
 }
@@ -473,6 +476,10 @@ function reduceCodexFrame(
   frame: { method: string; params: unknown },
 ): CodexTimelineState {
   const params = isRecord(frame.params) ? frame.params : {}
+  if (frame.method === 'dsh/goalStatus' && typeof params.goalActive === 'boolean') {
+    if (state.session.goalActive === params.goalActive) return state
+    return { ...state, session: { ...state.session, goalActive: params.goalActive } }
+  }
   if (frame.method === 'thread/status/changed') {
     const status = projectThreadStatus(params.status)
     // An inactive/system-error status is terminal evidence for the current
@@ -607,10 +614,12 @@ function reduceCodexFrame(
   if (frame.method === 'turn/completed') {
     const turn = isRecord(params.turn) ? params.turn : undefined
     const failed = turn?.status === 'failed' || turn?.error !== null && turn?.error !== undefined
+    const terminalItemStatus = failed ? 'failed' as const : 'completed' as const
+    const mergedItems = turn === undefined ? state.items : upsertItems(state.items, projectTurn(turn, state.session.nativeId))
     const next = {
       ...state,
       session: { ...state.session, status: failed ? 'failed' as const : 'idle' as const },
-      items: turn === undefined ? state.items : upsertItems(state.items, projectTurn(turn, state.session.nativeId)),
+      items: mergedItems.map(item => item.status === 'running' ? { ...item, status: terminalItemStatus } : item),
       approval: undefined,
     }
     delete next.activeTurnId
@@ -1087,23 +1096,8 @@ function normalizeTimestamp(value: unknown): number {
   return value < 10_000_000_000 ? value * 1_000 : value
 }
 
-function bytesToBase64(value: Uint8Array): string {
-  let binary = ''
-  for (let index = 0; index < value.length; index += 1) binary += String.fromCharCode(value[index]!)
-  return btoa(binary)
-}
-
 function base64ToBytes(value: string): Uint8Array {
-  let binary: string
-  try {
-    binary = atob(value)
-  } catch {
-    throw invalidResponse('transfer data')
-  }
-  const bytes = new Uint8Array(binary.length)
-  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index)
-  if (bytesToBase64(bytes) !== value) throw invalidResponse('transfer data')
-  return bytes
+  return decodeCanonicalBase64(value, { canonical: true, createError: () => invalidResponse('transfer data') })
 }
 
 function invalidResponse(part: string): RemoteGatewayError {

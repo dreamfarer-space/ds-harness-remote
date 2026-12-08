@@ -86,13 +86,12 @@ Client                    Server                         Host
 
 Noise transport plaintext 承载 Remote RPC/Event envelope，以及 envelope 内的官方 Harness 数据面：
 
-- 官方 Typert Remote call、stream 与 event carrier，当前兼容范围见[兼容说明](compatibility.zh.md)；Host、随包 Client 和 Android 已移除 rc.2 ApiProxy，独立 VS Code 保留的历史路径不能用于推断当前 Host 支持；
+- 官方 Typert Remote call、stream 与 event carrier，当前兼容范围见[兼容说明](compatibility.zh.md)；Host、随包 Client 和 Android 已移除 rc.2 ApiProxy；
 - CodeX / ACP 独立领域 RPC、事件和有界 transfer；
 - 独立 `workspace.upload.v1` 的有界文件上传；
 - Prompt、回复、问题与 permission 响应；
 - Workspace、Session、模型与设置操作的数据；
 - 图片 Prompt 的有界分块；
-- 可选 `dsh-file-viewer` provider 授权后的只读文件 stat、list 和 range read。
 
 Host 解密后仍会通过固定 allowlist 限制可调用的官方 Harness endpoint。端到端加密回答的是“谁能读取或篡改消息”，allowlist 回答的是“已授权远端能调用什么”；两者不能互相替代。
 

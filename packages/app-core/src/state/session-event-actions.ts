@@ -1,4 +1,4 @@
-import { reduceCodexTimelineFrame } from '@dsh-remote/client-core'
+import { parseCodexTokenUsage, reduceCodexTimelineFrame } from '@dsh-remote/client-core'
 import { friendlyError } from '../lib/errors'
 import { strings as zhCN } from '../locales/i18n'
 import {
@@ -14,6 +14,7 @@ import type { ChatItem, RemoteSession } from '../types'
 import { applyMuxFrameToMessages, sessionRunningForMuxFrame, settleOrphanedQueuedItems } from './event-reducer'
 import { inboxRpcIds, reconcileUserQuestionsProjection } from './message-helpers'
 import type { SessionAccess } from './session-runtime'
+import { acpUnavailableMessage } from './acp-backend-helpers'
 import { isHarnessPromptStarted, isRecord, record, stringValue } from './session-state'
 import type { AppState } from './store-state'
 
@@ -37,6 +38,7 @@ export function createSessionEventActions({ get, set, runtime }: SessionAccess):
           const nextLifecycle = {
             seq: entry?.seq ?? -1,
             turn: entry?.turn,
+            startedAt: running && entry?.running ? entry.startedAt : undefined,
             running,
             ...(running
               ? { finished: undefined }
@@ -97,7 +99,7 @@ export function createSessionEventActions({ get, set, runtime }: SessionAccess):
         let needsWorkspaceSync = false
         set(state => {
           const existing = state.sessions.find(item => item.sessionId === incoming.sessionId)
-          const isRoot = incoming.parentSessionId === undefined && incoming.origin !== 'subagent'
+          const isRoot = incoming.parentSessionId === undefined && incoming.origin === undefined
           const assigned = state.workspaces.some(w => (w.backend ?? 'harness') === 'harness' && w.sessionIds.includes(incoming.sessionId))
           if (existing === undefined && isRoot && !assigned) needsWorkspaceSync = true
           const merged = existing === undefined
@@ -106,7 +108,23 @@ export function createSessionEventActions({ get, set, runtime }: SessionAccess):
                 ...existing,
                 ...incoming,
                 ...(incoming.title === undefined && existing.title !== undefined ? { title: existing.title } : {}),
-                ...(incoming.projections === undefined && existing.projections !== undefined ? { projections: existing.projections } : {}),
+                // Key-wise projection merge: a catalog echo carries a partial
+                // summary snapshot and must not wipe live-only keys such as the
+                // ACP usage_update contextPressure or the inbox projection.
+                ...(incoming.projections === undefined && existing.projections !== undefined
+                  ? { projections: existing.projections }
+                  : existing.projections !== undefined || incoming.projections !== undefined
+                    ? {
+                        projections: {
+                          ...existing.projections,
+                          ...incoming.projections,
+                          values: {
+                            ...existing.projections?.values,
+                            ...incoming.projections?.values,
+                          },
+                        },
+                      }
+                    : {}),
               }
           return {
             sessions: existing === undefined
@@ -253,6 +271,7 @@ export function createSessionEventActions({ get, set, runtime }: SessionAccess):
                 [sessionId]: {
                   seq,
                   running,
+                  ...(running && frame.payload.event?.time ? { startedAt: frame.payload.event.time } : {}),
                   ...(frame.payload.event?.data.turn === undefined ? {} : { turn: String(frame.payload.event.data.turn) }),
                   ...(finishedMark === undefined ? {} : { finished: finishedMark }),
                 },
@@ -273,8 +292,15 @@ export function createSessionEventActions({ get, set, runtime }: SessionAccess):
       if (timeline === undefined) return
       let next = timeline
       let framePermission: ReturnType<typeof codexPermissionPresetFromResponse>
+      let codexUsage: ReturnType<typeof parseCodexTokenUsage>
       for (const frame of frames) {
         framePermission = codexPermissionPresetFromResponse(frame.params) ?? framePermission
+        if (frame.method === 'thread/tokenUsage/updated') {
+          // CodeX sessions stream the raw app-server frames to this client;
+          // usage never enters the timeline reducer, so it is folded into the
+          // session projections here — same shapes the other backends publish.
+          codexUsage = parseCodexTokenUsage(frame.params) ?? codexUsage
+        }
         if (frame.method === 'turn/completed') {
           const turnId = stringValue(record(record(frame.params).turn).id)
           if (turnId !== undefined) runtime.markCodexTurnCompleted(next.session.nativeId, turnId)
@@ -286,9 +312,9 @@ export function createSessionEventActions({ get, set, runtime }: SessionAccess):
         }
         next = reduceCodexTimelineFrame(next, frame)
       }
-      // Unknown notifications (usage, heartbeats, etc.) do not invalidate the
+      // Unknown notifications (heartbeats, etc.) do not invalidate the
       // list. Publish an ordered burst once rather than synchronously per delta.
-      if (next === timeline && framePermission === undefined) return
+      if (next === timeline && framePermission === undefined && codexUsage === undefined) return
       runtime.activeCodexTimeline = next
       const previousItems = new Map(timeline.items.map(item => [item.id, item]))
       const live = codexItemsToChat(next.items.filter(item => previousItems.get(item.id) !== item))
@@ -299,9 +325,22 @@ export function createSessionEventActions({ get, set, runtime }: SessionAccess):
         const session = framePermission === undefined
           ? updateCodexSession(current, next.session)
           : withCodexPermission(updateCodexSession(current, next.session), framePermission)
+        const withUsage = codexUsage === undefined ? session : {
+          ...session,
+          projections: {
+            ...session.projections,
+            values: {
+              ...session.projections?.values,
+              tokenUsage: codexUsage.tokenUsage,
+              // Explicit null clears a stale window share: projection stores
+              // merge values, so omission would keep the previous reading.
+              contextPressure: codexUsage.contextPressure ?? null,
+            },
+          },
+        }
         return {
-          sessions: state.sessions.map(item => item.sessionId === session.sessionId ? session : item),
-          selectedSession: state.selectedSession?.sessionId === session.sessionId ? session : state.selectedSession,
+          sessions: state.sessions.map(item => item.sessionId === session.sessionId ? withUsage : item),
+          selectedSession: state.selectedSession?.sessionId === session.sessionId ? withUsage : state.selectedSession,
           ...(live.length === 0 ? {} : { messages: {
             ...state.messages,
             [session.sessionId]: mergeCodexLive(state.messages[session.sessionId] ?? [], live),
@@ -400,14 +439,8 @@ export function createSessionEventActions({ get, set, runtime }: SessionAccess):
           }
           : {}),
       }))
-      if (kind === 'prompt_completed') {
-        if (session.backend === 'antigravity') void runtime.refreshAntigravityCatalog()
-        else if (session.backend === 'pi') void runtime.refreshPiCatalog()
-        else if (session.backend === 'opencode') void runtime.refreshOpencodeCatalog()
-        else if (session.backend === 'claude') void runtime.refreshClaudeCatalog()
-        else if (session.backend === 'hermes') void runtime.refreshHermesCatalog()
-        else if (session.backend === 'cursor') void runtime.refreshCursorCatalog()
-        else if (session.backend) void runtime.refreshCustomAcpCatalog(session.backend)
+      if (kind === 'prompt_completed' && isAcpManagedBackend(session.backend)) {
+        void runtime.refreshAcpCatalog(session.backend)
       }
     },
   }
@@ -417,12 +450,7 @@ function acpPromptFailureMessage(
   backend: RemoteSession['backend'],
   update: Record<string, unknown> | undefined,
 ): string {
-  const fallback = backend === 'claude' ? zhCN.runtime.claudeUnavailable
-    : backend === 'hermes' ? zhCN.runtime.hermesUnavailable
-    : backend === 'opencode' ? zhCN.runtime.opencodeUnavailable
-    : backend === 'pi' ? zhCN.runtime.piUnavailable
-    : backend === 'antigravity' ? zhCN.runtime.antigravityUnavailable
-    : zhCN.runtime.cursorUnavailable
+  const fallback = acpUnavailableMessage(backend)
   const code = typeof update?.code === 'string' && update.code.trim().length > 0 ? update.code.trim() : undefined
   const message = typeof update?.message === 'string' && update.message.trim().length > 0 ? update.message.trim() : undefined
   if (code === undefined && message === undefined) return fallback

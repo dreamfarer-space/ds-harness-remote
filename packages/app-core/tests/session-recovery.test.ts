@@ -1,4 +1,5 @@
 import { runScenarios, scenarioName } from '../../../scripts/test-scenarios.mjs'
+import { AgentAcpClient } from '@dsh-remote/client-core'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ChatItem, HistoryEntry, MuxStreamFrame, RemoteSession } from '../src/types'
 import { applyMuxFrame, foldHistory } from '../src/state/event-reducer'
@@ -9,11 +10,11 @@ import { ForegroundConnectionRecovery } from '../src/services/connection-recover
 
 const { proxy, transport, storage, authenticate, acp, codex, botDispatch, network } = vi.hoisted(() => ({
   proxy: { sessionHistory: vi.fn(), messageFeedbackList: vi.fn(), sessionModels: vi.fn(), sessionSelectModel: vi.fn(),
-    agentPresetList: vi.fn(), agentPresetSelect: vi.fn(), sessionCancel: vi.fn(),
+    agentPresetList: vi.fn(), agentPresetSelect: vi.fn(), agentTeamSetEnabled: vi.fn(), sessionCancel: vi.fn(),
     sessionList: vi.fn(), sessionCreate: vi.fn(), hostDescribe: vi.fn(), workspaceList: vi.fn(), workspaceArchiveSession: vi.fn(), sessionSelectPermission: vi.fn(), sessionPrompt: vi.fn(), sessionUpdateQueue: vi.fn() },
-  transport: { connect: vi.fn(), close: vi.fn(), checkHealth: vi.fn(), getNetworkDetails: vi.fn(), refreshBackends: vi.fn(), hasCodex: vi.fn(), hasCursor: vi.fn(), hasAntigravity: vi.fn(), hasPi: vi.fn(), hasOpencode: vi.fn(), hasClaude: vi.fn(), hasHermes: vi.fn(), requireClaude: vi.fn(), requireHermes: vi.fn(), requireSessionTools: vi.fn() },
+  transport: { connect: vi.fn(), close: vi.fn(), checkHealth: vi.fn(), getNetworkDetails: vi.fn(), refreshBackends: vi.fn(), hasCodex: vi.fn(), hasCursor: vi.fn(), hasAntigravity: vi.fn(), hasPi: vi.fn(), hasOpencode: vi.fn(), hasClaude: vi.fn(), hasHermes: vi.fn(), hasKimi: vi.fn(), requireClaude: vi.fn(), requireHermes: vi.fn(), requireKimi: vi.fn(), requireSessionTools: vi.fn() },
   acp: { call: vi.fn(), transferCall: vi.fn(), openStream: vi.fn(), prompt: vi.fn(), sessionModels: vi.fn(), selectModel: vi.fn(), setMode: vi.fn(), selectPermission: vi.fn(), archiveSession: vi.fn(), createSession: vi.fn() },
-  storage: { saveRecentWorkspaces: vi.fn(), saveLastConnectedDeviceId: vi.fn(), loadCodexPermissionPresets: vi.fn(), saveCodexPermissionPreset: vi.fn() },
+  storage: { saveRecentWorkspaces: vi.fn(), loadHostGateway: vi.fn(async (_key: string): Promise<string | null> => null), saveHostGateway: vi.fn(async (_key: string, _origin: string | null) => undefined), saveLastConnectedDeviceId: vi.fn(), loadCodexPermissionPresets: vi.fn(), saveCodexPermissionPreset: vi.fn() },
   codex: { request: vi.fn(), subscribe: vi.fn() },
   authenticate: vi.fn(),
   botDispatch: vi.fn(),
@@ -39,6 +40,7 @@ vi.mock('../src/services/connection', async () => {
     hasOpencode = transport.hasOpencode
     hasClaude = transport.hasClaude
     hasHermes = transport.hasHermes
+    hasKimi = transport.hasKimi
     requireSessionTools = transport.requireSessionTools
     requireCursor() { return acp }
     requireAntigravity() { return acp }
@@ -46,6 +48,7 @@ vi.mock('../src/services/connection', async () => {
     requireOpencode() { return acp }
     requireClaude() { transport.requireClaude(); return acp }
     requireHermes() { transport.requireHermes(); return acp }
+    requireKimi() { transport.requireKimi(); return acp }
     getNetworkDetails = transport.getNetworkDetails
     getStats() { return { mode: 'Relay', connected: true } }
   } }
@@ -54,7 +57,8 @@ vi.mock('../src/services/storage', () => storage)
 vi.mock('../src/services/login', () => ({}))
 vi.mock('../src/services/server-session', () => ({ serverSession: { authenticate } }))
 import { sessionChatImageLoader, useAppStore } from '../src/state/store'
-import { createCursorWorkspaceSession } from '../src/services/cursor'
+import { strings } from '../src/locales/i18n'
+import { createAcpWorkspaceSession } from '../src/services/cursor'
 import { useBotTeamStore } from '../src/state/bot-store'
 
 const session: RemoteSession = { sessionId: 's1', updatedAt: 1, running: false, blank: false,
@@ -79,6 +83,7 @@ const prepareScenario1 = () => {
   transport.hasOpencode.mockReturnValue(false)
   transport.hasClaude.mockReturnValue(false)
   transport.hasHermes.mockReturnValue(false)
+  transport.hasKimi.mockReturnValue(false)
   acp.call.mockResolvedValue([])
   acp.transferCall.mockResolvedValue({ events: [] })
   acp.prompt.mockResolvedValue({ accepted: true, stopReason: 'in_progress' })
@@ -99,7 +104,9 @@ const prepareScenario1 = () => {
   proxy.workspaceList.mockResolvedValue({ items: [], archivedSessionIds: [] })
   proxy.hostDescribe.mockResolvedValue({})
   storage.loadCodexPermissionPresets.mockResolvedValue({})
-  authenticate.mockResolvedValue({ api: {}, credentials: { accessToken: 'synthetic' } })
+  storage.loadHostGateway.mockResolvedValue(null)
+  storage.saveHostGateway.mockResolvedValue(undefined)
+  authenticate.mockResolvedValue({ api: { discoverHostGateway: vi.fn(async () => 'https://remote.example.com') }, credentials: { accessToken: 'synthetic' } })
 }
 beforeEach(prepareScenario1)
 
@@ -744,6 +751,77 @@ describe('session restore state machine', () => {
       expect(options.preferredTransports).toEqual(row.force ? ['relay'] : row.preferred)
     } })), prepareScenario1)
   })
+  it('reuses the assigned Host gateway until a connection attempt fails', async () => {
+    const primary = 'https://test-dsh.r2049.cn'
+    const pro = 'https://test-pro.r2049.cn'
+    // Seed a route written by a prior process; the new connection starts cold.
+    const saved = new Map([[JSON.stringify([primary, null, null, 'host']), pro]])
+    storage.loadHostGateway.mockImplementation(async key => saved.get(key) ?? null)
+    storage.saveHostGateway.mockImplementation(async (key, value) => {
+      if (value === null) saved.delete(key)
+      else saved.set(key, value)
+    })
+    const api = { discoverHostGateway: vi.fn().mockResolvedValue(pro), turnCredentials: vi.fn().mockResolvedValue([]) }
+    const identity = {} as never
+    const device = { deviceId: 'host' } as never
+    authenticate.mockResolvedValue({ api, credentials: { accessToken: 'device-token' } })
+    useAppStore.setState({ config: { baseUrl: primary } as never, identity })
+    expect(await useAppStore.getState().connectDevice(device)).toBe(true)
+    const [url,,,,,options] = transport.connect.mock.calls[0]!
+    expect(url).toBe(pro)
+    await options.fetchIceServers('first')
+    expect(api.turnCredentials).toHaveBeenCalledWith('first', pro)
+    expect(await options.refreshAccessToken()).toBe('device-token')
+    api.discoverHostGateway.mockResolvedValue(primary)
+    expect(await options.refreshAccessToken()).toBe('device-token')
+    expect(await useAppStore.getState().connectDevice(device)).toBe(true)
+    expect(transport.connect.mock.calls[1]![0]).toBe(pro)
+    expect(api.discoverHostGateway).not.toHaveBeenCalled()
+    transport.connect.mockRejectedValueOnce(new Error('gateway unavailable'))
+    expect(await useAppStore.getState().connectDevice(device)).toBe(false)
+    expect(await useAppStore.getState().connectDevice(device)).toBe(true)
+    expect(transport.connect.mock.calls[3]![0]).toBe(primary)
+    await transport.connect.mock.calls[3]![5].fetchIceServers('second')
+    expect(api.turnCredentials).toHaveBeenCalledWith('second', primary)
+    expect(api.discoverHostGateway.mock.calls).toEqual([['host']])
+    expect([...saved.values()]).toEqual([primary])
+    api.discoverHostGateway.mockResolvedValue(pro)
+    transport.connect.mock.calls[3]![5].onClose({ retryable: true, rediscoverGateway: true })
+    expect(await useAppStore.getState().connectDevice(device)).toBe(true)
+    expect(transport.connect.mock.calls[4]![0]).toBe(pro)
+    expect(api.discoverHostGateway).toHaveBeenCalledTimes(2)
+    expect(authenticate.mock.calls.every(([origin]) => origin === primary)).toBe(true)
+  })
+
+  it('automatically rediscovers Pro when a cold connection uses a cached standard route', async () => {
+    const standard = 'https://test-dsh.r2049.cn'
+    const pro = 'https://test-pro.r2049.cn'
+    let saved: string | null = standard
+    storage.loadHostGateway.mockImplementation(async () => saved)
+    storage.saveHostGateway.mockImplementation(async (_, value) => { saved = value })
+    const api = { discoverHostGateway: vi.fn().mockResolvedValue(pro) }
+    authenticate.mockResolvedValue({ api, credentials: { accessToken: 'device-token' } })
+    useAppStore.setState({ config: { baseUrl: standard } as never, identity: {} as never })
+    const recovery = new ForegroundConnectionRecovery(useAppStore.getState, options => useAppStore.getState().reconnect(options))
+    const unsubscribe = useAppStore.subscribe(() => recovery.update())
+    try {
+      recovery.setActive(true)
+      transport.connect.mockImplementationOnce(async (origin, _id, _device, _token, _frame, options) => {
+        expect(origin).toBe(standard)
+        options.onClose({ retryable: true, rediscoverGateway: true })
+        throw new Error('rediscover gateway')
+      })
+      await useAppStore.getState().connectDevice({ deviceId: 'host' } as never)
+      await vi.waitFor(() => expect(useAppStore.getState().connection.phase).toBe('connected'))
+      expect(transport.connect.mock.calls.map(call => call[0])).toEqual([standard, pro])
+      expect(api.discoverHostGateway).toHaveBeenCalledOnce()
+      expect(saved).toBe(pro)
+    } finally {
+      unsubscribe()
+      recovery.setActive(false)
+    }
+  })
+
   it('restores the selected conversation once for overlapping reconnect requests', async () => {
     useAppStore.setState({ selectedDevice: { deviceId: 'host' } as never, config: { baseUrl: 'https://example.invalid' } as never, identity: {} as never })
     const first = useAppStore.getState().reconnect()
@@ -947,7 +1025,7 @@ describe('session restore state machine', () => {
             expect(transport.checkHealth).toHaveBeenCalledTimes(2)
             expect(transport.connect).toHaveBeenCalledTimes(1)
             expect(openSessionSpy).toHaveBeenCalledTimes(1)
-            expect(openSessionSpy).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'codex:thread-1' }))
+            expect(openSessionSpy).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'codex:thread-1' }), { fillCompletedTurn: false })
             await vi.waitFor(() => expect(codex.subscribe).toHaveBeenCalledTimes(2))
             await vi.waitFor(() => expect(useAppStore.getState().codexReadySessionId).toBe('codex:thread-1'))
             expect(useAppStore.getState().busyAction).toBeUndefined()
@@ -1096,7 +1174,7 @@ describe('session restore state machine', () => {
     ], prepareScenario1)
   })
   it('restores ACP sessions once across overlapping reconnects and respects restoreSession=false', async () => {
-    const rows = ['cursor', 'antigravity', 'pi', 'opencode', 'claude', 'hermes'] as const
+    const rows = ['cursor', 'antigravity', 'pi', 'opencode', 'claude', 'hermes', 'kimi'] as const
     await runScenarios(
       rows.map((row, index) => {
         const backend = row
@@ -1126,6 +1204,7 @@ describe('session restore state machine', () => {
             transport.hasOpencode.mockReturnValue(backend === 'opencode')
             transport.hasClaude.mockReturnValue(backend === 'claude')
             transport.hasHermes.mockReturnValue(backend === 'hermes')
+            transport.hasKimi.mockReturnValue(backend === 'kimi')
             const first = useAppStore.getState().reconnect()
             const second = useAppStore.getState().reconnect()
             expect(await first).toBe(true)
@@ -1135,7 +1214,11 @@ describe('session restore state machine', () => {
             expect(acp.transferCall).toHaveBeenCalledTimes(backend !== 'cursor' ? 1 : 0)
             if (backend !== 'cursor') {
               // Restoring a session must read its history from its own backend.
-              expect(acp.transferCall).toHaveBeenCalledWith('dsh/sessionHistory', { sessionId: 'native-session', backend })
+              expect(acp.transferCall).toHaveBeenCalledWith(
+                'dsh/sessionHistory',
+                { sessionId: 'native-session', backend },
+                expect.any(AbortSignal),
+              )
             }
             expect(await useAppStore.getState().reconnect({ restoreSession: false })).toBe(true)
             expect(acp.openStream).toHaveBeenCalledTimes(1)
@@ -1176,6 +1259,191 @@ describe('session restore state machine', () => {
     const liveTool: ChatItem = { ...tool, id: 'cursor-tool:acp-live:1:call-id', state: 'finished', resultDetail: { text: 'done', format: 'code' } }
     expect(mergeAcpHistoryAndLive([tool, message('history')], [liveTool, message('live')])).toEqual([liveTool, message('live')])
     expect(mergeAcpHistoryAndLive([message('prior'), tool], [liveTool, message('tail')])).toEqual([message('prior'), liveTool, message('tail')])
+  })
+
+  it('reconciles cached ACP prompts against their completed turns when reopening', async () => {
+    const scenarios = ['complete history', 'stale history', 'history ends at user message', 'history ends mid-reply',
+      'assistant-only history', 'live user echoes', 'tool-only turns']
+    await runScenarios(scenarios.map(name => ({ name, run: async () => {
+      const backend = name === 'live user echoes' ? 'antigravity' : 'pi'
+      const selected = { ...session, backend, sessionId: `${backend}:reopen`, nativeId: 'reopen' }
+      const toolOnly = name === 'tool-only turns'
+      const answerId = (turn: number) => `host-answer-${turn}`
+      const history = [1, 2].flatMap(turn => [
+        entry('user/message', turn * 10, { id: `host-user-${turn}`, source: { kind: 'user' }, content: [{ type: 'text', text: 'repeat' }] }),
+        toolOnly ? call(turn * 10 + 1, turn, answerId(turn))
+          : entry('assistant/message', turn * 10 + 1, { turn, message: { id: answerId(turn), content: [{ type: 'text', text: 'same reply' }] } }),
+        entry('turn/end', turn * 10 + 2, { turn, reason: { kind: 'completed' } }),
+      ])
+      const partial = name === 'history ends at user message' || name === 'history ends mid-reply'
+      const assistantOnly = name === 'assistant-only history'
+      const stale = name === 'stale history' || partial
+      if (stale) acp.transferCall.mockResolvedValueOnce({ events: history.slice(0, 3) })
+      expect(await useAppStore.getState().openSession(selected)).toBe(true)
+      const receive = acp.openStream.mock.calls[0]![1]
+      const update = (value: Record<string, unknown>) => receive({ streamId: 'acp-test',
+        frame: { method: 'session/update', params: { sessionId: 'reopen', update: value } } })
+
+      for (let turn = stale ? 2 : 1; turn <= 2; turn++) {
+        expect(await useAppStore.getState().sendMessage('repeat')).toBe('sent')
+        if (name === 'live user echoes') update({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'repeat' } })
+        if (toolOnly) update({ sessionUpdate: 'tool_call', toolCallId: answerId(turn), title: 'bash', status: 'completed' })
+        else update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'same reply' } })
+        update({ sessionUpdate: 'prompt_completed', stopReason: 'end_turn' })
+      }
+      const expectedIds = ['host-user-1', answerId(1), 'host-user-2', answerId(2)]
+      const cached = useAppStore.getState().messages[selected.sessionId]!
+      const pending = { kind: 'message', id: 'local:pending', sessionId: selected.sessionId, role: 'user', text: 'repeat', createdAt: 3000 } as const
+      const failed = { ...pending, id: 'local:failed', text: 'failed', sendState: 'failed' } as const
+      useAppStore.setState(state => ({ messages: { ...state.messages,
+        [selected.sessionId]: [...state.messages[selected.sessionId]!, pending, failed],
+      } }))
+
+      let reopenedHistory = stale ? history.slice(0, partial ? 4 : 3) : assistantOnly ? history.slice(-2) : history
+      if (name === 'history ends mid-reply') reopenedHistory = [...reopenedHistory, entry('assistant/message', 21, {
+        turn: 2, message: { id: answerId(2), content: [{ type: 'text', text: 'same' }] },
+      })]
+      acp.transferCall.mockResolvedValueOnce({ events: reopenedHistory })
+      expect(await useAppStore.getState().openSession(selected)).toBe(true)
+      const messages = useAppStore.getState().messages[selected.sessionId]!
+      const turnIds = (items: ChatItem[]) => items.filter(item => item.id !== pending.id && item.id !== failed.id).map(item => item.id)
+      expect(turnIds(messages)).toEqual(partial ? [...expectedIds.slice(0, 3), cached[3]!.id]
+        : stale ? cached.map(item => item.id)
+          : assistantOnly ? [answerId(2), ...cached.filter(item => item.id.startsWith('local:')).map(item => item.id)] : expectedIds)
+      expect(messages).toContainEqual(pending)
+      expect(messages).toContainEqual(failed)
+      if (stale) {
+        acp.transferCall.mockResolvedValueOnce({ events: history })
+        expect(await useAppStore.getState().openSession(selected)).toBe(true)
+        expect(turnIds(useAppStore.getState().messages[selected.sessionId]!)).toEqual(expectedIds)
+        expect(useAppStore.getState().messages[selected.sessionId]).toHaveLength(6)
+      }
+      expect(acp.prompt).toHaveBeenCalledTimes(stale ? 1 : 2)
+    } })), prepareScenario1)
+  })
+
+  it('reconciles an acknowledged ACP prompt whose reply arrived while away', async () => {
+    const scenarios = [
+      { name: 'matches the first saved turn in an existing session after an empty Host read', before: [], after: ['prompt', 'later'], accepted: true, locals: 0 },
+      { name: 'matches the last saved turn when the reply is complete', before: ['previous'], after: ['previous', 'prompt'], accepted: true, locals: 0 },
+      { name: 'matches a persisted user row before its reply is saved', before: ['previous'], after: ['previous', 'prompt', 'later'], accepted: true, partial: true, locals: 0 },
+      { name: 'uses acknowledgement received during the restore read', before: ['previous'], after: ['previous', 'prompt', 'later'], accepted: true, lateAck: true, locals: 0 },
+      { name: 'matches the next turn even if an older prompt has the same text', before: ['prompt'], after: ['prompt', 'prompt', 'later'], accepted: true, locals: 0 },
+      { name: 'keeps the local row when the snapshot is still stale', before: ['prompt'], after: ['prompt'], accepted: true, locals: 1 },
+      { name: 'keeps the local row when another turn intervenes', before: ['previous'], after: ['previous', 'other', 'prompt'], accepted: true, locals: 1 },
+      { name: 'keeps the local row when multiple new history turns have the same text', before: ['previous'], after: ['previous', 'prompt', 'prompt', 'later'], accepted: true, locals: 1 },
+      { name: 'keeps the local row when an older Host cannot confirm the session was idle', before: [], after: ['prompt', 'later'], weakEmpty: true, accepted: true, locals: 1 },
+      { name: 'keeps a prompt without Host acknowledgement', before: [], after: ['prompt', 'later'], accepted: false, locals: 1 },
+    ]
+    const history = (prompts: string[]) => prompts.flatMap((text, index) => {
+      const turn = index + 1
+      return [
+        entry('user/message', turn * 10, { id: `user-${turn}`, source: { kind: 'user' }, content: [{ type: 'text', text }] }),
+        entry('assistant/message', turn * 10 + 1, { turn, message: { id: `answer-${turn}`, content: [{ type: 'text', text: `answer ${turn}` }] } }),
+        entry('turn/end', turn * 10 + 2, { turn, reason: { kind: 'completed' } }),
+      ]
+    })
+    const historyClient = acp as typeof acp & Partial<Pick<AgentAcpClient, 'loadSessionDetails'>>
+    historyClient.loadSessionDetails = AgentAcpClient.prototype.loadSessionDetails
+    await runScenarios(scenarios.map(({ name, before, after, accepted, weakEmpty = false, partial = false, lateAck = false, locals }) => ({ name, run: async () => {
+      const selected = { ...session, backend: 'antigravity' as const, sessionId: 'antigravity:restore', nativeId: 'restore' }
+      acp.transferCall.mockResolvedValueOnce({ events: history(before), running: weakEmpty ? undefined : false })
+      expect(await useAppStore.getState().openSession(selected)).toBe(true)
+      if (!accepted) acp.prompt.mockResolvedValueOnce({ accepted: false, stopReason: 'cancelled' })
+      let acknowledge!: (result: { accepted: boolean; stopReason: string }) => void
+      if (lateAck) acp.prompt.mockReturnValueOnce(new Promise(resolve => { acknowledge = resolve }))
+      const sending = useAppStore.getState().sendMessage('prompt')
+      if (lateAck) await vi.waitFor(() => expect(acp.prompt).toHaveBeenCalledTimes(1))
+      else expect(await sending).toBe('sent')
+
+      const expected = [
+        ...after.map((_, index) => `user-${index + 1}`),
+        ...Array.from({ length: locals }, () => expect.stringMatching(/^local:/)),
+      ]
+      const restore = async (events: HistoryEntry[]) => {
+        let finishRead!: (result: { events: HistoryEntry[]; running: boolean }) => void
+        if (lateAck) acp.transferCall.mockReturnValueOnce(new Promise(resolve => { finishRead = resolve }))
+        else acp.transferCall.mockResolvedValueOnce({ events, running: false })
+        const opening = useAppStore.getState().openSession(selected)
+        if (lateAck) {
+          await vi.waitFor(() => expect(acp.transferCall).toHaveBeenCalledTimes(2))
+          acknowledge({ accepted: true, stopReason: 'in_progress' })
+          expect(await sending).toBe('sent')
+          finishRead({ events, running: false })
+        }
+        expect(await opening).toBe(true)
+        const users = useAppStore.getState().messages[selected.sessionId]!
+          .filter(item => item.kind === 'message' && item.role === 'user')
+        expect(users.map(item => item.id)).toEqual(expected)
+      }
+      if (partial) await restore(history(after).filter(({ event }) => event.seq !== 21 && event.seq !== 22))
+      await restore(history(after))
+      expect(acp.prompt).toHaveBeenCalledTimes(1)
+    } })), prepareScenario1).finally(() => { delete historyClient.loadSessionDetails })
+  })
+
+  it('marks empty Host history for every non-Cursor ACP backend so the first prompt is confirmed instead of duplicated', async () => {
+    await runScenarios((['claude', 'opencode', 'pi', 'hermes', 'kimi'] as const).map(backend => ({
+      name: `${backend}: empty history marks the first prompt as having no predecessor`,
+      run: async () => {
+        const client = acp as typeof acp & Partial<Pick<AgentAcpClient, 'loadSessionDetails'>>
+        client.loadSessionDetails = AgentAcpClient.prototype.loadSessionDetails
+        try {
+          const selected: RemoteSession = { ...session, backend, sessionId: `${backend}:empty`, nativeId: 'empty' }
+          // The Host answers with an idle, empty transcript for a brand-new session
+          // exactly like it does for antigravity; every native catalog backend does.
+          acp.transferCall.mockResolvedValueOnce({ events: [], running: false })
+          expect(await useAppStore.getState().openSession(selected)).toBe(true)
+          expect(await useAppStore.getState().sendMessage('hello')).toBe('sent')
+          const pending = useAppStore.getState().messages[selected.sessionId]!
+            .filter(item => item.kind === 'message' && item.role === 'user')
+          expect(pending).toHaveLength(1)
+          expect(pending[0]!.id).toMatch(/^local:/)
+
+          // The Host persisted the first turn: restoring must adopt that history row
+          // instead of keeping the optimistic local row (otherwise A -> B -> A).
+          acp.transferCall.mockResolvedValueOnce({
+            events: [
+              entry('user/message', 10, { id: 'user-1', source: { kind: 'user' }, content: [{ type: 'text', text: 'hello' }] }),
+              entry('assistant/message', 11, { turn: 1, message: { id: 'answer-1', content: [{ type: 'text', text: 'hi' }] } }),
+              entry('turn/end', 12, { turn: 1, reason: { kind: 'completed' } }),
+            ],
+            running: false,
+          })
+          expect(await useAppStore.getState().openSession(selected)).toBe(true)
+          const restored = useAppStore.getState().messages[selected.sessionId]!
+            .filter(item => item.kind === 'message' && item.role === 'user')
+          expect(restored.map(item => item.id)).toEqual(['user-1'])
+        } finally {
+          delete client.loadSessionDetails
+        }
+      },
+    })), prepareScenario1)
+  })
+
+  it('does not treat an empty Cursor Host read as a known-empty session', async () => {
+    const client = acp as typeof acp & Partial<Pick<AgentAcpClient, 'loadSessionDetails'>>
+    client.loadSessionDetails = AgentAcpClient.prototype.loadSessionDetails
+    try {
+      const selected: RemoteSession = { ...session, backend: 'cursor', sessionId: 'cursor:opaque', nativeId: 'opaque' }
+      // Cursor's history reader is optional on the Host: it answers `events: []`
+      // for a session whose transcript it simply cannot read, so an empty list
+      // proves nothing and must not mark the session as known-empty.
+      acp.transferCall.mockResolvedValueOnce({ events: [], running: false })
+      expect(await useAppStore.getState().openSession(selected)).toBe(true)
+      expect(await useAppStore.getState().sendMessage('hello')).toBe('sent')
+      const sent = useAppStore.getState().messages[selected.sessionId]!
+        .find(item => item.kind === 'message' && item.role === 'user')
+      expect(sent?.kind).toBe('message')
+      if (sent?.kind !== 'message') throw new Error('expected an optimistic user row')
+      expect(sent.id).toMatch(/^local:/)
+      // No predecessor claim: the optimistic row must not be adopted as the first
+      // turn of a session we know nothing about (claude/opencode/pi/hermes carry
+      // `acpPromptAfter: null` here; Cursor must stay untouched).
+      expect(sent.acpPromptAfter).toBeUndefined()
+    } finally {
+      delete client.loadSessionDetails
+    }
   })
 
   it('keeps only new ACP subscription deltas while history is loading', async () => {
@@ -1239,16 +1507,40 @@ describe('session restore state machine', () => {
       } }))), prepareScenario1)
   })
 
-  it('ignores AGY history completing after navigation to another conversation', async () => {
-    let finish!: (result: { events: unknown[] }) => void
-    acp.transferCall.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  it('shows AGY history when another peer owns the live stream', async () => {
+    const selected = { ...session, sessionId: 'antigravity:owned', nativeId: 'owned', backend: 'antigravity' } as const
+    acp.openStream.mockRejectedValueOnce(Object.assign(new Error('owned'), { code: 'CURSOR_SESSION_OWNED' }))
+    acp.transferCall.mockResolvedValueOnce({ events: [entry('assistant/message', 1, {
+      turn: 1, message: { id: 'history', content: [{ type: 'text', text: 'read-only history' }] },
+    })] })
+    expect(await useAppStore.getState().openSession(selected)).toBe(true)
+    expect(useAppStore.getState().messages[selected.sessionId]).toEqual([
+      expect.objectContaining({ kind: 'message', text: 'read-only history' }),
+    ])
+    expect(useAppStore.getState().acpReadOnlySessionId).toBe(selected.sessionId)
+    expect(useAppStore.getState().busyAction).toBeUndefined()
+    expect(await useAppStore.getState().sendMessage('new message')).toBe('rejected')
+    expect(acp.prompt).not.toHaveBeenCalled()
+    expect(await useAppStore.getState().openSession(selected)).toBe(true)
+    expect(useAppStore.getState().acpReadOnlySessionId).toBeUndefined()
+  })
+
+  it('aborts AGY history on navigation without changing the next conversation', async () => {
+    let signal: AbortSignal | undefined
+    acp.transferCall.mockImplementationOnce((_method, _params, readSignal: AbortSignal) => {
+      signal = readSignal
+      return new Promise((_resolve, reject) => {
+        readSignal.addEventListener('abort', () => reject(readSignal.reason), { once: true })
+      })
+    })
     const old = useAppStore.getState().openSession({ ...session, sessionId: 'antigravity:old', nativeId: 'old', backend: 'antigravity' })
-    await vi.waitFor(() => expect(acp.transferCall).toHaveBeenCalled())
+    await vi.waitFor(() => expect(signal?.aborted).toBe(false))
     expect(await useAppStore.getState().openSession({ ...session, sessionId: 'new' })).toBe(true)
-    finish({ events: [] })
+    expect(signal?.aborted).toBe(true)
     expect(await old).toBe(false)
     expect(useAppStore.getState().selectedSession?.sessionId).toBe('new')
     expect(useAppStore.getState().messages['antigravity:old']).toBeUndefined()
+    expect(useAppStore.getState().error).toBeUndefined()
   })
 
   it('closes late ACP subscriptions after navigation', async () => {
@@ -1289,7 +1581,7 @@ describe('session restore state machine', () => {
   })
 
   it('isolates late ACP prompt subscriptions from the new conversation', async () => {
-    const rows = ['cursor', 'antigravity', 'pi', 'opencode', 'claude', 'hermes'] as const
+    const rows = ['cursor', 'antigravity', 'pi', 'opencode', 'claude', 'hermes', 'kimi'] as const
     await runScenarios(
       rows.map((row, index) => {
         const backend = row
@@ -1409,8 +1701,8 @@ describe('session creation single flight', () => {
 })
 
 describe('ACP session creation targets the workspace backend', () => {
-  it('creates Claude and Hermes sessions through their own backend', async () => {
-    await runScenarios((['claude', 'hermes'] as const).map(backend => ({
+  it('creates Claude, Hermes, and Kimi sessions through their own backend', async () => {
+    await runScenarios((['claude', 'hermes', 'kimi'] as const).map(backend => ({
       name: backend,
       run: async () => {
         vi.resetAllMocks()
@@ -1418,6 +1710,7 @@ describe('ACP session creation targets the workspace backend', () => {
   transport.getNetworkDetails.mockResolvedValue(undefined)
         transport.hasClaude.mockReturnValue(backend === 'claude')
         transport.hasHermes.mockReturnValue(backend === 'hermes')
+        transport.hasKimi.mockReturnValue(backend === 'kimi')
         acp.transferCall.mockResolvedValue({ events: [] })
         acp.openStream.mockResolvedValue({ streamId: 'stream', close: async () => undefined })
         acp.createSession.mockResolvedValue({ sessionId: 'new-1' })
@@ -1434,16 +1727,22 @@ describe('ACP session creation targets the workspace backend', () => {
           workspaceCatalog: { backend, loading: false } as never,
         })
         expect(await useAppStore.getState().createSession(workspace.workspaceId)).toBe(true)
-        // A Hermes workspace must never be created through the Claude client.
+        // Each backend workspace must never be created through another backend's client.
         expect(acp.createSession).toHaveBeenCalledWith('/repo', 'agent', backend)
         // Opening the new session also reads history and opens a stream through the
         // same capability, so only the absence is exact.
         if (backend === 'hermes') {
           expect(transport.requireHermes).toHaveBeenCalled()
           expect(transport.requireClaude).not.toHaveBeenCalled()
+          expect(transport.requireKimi).not.toHaveBeenCalled()
+        } else if (backend === 'kimi') {
+          expect(transport.requireKimi).toHaveBeenCalled()
+          expect(transport.requireClaude).not.toHaveBeenCalled()
+          expect(transport.requireHermes).not.toHaveBeenCalled()
         } else {
           expect(transport.requireClaude).toHaveBeenCalled()
           expect(transport.requireHermes).not.toHaveBeenCalled()
+          expect(transport.requireKimi).not.toHaveBeenCalled()
         }
         expect(useAppStore.getState().sessions.some(item => item.sessionId === `${backend}:new-1`)).toBe(true)
         expect(useAppStore.getState().selectedSession?.sessionId).toBe(`${backend}:new-1`)
@@ -1453,6 +1752,24 @@ describe('ACP session creation targets the workspace backend', () => {
 })
 
 describe('authoritative permission projection', () => {
+  it('fails closed when creating a session without an explicit workspace across backends', async () => {
+    await runScenarios((['harness', 'codex', 'cursor'] as const).map(backend => ({
+      name: `${backend} fails closed with no workspace`,
+      run: async () => {
+        useAppStore.setState({
+          workspaces: [],
+          sessions: [],
+          selectedDevice: { deviceId: 'host', name: 'Host', platform: 'windows', identityKey: 'key', membershipId: 'member', online: true, trusted: true },
+        })
+        expect(await useAppStore.getState().createSession(undefined, backend)).toBe(false)
+        expect(useAppStore.getState().error).toBe(strings.handoff.noWorkspaceAvailable)
+        expect(proxy.sessionCreate).not.toHaveBeenCalled()
+        expect(codex.request).not.toHaveBeenCalled()
+        expect(acp.createSession).not.toHaveBeenCalled()
+      },
+    })), prepareScenario1)
+  })
+
   it('applies new Harness chat defaults only after Host confirmation', async () => {
     await runScenarios([
       ...(['default', 'workspace-write', 'danger-full-access'] as const).map(preset => ({
@@ -1463,7 +1780,7 @@ describe('authoritative permission projection', () => {
           useAppStore.setState({ defaultPermissionPreset: preset })
           proxy.sessionCreate.mockResolvedValue({ sessionId: 'new' })
           proxy.sessionList.mockResolvedValue([session, created])
-          expect(await useAppStore.getState().createSession()).toBe(true)
+          expect(await useAppStore.getState().createSession('workspace-a')).toBe(true)
           expect(proxy.sessionSelectPermission.mock.calls).toEqual(preset === 'default' ? [] : [['new', preset]])
           expect(useAppStore.getState().selectedSession?.projections?.values?.permissions).toEqual({ currentValue: preset })
           expect(useAppStore.getState().sessions.find(item => item.sessionId === 's1')).toEqual(session)
@@ -1480,7 +1797,7 @@ describe('authoritative permission projection', () => {
             await useAppStore.getState().disconnect()
             return { sessionId: 'new' }
           })
-          expect(await useAppStore.getState().createSession()).toBe(false)
+          expect(await useAppStore.getState().createSession('workspace-a')).toBe(false)
           expect(useAppStore.getState().selectedSession?.sessionId).not.toBe('new')
           if (reason === 'disconnected') expect(proxy.sessionSelectPermission).not.toHaveBeenCalled()
         },
@@ -2372,6 +2689,7 @@ describe('Issue #468 remaining fixes (image loader, cursor blank session, ACP re
     transport.requireSessionTools.mockReturnValue({ statFile, readBytes })
     transport.hasAntigravity.mockReturnValue(true)
     transport.hasHermes.mockReturnValue(true)
+    transport.hasKimi.mockReturnValue(true)
     transport.hasClaude.mockReturnValue(true)
     acp.transferCall.mockResolvedValue({
       events: [{
@@ -2436,7 +2754,7 @@ describe('Issue #468 remaining fixes (image loader, cursor blank session, ACP re
     await expect(p2).resolves.toBe(expectedUri)
     expect(acp.transferCall).toHaveBeenCalledTimes(1)
 
-    for (const backend of ['claude', 'hermes'] as const) {
+    for (const backend of ['claude', 'hermes', 'kimi'] as const) {
       const acpSession: RemoteSession = { sessionId: `${backend}:s1`, nativeId: 's1', backend, updatedAt: 1, running: false, blank: false }
       useAppStore.setState({ selectedSession: acpSession, sessions: [acpSession] })
       const loader = sessionChatImageLoader(acpSession)
@@ -2447,6 +2765,76 @@ describe('Issue #468 remaining fixes (image loader, cursor blank session, ACP re
     useAppStore.setState({ selectedSession: codexSession, sessions: [codexSession] })
     await expect(sessionChatImageLoader(codexSession)({ uri: '/work/chart.png' }, new AbortController().signal))
       .rejects.toThrow('Image preview unavailable')
+
+    // Paginated Host: starts with { maxMessages: 60 }, deduplicates concurrent same-page loads,
+    // and walks older pages via beforeSeq when target attachmentId resides in an earlier page.
+    const loadSessionDetails = vi.fn(async (_sid: string, _backend?: string, _signal?: AbortSignal, options?: { beforeSeq?: number; maxMessages?: number }) => {
+      if (options?.beforeSeq === undefined) {
+        return {
+          events: [{
+            event: {
+              type: 'user/message',
+              seq: 10,
+              time: 200,
+              data: {
+                id: 'u-page-1',
+                source: { kind: 'user' },
+                content: [
+                  { type: 'image', attachment: { attachmentId: 'agy-image:p1-a', mediaType: 'image/png', bytes: 68 }, mediaType: 'image/png', data: pngBase64 },
+                  { type: 'image', attachment: { attachmentId: 'agy-image:p1-b', mediaType: 'image/png', bytes: 68 }, mediaType: 'image/png', data: pngBase64 },
+                ],
+              },
+            },
+          }],
+          hasMore: true,
+          oldestSeq: 10,
+        }
+      }
+      return {
+        events: [{
+          event: {
+            type: 'user/message',
+            seq: 2,
+            time: 100,
+            data: {
+              id: 'u-page-2',
+              source: { kind: 'user' },
+              content: [
+                { type: 'image', attachment: { attachmentId: 'agy-image:p2-old', mediaType: 'image/png', bytes: 68 }, mediaType: 'image/png', data: pngBase64 },
+              ],
+            },
+          },
+        }],
+        hasMore: false,
+        oldestSeq: 2,
+      }
+    })
+    Object.assign(acp, {
+      supportsHistoryPagination: () => true,
+      loadSessionDetails,
+    })
+    try {
+      transport.hasAntigravity.mockReturnValue(true)
+      const pagedAgy: RemoteSession = { sessionId: 'antigravity:paged-img', nativeId: 'paged-img', backend: 'antigravity', updatedAt: 1, running: false, blank: false }
+      useAppStore.setState({ selectedSession: pagedAgy, sessions: [pagedAgy] })
+      const pagedLoader = sessionChatImageLoader(pagedAgy)
+      const [imgA, imgB] = await Promise.all([
+        pagedLoader({ attachmentId: 'agy-image:p1-a', mediaType: 'image/png' }, new AbortController().signal),
+        pagedLoader({ attachmentId: 'agy-image:p1-b', mediaType: 'image/png' }, new AbortController().signal),
+      ])
+      expect(imgA).toBe(expectedUri)
+      expect(imgB).toBe(expectedUri)
+      expect(loadSessionDetails).toHaveBeenCalledTimes(1)
+      expect(loadSessionDetails).toHaveBeenCalledWith('paged-img', 'antigravity', undefined, { maxMessages: 60 })
+
+      const imgOld = await pagedLoader({ attachmentId: 'agy-image:p2-old', mediaType: 'image/png' }, new AbortController().signal)
+      expect(imgOld).toBe(expectedUri)
+      expect(loadSessionDetails).toHaveBeenCalledTimes(2)
+      expect(loadSessionDetails).toHaveBeenLastCalledWith('paged-img', 'antigravity', undefined, { maxMessages: 60, beforeSeq: 10 })
+    } finally {
+      delete (acp as Record<string, unknown>).supportsHistoryPagination
+      delete (acp as Record<string, unknown>).loadSessionDetails
+    }
   })
 
   it('creates new Cursor sessions with blank: true and no hardcoded title', async () => {
@@ -2459,7 +2847,7 @@ describe('Issue #468 remaining fixes (image loader, cursor blank session, ACP re
     expect(created).toMatchObject({ blank: true })
     expect(created?.title).toBeUndefined()
 
-    const helperResult = await createCursorWorkspaceSession(acp as never, '/work')
+    const helperResult = await createAcpWorkspaceSession('cursor', acp as never, '/work')
     expect(helperResult.session.blank).toBe(true)
     expect(helperResult.session.title).toBeUndefined()
   })
@@ -2780,7 +3168,7 @@ describe('Issue #468 remaining fixes (image loader, cursor blank session, ACP re
         acp.openStream.mockResolvedValueOnce({ streamId: 's-resume', close: async () => undefined })
         try {
           await useAppStore.getState().resumeConnection()
-          await vi.waitFor(() => expect(loadSessionDetails).toHaveBeenCalledWith('resume-1', 'antigravity', undefined))
+          await vi.waitFor(() => expect(loadSessionDetails).toHaveBeenCalledWith('resume-1', 'antigravity', expect.any(AbortSignal)))
           await vi.waitFor(() => expect(useAppStore.getState().busyAction).toBeUndefined())
           expect(acp.openStream).toHaveBeenCalledTimes(1)
           expect(useAppStore.getState().selectedSession?.running).toBe(scenario.expectedRunning)
@@ -2790,5 +3178,684 @@ describe('Issue #468 remaining fixes (image loader, cursor blank session, ACP re
         }
       },
     })), prepareScenario1)
+  })
+
+  it('uses the ACP history model catalog when opening a session', async () => {
+    transport.hasAntigravity.mockReturnValue(true)
+    const session: RemoteSession = {
+      sessionId: 'antigravity:history-models', nativeId: 'history-models', backend: 'antigravity',
+      updatedAt: 1, running: false, blank: false,
+    }
+    const models = {
+      current: { provider: 'antigravity', model: 'gemini' },
+      groups: [{ id: 'antigravity', name: 'Antigravity', models: [{ id: 'gemini', name: 'Gemini' }] }],
+      routable: true,
+      failures: [],
+    }
+    Object.assign(acp, { loadSessionDetails: vi.fn(async () => ({ events: [], running: false, models })) })
+    try {
+      expect(await useAppStore.getState().openSession(session)).toBe(true)
+      expect(useAppStore.getState().sessionModels).toEqual(models)
+      expect(acp.sessionModels).not.toHaveBeenCalled()
+    } finally {
+      delete (acp as Record<string, unknown>).loadSessionDetails
+    }
+  })
+
+  it('handles premature ACP stream.closed without TDZ crash and bounds reopen retries with backoff', async () => {
+    await runScenarios([
+      {
+        name: 'synchronous stream.closed during openStream settles cleanly and stops after bounded backoff retries',
+        run: async () => {
+          vi.useFakeTimers()
+          try {
+            transport.hasClaude.mockReturnValue(true)
+            const claudeSession: RemoteSession = {
+              sessionId: 'claude:ses-1',
+              nativeId: 'ses-1',
+              backend: 'claude',
+              updatedAt: 1,
+              running: true,
+              blank: false,
+            }
+            useAppStore.setState({
+              selectedSession: claudeSession,
+              sessions: [claudeSession],
+              messages: {},
+            })
+            let seq = 0
+            acp.openStream.mockImplementation(async (_sid: string, _onFrame: unknown, onClosed?: (c: { streamId: string; reason: string }) => void) => {
+              const streamId = `claude-stream-${++seq}`
+              // Simulate premature stream.closed delivered synchronously before openStream resolves.
+              onClosed?.({ streamId, reason: 'failed' })
+              return { streamId, close: async () => undefined }
+            })
+
+            expect(await useAppStore.getState().openSession(claudeSession)).toBe(true)
+            expect(acp.openStream).toHaveBeenCalledTimes(1)
+            expect(useAppStore.getState().selectedSession?.running).toBe(false)
+            expect(useAppStore.getState().error).toBeDefined()
+
+            // No immediate tight reopen loop before the first 1.5s backoff step.
+            await vi.advanceTimersByTimeAsync(1_400)
+            expect(acp.openStream).toHaveBeenCalledTimes(1)
+
+            // Backoff ladder: 1.5s, 3s, 6s, 12s -> 4 retries (5 opens total), then stops.
+            await vi.advanceTimersByTimeAsync(100)
+            expect(acp.openStream).toHaveBeenCalledTimes(2)
+            await vi.advanceTimersByTimeAsync(3_000)
+            expect(acp.openStream).toHaveBeenCalledTimes(3)
+            await vi.advanceTimersByTimeAsync(6_000)
+            expect(acp.openStream).toHaveBeenCalledTimes(4)
+            await vi.advanceTimersByTimeAsync(12_000)
+            expect(acp.openStream).toHaveBeenCalledTimes(5)
+
+            // Further time must not trigger unbounded retries.
+            await vi.advanceTimersByTimeAsync(60_000)
+            expect(acp.openStream).toHaveBeenCalledTimes(5)
+          } finally {
+            await useAppStore.getState().setOffline()
+            vi.useRealTimers()
+          }
+        },
+      },
+      {
+        name: 'stops ACP stream recovery on non-retryable CURSOR_SESSION_OWNED and cancels timer on setOffline',
+        run: async () => {
+          vi.useFakeTimers()
+          try {
+            transport.hasClaude.mockReturnValue(true)
+            const claudeSession: RemoteSession = {
+              sessionId: 'claude:ses-2',
+              nativeId: 'ses-2',
+              backend: 'claude',
+              updatedAt: 1,
+              running: true,
+              blank: false,
+            }
+            useAppStore.setState({
+              selectedSession: claudeSession,
+              sessions: [claudeSession],
+              messages: {},
+            })
+            let firstOnClosed: ((c: { streamId: string; reason: string }) => void) | undefined
+            acp.openStream
+              .mockImplementationOnce(async (_sid: string, _onFrame: unknown, onClosed?: (c: { streamId: string; reason: string }) => void) => {
+                firstOnClosed = onClosed
+                return { streamId: 'claude-owned-1', close: async () => undefined }
+              })
+              .mockRejectedValueOnce(Object.assign(new Error('owned'), { code: 'CURSOR_SESSION_OWNED' }))
+
+            expect(await useAppStore.getState().openSession(claudeSession)).toBe(true)
+            expect(acp.openStream).toHaveBeenCalledTimes(1)
+
+            firstOnClosed?.({ streamId: 'claude-owned-1', reason: 'failed' })
+            await vi.advanceTimersByTimeAsync(1_500)
+            expect(acp.openStream).toHaveBeenCalledTimes(2)
+
+            // Non-retryable error must stop the backoff ladder immediately.
+            await vi.advanceTimersByTimeAsync(60_000)
+            expect(acp.openStream).toHaveBeenCalledTimes(2)
+
+            // Reopen and verify setOffline cancels a pending recovery timer.
+            let secondOnClosed: ((c: { streamId: string; reason: string }) => void) | undefined
+            acp.openStream.mockImplementationOnce(async (_sid: string, _onFrame: unknown, onClosed?: (c: { streamId: string; reason: string }) => void) => {
+              secondOnClosed = onClosed
+              return { streamId: 'claude-offline-1', close: async () => undefined }
+            })
+            expect(await useAppStore.getState().openSession(claudeSession)).toBe(true)
+            expect(acp.openStream).toHaveBeenCalledTimes(3)
+            secondOnClosed?.({ streamId: 'claude-offline-1', reason: 'failed' })
+            await useAppStore.getState().setOffline()
+            await vi.advanceTimersByTimeAsync(10_000)
+            expect(acp.openStream).toHaveBeenCalledTimes(3)
+          } finally {
+            await useAppStore.getState().setOffline()
+            vi.useRealTimers()
+          }
+        },
+      },
+      {
+        name: 'retries through retryable openStream errors and cancels pending timer when switching sessions',
+        run: async () => {
+          vi.useFakeTimers()
+          try {
+            transport.hasClaude.mockReturnValue(true)
+            const claudeSession: RemoteSession = {
+              sessionId: 'claude:ses-3',
+              nativeId: 'ses-3',
+              backend: 'claude',
+              updatedAt: 1,
+              running: false,
+              blank: false,
+            }
+            useAppStore.setState({
+              selectedSession: claudeSession,
+              sessions: [claudeSession, session],
+              messages: {},
+            })
+            let firstOnClosed: ((c: { streamId: string; reason: string }) => void) | undefined
+            let thirdOnClosed: ((c: { streamId: string; reason: string }) => void) | undefined
+            acp.openStream
+              .mockImplementationOnce(async (_sid: string, _onFrame: unknown, onClosed?: (c: { streamId: string; reason: string }) => void) => {
+                firstOnClosed = onClosed
+                return { streamId: 'claude-retry-1', close: async () => undefined }
+              })
+              .mockRejectedValueOnce(Object.assign(new Error('timeout'), { code: 'RPC_TIMEOUT' }))
+              .mockImplementationOnce(async (_sid: string, _onFrame: unknown, onClosed?: (c: { streamId: string; reason: string }) => void) => {
+                thirdOnClosed = onClosed
+                return { streamId: 'claude-retry-3', close: async () => undefined }
+              })
+
+            expect(await useAppStore.getState().openSession(claudeSession)).toBe(true)
+            firstOnClosed?.({ streamId: 'claude-retry-1', reason: 'failed' })
+
+            // Retry 1 at 1.5s fails with retryable RPC_TIMEOUT -> schedules Retry 2 at +3s.
+            await vi.advanceTimersByTimeAsync(1_500)
+            expect(acp.openStream).toHaveBeenCalledTimes(2)
+
+            // Retry 2 actually fires at +3s and reopens the stream.
+            await vi.advanceTimersByTimeAsync(3_000)
+            expect(acp.openStream).toHaveBeenCalledTimes(3)
+
+            // If that stream fails too, switching to Harness before +6s cancels the scheduled retry.
+            thirdOnClosed?.({ streamId: 'claude-retry-3', reason: 'failed' })
+            expect(await useAppStore.getState().openSession(session)).toBe(true)
+            await vi.advanceTimersByTimeAsync(15_000)
+            expect(acp.openStream).toHaveBeenCalledTimes(3)
+          } finally {
+            await useAppStore.getState().setOffline()
+            vi.useRealTimers()
+          }
+        },
+      },
+      {
+        name: 'uses Host pagination for ACP openSession and loadOlderHistory when negotiated',
+        run: async () => {
+          transport.hasAntigravity.mockReturnValue(true)
+          const agySession: RemoteSession = {
+            sessionId: 'acp:paged-1',
+            nativeId: 'paged-1',
+            backend: 'antigravity',
+            updatedAt: 1,
+            running: false,
+            blank: false,
+          }
+          useAppStore.setState({
+            selectedSession: agySession,
+            sessions: [agySession],
+            messages: {},
+          })
+          const loadSessionDetails = vi.fn()
+            .mockResolvedValueOnce({
+              events: [
+                { event: { type: 'user/message', seq: 10, time: 10, data: { turn: 2, message: { id: 'u2', role: 'user', content: [{ type: 'text', text: 'recent' }] } } } },
+              ],
+              hasMore: true,
+              oldestSeq: 10,
+              running: false,
+            })
+            .mockResolvedValueOnce({
+              events: [
+                { event: { type: 'user/message', seq: 0, time: 1, data: { turn: 1, message: { id: 'u1', role: 'user', content: [{ type: 'text', text: 'older' }] } } } },
+                call(1, 1, 'unfinished'),
+              ],
+              hasMore: false,
+              oldestSeq: 0,
+            })
+          Object.assign(acp, { supportsHistoryPagination: () => true, loadSessionDetails })
+          try {
+            expect(await useAppStore.getState().openSession(agySession)).toBe(true)
+            expect(loadSessionDetails).toHaveBeenNthCalledWith(1, 'paged-1', 'antigravity', expect.any(AbortSignal), { maxMessages: 60 })
+            expect(useAppStore.getState().historyHasMore).toBe(true)
+            expect(useAppStore.getState().oldestLoadedSeq).toBe(10)
+
+            await useAppStore.getState().loadOlderHistory()
+            expect(loadSessionDetails).toHaveBeenNthCalledWith(2, 'paged-1', 'antigravity', expect.any(AbortSignal), { beforeSeq: 10, maxMessages: 60 })
+            expect(useAppStore.getState().historyHasMore).toBe(false)
+            expect(useAppStore.getState().oldestLoadedSeq).toBeUndefined()
+            expect((useAppStore.getState().messages[agySession.sessionId] ?? []).map(m => m.id)).toEqual(['u1', 'unfinished', 'u2'])
+            expect(useAppStore.getState().messages[agySession.sessionId]).toContainEqual(expect.objectContaining({ id: 'unfinished', state: 'failed' }))
+
+            loadSessionDetails.mockResolvedValueOnce({ events: [call(1, 2, 'active-tool')], hasMore: false, oldestSeq: 1 })
+            useAppStore.setState({ selectedSession: { ...agySession, running: true }, historyHasMore: true, oldestLoadedSeq: 10 })
+            await useAppStore.getState().loadOlderHistory()
+            expect(useAppStore.getState().messages[agySession.sessionId]).toContainEqual(expect.objectContaining({ id: 'active-tool', state: 'running' }))
+
+            loadSessionDetails.mockResolvedValueOnce({ events: [call(2, 1, 'ended-tool')], hasMore: false, oldestSeq: 2 })
+            useAppStore.setState(state => ({
+              historyHasMore: true,
+              oldestLoadedSeq: 10,
+              messages: { ...state.messages, [agySession.sessionId]: (state.messages[agySession.sessionId] ?? []).map(item =>
+                item.id === 'u1' ? { ...item, turnEnd: { reason: 'completed', time: 3 } } : item) },
+            }))
+            await useAppStore.getState().loadOlderHistory()
+            expect(useAppStore.getState().messages[agySession.sessionId]).toContainEqual(expect.objectContaining({ id: 'ended-tool', state: 'failed' }))
+          } finally {
+            delete (acp as Record<string, unknown>).supportsHistoryPagination
+            delete (acp as Record<string, unknown>).loadSessionDetails
+          }
+        },
+      },
+    ], prepareScenario1)
+  })
+})
+
+describe('settled ephemeral approval/question pruning across Codex, ACP, and Harness history reloads', () => {
+  it('prunes settled approvals and questions across merge helpers and reload paths while keeping pending/queued items', async () => {
+    await runScenarios([
+      {
+        name: 'mergeHistoryAndLive drops settled ephemeral approvals/questions while prependHistory preserves them',
+        run: async () => {
+          const history: ChatItem[] = [
+            { kind: 'message', id: 'u1', sessionId: 's1', role: 'user', text: 'run', createdAt: 1000, nativeSeq: 0, nativeOrderSeq: 0 },
+            { kind: 'message', id: 'a1', sessionId: 's1', role: 'assistant', text: 'done', createdAt: 1001, nativeSeq: 1, nativeOrderSeq: 1, turn: '1' },
+          ]
+          const settledAllowed: ChatItem = {
+            kind: 'approval', id: 'approval:allowed', sessionId: 's1', approvalId: 'allowed', toolName: 'bash',
+            outcome: 'allowed-once', turn: 't-uuid', createdAt: 1002,
+          }
+          const settledRejected: ChatItem = {
+            kind: 'approval', id: 'approval:rejected', sessionId: 's1', approvalId: 'rejected', toolName: 'bash',
+            outcome: 'rejected', turn: 't-uuid', createdAt: 1003,
+          }
+          const settledCancelled: ChatItem = {
+            kind: 'approval', id: 'approval:cancelled', sessionId: 's1', approvalId: 'cancelled', toolName: 'bash',
+            outcome: 'cancelled', turn: 't-uuid', createdAt: 1004,
+          }
+          const settledUnavailable: ChatItem = {
+            kind: 'approval', id: 'approval:unavail', sessionId: 's1', approvalId: 'unavail', toolName: 'bash',
+            outcome: 'unavailable', turn: 't-uuid', createdAt: 1005,
+          }
+          const pendingApproval: ChatItem = {
+            kind: 'approval', id: 'approval:pending', sessionId: 's1', approvalId: 'pending', toolName: 'bash',
+            turn: '1', createdAt: 1006,
+          }
+          const settledQuestion: ChatItem = {
+            kind: 'question', id: 'question:answered', sessionId: 's1', questions: [{ id: 'q1', question: 'ok?' }],
+            outcome: 'answered', turn: 't-uuid', createdAt: 1007,
+          }
+          const cancelledQuestion: ChatItem = {
+            kind: 'question', id: 'question:cancelled', sessionId: 's1', questions: [{ id: 'q2', question: 'ok?' }],
+            outcome: 'cancelled', turn: 't-uuid', createdAt: 1008,
+          }
+          const pendingQuestion: ChatItem = {
+            kind: 'question', id: 'question:pending', sessionId: 's1', questions: [{ id: 'q3', question: 'ok?' }],
+            turn: '1', createdAt: 1009,
+          }
+          const queuedQuestion: ChatItem = {
+            kind: 'question', id: 'question:queued', sessionId: 's1', questions: [{ id: 'q4', question: 'ok?' }],
+            outcome: 'queued', turn: '1', createdAt: 1010,
+          }
+          const live = [
+            settledAllowed, settledRejected, settledCancelled, settledUnavailable,
+            pendingApproval, settledQuestion, cancelledQuestion, pendingQuestion, queuedQuestion,
+          ]
+          const merged = mergeHistoryAndLive(history, live)
+          expect(merged.map(item => item.id)).toEqual(['u1', 'a1', 'approval:pending', 'question:pending', 'question:queued'])
+
+          const older: ChatItem[] = [
+            { kind: 'message', id: 'u0', sessionId: 's1', role: 'user', text: 'earlier', createdAt: 900, nativeSeq: 0, nativeOrderSeq: 0 },
+          ]
+          const prepended = prependHistory(older, [settledAllowed, ...history])
+          expect(prepended.map(item => item.id)).toContain('approval:allowed')
+        },
+      },
+      {
+        name: 'mergeAcpHistoryAndLive drops settled ephemeral approvals/questions while keeping pending/queued items',
+        run: async () => {
+          const history: ChatItem[] = [
+            { kind: 'message', id: 'h-u1', sessionId: 'antigravity:s1', role: 'user', text: 'hi', createdAt: 1000, nativeSeq: 0, nativeOrderSeq: 0 },
+            { kind: 'message', id: 'h-a1', sessionId: 'antigravity:s1', role: 'assistant', text: 'done', createdAt: 1001, nativeSeq: 1, nativeOrderSeq: 1, turn: '1' },
+          ]
+          const live: ChatItem[] = [
+            { kind: 'approval', id: 'cursor-approval:1', sessionId: 'antigravity:s1', approvalId: '1', toolName: 'bash', outcome: 'allowed-once', turn: 'acp-live:1', createdAt: 1002 },
+            { kind: 'approval', id: 'cursor-approval:2', sessionId: 'antigravity:s1', approvalId: '2', toolName: 'bash', outcome: 'rejected', turn: 'acp-live:1', createdAt: 1003 },
+            { kind: 'approval', id: 'cursor-approval:3', sessionId: 'antigravity:s1', approvalId: '3', toolName: 'bash', turn: 'acp-live:2', createdAt: 1004 },
+            { kind: 'question', id: 'cursor-question:1', sessionId: 'antigravity:s1', questions: [{ id: 'q1', question: 'Q?' }], outcome: 'answered', turn: 'acp-live:1', createdAt: 1005 },
+            { kind: 'question', id: 'cursor-question:2', sessionId: 'antigravity:s1', questions: [{ id: 'q2', question: 'Q2?' }], outcome: 'queued', turn: 'acp-live:2', createdAt: 1006 },
+          ]
+          const merged = mergeAcpHistoryAndLive(history, live)
+          expect(merged.map(item => item.id)).toEqual(['h-u1', 'h-a1', 'cursor-approval:3', 'cursor-question:2'])
+        },
+      },
+      ...([
+        { name: 'Codex openSession reload drops settled approvals (non-contiguous cache)', contiguous: false },
+        { name: 'Codex openSession reload drops settled approvals (contiguous cache)', contiguous: true },
+      ] as const).map(variant => ({
+        name: variant.name,
+        run: async () => {
+          transport.hasCodex.mockReturnValue(true)
+          const codexSession: RemoteSession = {
+            sessionId: 'codex:thread-appr', nativeId: 'thread-appr', backend: 'codex', updatedAt: 10, running: false, blank: false,
+          }
+          const historyReply: HistoryEntry = entry('assistant/message', 1, {
+            turn: 1,
+            message: { id: 'codex-a1', role: 'assistant', content: [{ type: 'text', text: 'All done.' }] },
+          })
+          const historyUser: HistoryEntry = entry('user/message', 0, {
+            id: 'codex-u1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Check repo' }],
+          })
+          const initialCached: ChatItem[] = variant.contiguous
+            ? [
+                { kind: 'message', id: 'codex-u1', sessionId: codexSession.sessionId, role: 'user', text: 'Check repo', createdAt: 1000, nativeSeq: 0, nativeOrderSeq: 0 },
+                { kind: 'approval', id: 'codex:thread-appr:uuid-turn-1:req-1', sessionId: codexSession.sessionId, approvalId: 'req-1', toolName: 'ls', outcome: 'allowed-once', turn: 'uuid-turn-1', createdAt: 1001 },
+                { kind: 'approval', id: 'codex:thread-appr:uuid-turn-2:req-2', sessionId: codexSession.sessionId, approvalId: 'req-2', toolName: 'cat', outcome: 'rejected', turn: 'uuid-turn-2', createdAt: 1002 },
+                { kind: 'message', id: 'codex-a1', sessionId: codexSession.sessionId, role: 'assistant', text: 'All done.', createdAt: 1003, nativeSeq: 1, nativeOrderSeq: 1, turn: '1' },
+              ]
+            : [
+                { kind: 'message', id: 'stale-u0', sessionId: codexSession.sessionId, role: 'user', text: 'Old', createdAt: 900, nativeSeq: 99, nativeOrderSeq: 99 },
+                { kind: 'approval', id: 'codex:thread-appr:uuid-turn-1:req-1', sessionId: codexSession.sessionId, approvalId: 'req-1', toolName: 'ls', outcome: 'allowed-once', turn: 'uuid-turn-1', createdAt: 1001 },
+                { kind: 'approval', id: 'codex:thread-appr:uuid-turn-2:req-2', sessionId: codexSession.sessionId, approvalId: 'req-2', toolName: 'cat', outcome: 'rejected', turn: 'uuid-turn-2', createdAt: 1002 },
+              ]
+          useAppStore.setState({
+            selectedSession: codexSession,
+            sessions: [codexSession],
+            messages: { [codexSession.sessionId]: initialCached },
+          })
+          codex.request.mockImplementation(async (method: string) => {
+            if (method === 'thread/read') return { thread: { id: 'thread-appr', cwd: '/project', status: { type: 'idle' }, createdAt: 1, updatedAt: 2 } }
+            if (method === 'dsh/sessionHistory') return { header: { id: codexSession.sessionId }, records: [{ type: 'event', event: historyUser.event }, { type: 'event', event: historyReply.event }], hasMore: false }
+            if (method === 'model/list') return { data: [{ model: 'model-1' }] }
+            return {}
+          })
+          codex.subscribe.mockResolvedValue({ streamId: 's-codex-1', close: async () => undefined })
+
+          expect(await useAppStore.getState().openSession(codexSession)).toBe(true)
+          const afterIdleOpen = useAppStore.getState().messages[codexSession.sessionId] ?? []
+          expect(afterIdleOpen.some(item => item.kind === 'approval')).toBe(false)
+          expect(afterIdleOpen.map(item => item.id)).toEqual(['codex-u1', 'codex-a1'])
+
+          // Active turn keeps a pending approval, and idle reopen settles pending -> unavailable then drops it on next reopen.
+          const pendingApproval: ChatItem = {
+            kind: 'approval', id: 'codex:thread-appr:uuid-turn-3:req-3', sessionId: codexSession.sessionId,
+            approvalId: 'req-3', toolName: 'bash', turn: 'uuid-turn-3', createdAt: 2000,
+          }
+          useAppStore.setState({
+            messages: { [codexSession.sessionId]: [...afterIdleOpen, pendingApproval] },
+          })
+          codex.request.mockImplementation(async (method: string) => {
+            if (method === 'thread/read') return { thread: { id: 'thread-appr', cwd: '/project', status: { type: 'active', activeFlags: ['waitingOnApproval'] }, createdAt: 1, updatedAt: 3 } }
+            if (method === 'dsh/sessionHistory') return { header: { id: codexSession.sessionId }, records: [{ type: 'event', event: historyUser.event }, { type: 'event', event: historyReply.event }], hasMore: false, activeTurnId: 'uuid-turn-3' }
+            if (method === 'model/list') return { data: [{ model: 'model-1' }] }
+            return {}
+          })
+          expect(await useAppStore.getState().openSession({ ...codexSession, running: true })).toBe(true)
+          const duringActiveTurn = useAppStore.getState().messages[codexSession.sessionId] ?? []
+          const activePending = duringActiveTurn.find(item => item.kind === 'approval')
+          expect(activePending).toMatchObject({ id: pendingApproval.id })
+          expect(activePending?.kind === 'approval' ? activePending.outcome : 'wrong').toBeUndefined()
+
+          // Now the turn finishes elsewhere; first idle reopen settles pending -> unavailable; second reopen drops it.
+          codex.request.mockImplementation(async (method: string) => {
+            if (method === 'thread/read') return { thread: { id: 'thread-appr', cwd: '/project', status: { type: 'idle' }, createdAt: 1, updatedAt: 4 } }
+            if (method === 'dsh/sessionHistory') return { header: { id: codexSession.sessionId }, records: [{ type: 'event', event: historyUser.event }, { type: 'event', event: historyReply.event }], hasMore: false }
+            if (method === 'model/list') return { data: [{ model: 'model-1' }] }
+            return {}
+          })
+          expect(await useAppStore.getState().openSession(codexSession)).toBe(true)
+          expect(useAppStore.getState().messages[codexSession.sessionId]?.find(item => item.kind === 'approval')).toMatchObject({ outcome: 'unavailable' })
+
+          expect(await useAppStore.getState().openSession(codexSession)).toBe(true)
+          expect(useAppStore.getState().messages[codexSession.sessionId]?.some(item => item.kind === 'approval')).toBe(false)
+        },
+      })),
+      ...(['antigravity', 'claude', 'opencode', 'hermes', 'kimi', 'pi', 'cursor'] as const).map(backend => ({
+        name: `ACP ${backend} openSession reload drops settled approvals and answered questions while retaining pending`,
+        run: async () => {
+          if (backend === 'antigravity') transport.hasAntigravity.mockReturnValue(true)
+          if (backend === 'claude') transport.hasClaude.mockReturnValue(true)
+          if (backend === 'opencode') transport.hasOpencode.mockReturnValue(true)
+          if (backend === 'hermes') transport.hasHermes.mockReturnValue(true)
+          if (backend === 'kimi') transport.hasKimi.mockReturnValue(true)
+          if (backend === 'pi') transport.hasPi.mockReturnValue(true)
+          if (backend === 'cursor') transport.hasCursor.mockReturnValue(true)
+          const acpSession: RemoteSession = {
+            sessionId: `${backend}:acp-appr`, nativeId: 'acp-appr', backend, updatedAt: 10, running: false, blank: false,
+          }
+          const loadSessionDetails = vi.fn(async () => ({
+            events: [
+              entry('user/message', 0, { id: 'acp-u1', source: { kind: 'user' }, content: [{ type: 'text', text: 'do task' }] }),
+              entry('assistant/message', 1, { turn: 1, message: { id: 'acp-a1', content: [{ type: 'text', text: 'finished' }] } }),
+              entry('turn/end', 2, { turn: 1, reason: { kind: 'completed' } }),
+            ],
+            running: false,
+          }))
+          Object.assign(acp, { loadSessionDetails })
+          useAppStore.setState({
+            selectedSession: acpSession,
+            sessions: [acpSession],
+            messages: {
+              [acpSession.sessionId]: [
+                { kind: 'approval', id: 'cursor-approval:done-1', sessionId: acpSession.sessionId, approvalId: 'done-1', toolName: 'bash', outcome: 'allowed-once', turn: 'acp-live:1', createdAt: 1001 },
+                { kind: 'approval', id: 'cursor-approval:done-2', sessionId: acpSession.sessionId, approvalId: 'done-2', toolName: 'edit', outcome: 'rejected', turn: 'acp-live:2', createdAt: 1002 },
+                { kind: 'question', id: 'cursor-question:done-q', sessionId: acpSession.sessionId, questions: [{ id: 'q1', question: 'Q?' }], outcome: 'answered', turn: 'acp-live:1', createdAt: 1003 },
+                { kind: 'approval', id: 'cursor-approval:pending', sessionId: acpSession.sessionId, approvalId: 'pending', toolName: 'write', turn: 'acp-live:3', createdAt: 1004 },
+              ],
+            },
+          })
+          try {
+            expect(await useAppStore.getState().openSession(acpSession)).toBe(true)
+            const list = useAppStore.getState().messages[acpSession.sessionId] ?? []
+            expect(list.some(item => item.id === 'cursor-approval:done-1' || item.id === 'cursor-approval:done-2' || item.id === 'cursor-question:done-q')).toBe(false)
+            // Pending approval on idle reopen settles to unavailable first, then is pruned on the following reopen.
+            expect(list.find(item => item.id === 'cursor-approval:pending')).toMatchObject({ outcome: 'unavailable' })
+
+            expect(await useAppStore.getState().openSession(acpSession)).toBe(true)
+            expect(useAppStore.getState().messages[acpSession.sessionId]?.some(item => item.kind === 'approval' || item.kind === 'question')).toBe(false)
+          } finally {
+            delete (acp as Record<string, unknown>).loadSessionDetails
+          }
+        },
+      })),
+      {
+        name: 'ACP running resumeConnection read-only reconciliation drops settled approvals while settling pending ones',
+        run: async () => {
+          transport.hasAntigravity.mockReturnValue(true)
+          const agySession: RemoteSession = {
+            sessionId: 'antigravity:ro-1', nativeId: 'ro-1', backend: 'antigravity', updatedAt: 10, running: true, blank: false,
+          }
+          const loadSessionDetails = vi.fn()
+            .mockResolvedValueOnce({ events: [], running: true })
+            .mockResolvedValueOnce({
+              events: [
+                entry('user/message', 0, { id: 'ro-u1', source: { kind: 'user' }, content: [{ type: 'text', text: 'run' }] }),
+                entry('assistant/message', 1, { turn: 1, message: { id: 'ro-a1', content: [{ type: 'text', text: 'reply' }] } }),
+                entry('turn/end', 2, { turn: 1, reason: { kind: 'completed' } }),
+              ],
+              running: false,
+            })
+          Object.assign(acp, { loadSessionDetails })
+          try {
+            useAppStore.setState({ selectedSession: agySession, sessions: [agySession], messages: {} })
+            expect(await useAppStore.getState().openSession(agySession)).toBe(true)
+            useAppStore.setState(state => ({
+              messages: {
+                ...state.messages,
+                [agySession.sessionId]: [
+                  { kind: 'approval', id: 'cursor-approval:ro-allowed', sessionId: agySession.sessionId, approvalId: 'ro-allowed', toolName: 'bash', outcome: 'allowed-once', turn: 'acp-live:1', createdAt: 1001 },
+                  { kind: 'approval', id: 'cursor-approval:ro-pending', sessionId: agySession.sessionId, approvalId: 'ro-pending', toolName: 'bash', turn: 'acp-live:1', createdAt: 1002 },
+                ],
+              },
+            }))
+
+            await useAppStore.getState().resumeConnection()
+            await vi.waitFor(() => expect(loadSessionDetails).toHaveBeenCalledTimes(2))
+            await vi.waitFor(() => expect(useAppStore.getState().selectedSession?.running).toBe(false))
+            const list = useAppStore.getState().messages[agySession.sessionId] ?? []
+            expect(list.some(item => item.id === 'cursor-approval:ro-allowed')).toBe(false)
+            expect(list.find(item => item.id === 'cursor-approval:ro-pending')).toMatchObject({ outcome: 'unavailable' })
+            expect(list.map(item => item.id)).toEqual(['ro-u1', 'ro-a1', 'cursor-approval:ro-pending'])
+          } finally {
+            delete (acp as Record<string, unknown>).loadSessionDetails
+          }
+        },
+      },
+      {
+        name: 'Harness openSession reload and compactHistory toggle drop settled approvals/questions while keeping pending/queued',
+        run: async () => {
+          const settledApproval: ChatItem = {
+            kind: 'approval', id: 'approval:h-done', sessionId: 's1', approvalId: 'h-done', toolName: 'bash',
+            outcome: 'allowed-once', turn: '1', createdAt: 1001,
+          }
+          const settledQuestion: ChatItem = {
+            kind: 'question', id: 'question:h-done', sessionId: 's1', questions: [{ id: 'q1', question: 'ok?' }],
+            outcome: 'answered', turn: '1', createdAt: 1002,
+          }
+          const pendingApproval: ChatItem = {
+            kind: 'approval', id: 'approval:h-pending', sessionId: 's1', approvalId: 'h-pending', toolName: 'bash',
+            turn: '2', createdAt: 1003,
+          }
+          const queuedQuestion: ChatItem = {
+            kind: 'question', id: 'question:h-queued', sessionId: 's1', questions: [{ id: 'q2', question: 'next?' }],
+            outcome: 'queued', turn: '2', createdAt: 1004,
+          }
+          const runningSession: RemoteSession = { ...session, running: true }
+          useAppStore.setState({
+            selectedSession: runningSession,
+            sessions: [runningSession],
+            messages: { s1: [settledApproval, settledQuestion, pendingApproval, queuedQuestion] },
+          })
+          proxy.sessionHistory.mockResolvedValueOnce(page([
+            entry('user/message', 1, { id: 'h-u1', source: { kind: 'user' }, content: [{ type: 'text', text: 'hi' }] }),
+            entry('assistant/message', 2, { turn: 2, message: { id: 'h-a1', content: [{ type: 'text', text: 'working' }] } }),
+          ]))
+
+          expect(await useAppStore.getState().openSession(runningSession)).toBe(true)
+          const afterReload = useAppStore.getState().messages.s1 ?? []
+          expect(afterReload.some(item => item.id === 'approval:h-done' || item.id === 'question:h-done')).toBe(false)
+          const reloadedPending = afterReload.find(item => item.id === 'approval:h-pending')
+          expect(reloadedPending?.kind).toBe('approval')
+          expect(reloadedPending?.kind === 'approval' ? reloadedPending.outcome : 'wrong').toBeUndefined()
+          expect(afterReload.find(item => item.id === 'question:h-queued')).toMatchObject({ outcome: 'queued' })
+
+          // Switching compactHistory mode must also prune settled interactions while keeping pending/queued items.
+          useAppStore.setState({
+            compactHistory: true,
+            messages: { s1: [settledApproval, settledQuestion, pendingApproval, queuedQuestion] },
+          })
+          proxy.sessionHistory.mockResolvedValueOnce(page([
+            entry('user/message', 1, { id: 'h-u1', source: { kind: 'user' }, content: [{ type: 'text', text: 'hi' }] }),
+            entry('assistant/message', 2, { turn: 2, message: { id: 'h-a1', content: [{ type: 'text', text: 'working' }] } }),
+          ]))
+          expect(await useAppStore.getState().openSession(runningSession)).toBe(true)
+          const afterCompactToggle = useAppStore.getState().messages.s1 ?? []
+          expect(afterCompactToggle.some(item => item.id === 'approval:h-done' || item.id === 'question:h-done')).toBe(false)
+          const compactPending = afterCompactToggle.find(item => item.id === 'approval:h-pending')
+          expect(compactPending?.kind).toBe('approval')
+          expect(compactPending?.kind === 'approval' ? compactPending.outcome : 'wrong').toBeUndefined()
+          expect(afterCompactToggle.find(item => item.id === 'question:h-queued')).toMatchObject({ outcome: 'queued' })
+        },
+      },
+    ], prepareScenario1)
+  })
+})
+
+describe('Agent team toggle state machine', () => {
+  it('toggles agentTeam on native Harness root sessions, rejects non-harness/subagent, and guards races', async () => {
+    await runScenarios([
+      {
+        name: 'enables and preserves existing team members/tasks/failure on native Harness root session',
+        run: async () => {
+          const existingTeam = {
+            id: 'team-1',
+            enabled: false,
+            members: [{ id: 'm1', name: 'helper' }],
+            tasks: [{ id: 't1', revision: 1, subject: 'Audit', description: 'Check', status: 'pending', blockedBy: [], writeScopes: [] }],
+            failure: 'previous warning',
+          }
+          const initial: RemoteSession = {
+            ...session,
+            projections: { values: { permissions: { currentValue: 'default' }, agentTeam: existingTeam } },
+          }
+          useAppStore.setState({ selectedSession: initial, sessions: [initial] })
+          proxy.agentTeamSetEnabled.mockResolvedValueOnce(undefined)
+
+          expect(await useAppStore.getState().setAgentTeamEnabled(true)).toBe(true)
+          expect(proxy.agentTeamSetEnabled).toHaveBeenCalledWith('s1', true)
+          expect(useAppStore.getState().agentTeamToggling).toBe(false)
+          expect(useAppStore.getState().error).toBeUndefined()
+          expect(useAppStore.getState().selectedSession?.projections?.values?.agentTeam).toEqual({
+            ...existingTeam,
+            enabled: true,
+          })
+          expect(useAppStore.getState().sessions[0]?.projections?.values?.agentTeam).toEqual({
+            ...existingTeam,
+            enabled: true,
+          })
+        },
+      },
+      {
+        name: 'rejects codex, ACP, and subagent sessions without calling Host RPC',
+        run: async () => {
+          const targets: RemoteSession[] = [
+            { ...session, sessionId: 'codex:t1', backend: 'codex' },
+            { ...session, sessionId: 'claude:c1', backend: 'claude' },
+            { ...session, sessionId: 'sub-1', parentSessionId: 's1', origin: 'subagent' },
+          ]
+          for (const target of targets) {
+            useAppStore.setState({ selectedSession: target, sessions: [target] })
+            expect(await useAppStore.getState().setAgentTeamEnabled(true)).toBe(false)
+          }
+          expect(proxy.agentTeamSetEnabled).not.toHaveBeenCalled()
+        },
+      },
+      {
+        name: 'fails closed on RPC error without mutating local state and clears agentTeamToggling',
+        run: async () => {
+          for (const code of ['METHOD_NOT_ALLOWED', 'gateway/invocation-unavailable']) {
+            const initial: RemoteSession = {
+              ...session,
+              projections: { values: { agentTeam: { enabled: false, tasks: [] } } },
+            }
+            useAppStore.setState({ selectedSession: initial, sessions: [initial], error: undefined })
+            proxy.agentTeamSetEnabled.mockRejectedValueOnce(Object.assign(new Error('Host rejected'), { code }))
+
+            expect(await useAppStore.getState().setAgentTeamEnabled(true)).toBe(false)
+            expect(useAppStore.getState().agentTeamToggling).toBe(false)
+            expect(useAppStore.getState().error).toBeTruthy()
+            expect(useAppStore.getState().selectedSession?.projections?.values?.agentTeam).toEqual({
+              enabled: false,
+              tasks: [],
+            })
+          }
+        },
+      },
+      {
+        name: 'ignores late success or failure after switching sessions or disconnecting',
+        run: async () => {
+          for (const outcome of ['late-resolve-on-switch', 'late-reject-on-disconnect'] as const) {
+            prepareScenario1()
+            const s1: RemoteSession = { ...session, sessionId: 's1', projections: { values: { agentTeam: { enabled: false, tasks: [] } } } }
+            const s2: RemoteSession = { ...session, sessionId: 's2', projections: { values: { agentTeam: { enabled: false, tasks: [] } } } }
+            useAppStore.setState({ selectedSession: s1, sessions: [s1, s2] })
+            let resolveToggle!: () => void
+            let rejectToggle!: (err: Error) => void
+            proxy.agentTeamSetEnabled.mockImplementationOnce(() => new Promise<void>((resolve, reject) => {
+              resolveToggle = resolve
+              rejectToggle = reject
+            }))
+            const pending = useAppStore.getState().setAgentTeamEnabled(true)
+            expect(useAppStore.getState().agentTeamToggling).toBe(true)
+
+            if (outcome === 'late-resolve-on-switch') {
+              await expect(useAppStore.getState().openSession(s2)).resolves.toBe(true)
+              expect(useAppStore.getState().agentTeamToggling).toBe(false)
+              resolveToggle()
+              expect(await pending).toBe(false)
+              expect(useAppStore.getState().selectedSession?.sessionId).toBe('s2')
+              expect(useAppStore.getState().selectedSession?.projections?.values?.agentTeam).toEqual({ enabled: false, tasks: [] })
+              expect(useAppStore.getState().sessions.find(item => item.sessionId === 's1')?.projections?.values?.agentTeam).toEqual({ enabled: false, tasks: [] })
+            } else {
+              await useAppStore.getState().disconnect()
+              expect(useAppStore.getState().agentTeamToggling).toBe(false)
+              rejectToggle(new Error('late disconnect error'))
+              expect(await pending).toBe(false)
+              expect(useAppStore.getState().error).toBeUndefined()
+            }
+          }
+        },
+      },
+    ], prepareScenario1)
   })
 })

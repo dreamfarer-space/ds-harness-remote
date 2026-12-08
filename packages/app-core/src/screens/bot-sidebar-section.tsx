@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Modal,
@@ -18,6 +18,7 @@ import {
   Bot,
   Check,
   ChevronDown,
+  ChevronUp,
   CircleAlert,
   Copy,
   CopyPlus,
@@ -41,6 +42,8 @@ import {
   canDeleteBot,
   object,
   objects,
+  pausedWorksList,
+  pendingBotRequests,
   text,
   type BotEntry,
   type BotRemoteClient,
@@ -50,18 +53,18 @@ import {
 import { requireBotClient, useAppStore } from '../state/store'
 import { useBotTeamStore } from '../state/bot-store'
 import { Button, EmptyState, GroupCard, GroupRow, IconButton } from '../ui/components'
+import { Alert } from '../ui/alert'
 import { OfficialMenuIcons } from '../ui/official-menu-icons'
 import { radius, spacing, type } from '../ui/theme'
 import { useTheme, type ThemeColors } from '../ui/theme-context'
 import { useResponsiveLayout } from '../ui/responsive'
 import { useThemedStyles } from '../ui/use-themed-styles'
 import { ModalSurface } from './chat/modal'
-import { ConfirmDialog } from './chat/confirm-dialog'
 import { resolveSessionDisplayTitle } from './session-title'
 import { BotAgentBadge, engineOfModel } from './bot/agent-badge'
-import { BotAvatar, BotAvatarWithBadge } from './bot/avatar'
+import { BotAvatar, BotAvatarWithBadge, RoomAvatar } from './bot/avatar'
 import { BotEditor, type BotPerform } from './bot/editor'
-import { BotFloatingPopover, type BotPopoverAction } from './bot/popover-menu'
+import { BotFloatingPopover, useBotModalsGate, type BotPopoverAction } from './bot/popover-menu'
 import { BotProfilePage } from './bot/profile-page'
 
 /** Load once on entry or reconnection; roster refreshes are otherwise explicit. */
@@ -70,23 +73,46 @@ export function useBotTeamLoad(enabled: boolean): void {
   const botScope = useAppStore(browseScope)
   const ensureScope = useBotTeamStore(state => state.ensureScope)
   const refresh = useBotTeamStore(state => state.refresh)
+  const startFeed = useBotTeamStore(state => state.startFeed)
+  const stopFeed = useBotTeamStore(state => state.stopFeed)
 
   useEffect(() => {
     ensureScope(botScope)
   }, [botScope, ensureScope])
 
   useEffect(() => {
-    if (!enabled || !connected) return
+    if (!connected) {
+      stopFeed()
+      return
+    }
+    if (!enabled) return
+    const owner = Symbol('bot-team-load')
     const controller = new AbortController()
     void refresh(false, controller.signal)
-    return () => controller.abort()
-  }, [enabled, connected, botScope, refresh])
+    startFeed(owner)
+    return () => {
+      controller.abort()
+      stopFeed(owner)
+    }
+  }, [enabled, connected, botScope, refresh, startFeed, stopFeed])
 }
 
 export function botLiveStatus(state: BotState, bot: BotEntry): { kind: 'idle' | 'working' | 'away' | 'waiting'; label: string } {
-  const hasQuestion = state.questions[bot.sessionId] !== undefined
-  const hasApproval = state.approvals.some(entry => entry.botId === bot.id || entry.sessionId === bot.sessionId)
-  if (hasQuestion || hasApproval || state.activity[bot.id] === 'alert' || bot.waiting) {
+  const hasQuestion = state.questions[bot.sessionId] !== undefined || state.questions[bot.id] !== undefined
+  const hasApproval = state.approvals.some(
+    entry => entry.roomId === undefined
+      && entry.answerable !== false
+      && text(object(entry.review).status) !== 'reviewing'
+      && (entry.botId === bot.id || entry.sessionId === bot.sessionId),
+  )
+  const hasView = state.views[bot.id] !== undefined || state.views[bot.sessionId] !== undefined
+  const hasWorkWait = state.work.waiting?.[bot.id] !== undefined || state.work.waiting?.[bot.sessionId] !== undefined
+    || pausedWorksList(state.work.paused, bot.id, bot.sessionId).length > 0
+  const hasHoldOrRequest = Object.keys(object(state.browserHolds?.[bot.id] ?? state.browserHolds?.[bot.sessionId])).length > 0
+    || pendingBotRequests(state.secretRequests, bot.id, bot.sessionId).length > 0
+    || pendingBotRequests(state.connectorRequests, bot.id, bot.sessionId).length > 0
+    || pendingBotRequests(state.mailRequests, bot.id, bot.sessionId).length > 0
+  if (hasQuestion || hasApproval || hasView || hasWorkWait || hasHoldOrRequest || state.activity[bot.id] === 'alert' || bot.waiting || bot.blocked !== undefined || Boolean(bot.sessionMissing)) {
     return { kind: 'waiting', label: s.bots.waiting }
   }
   const ownTurn = state.work.bots[bot.id] ?? state.activity[bot.id]
@@ -111,12 +137,18 @@ export function botLiveStatus(state: BotState, bot: BotEntry): { kind: 'idle' | 
 }
 
 export function roomLiveStatus(state: BotState, room: BotRoom): { working: boolean; waiting: boolean; label: string } {
-  const hasApproval = state.approvals.some(entry => entry.roomId === room.id)
+  const hasApproval = state.approvals.some(
+    entry => entry.roomId === room.id
+      && entry.answerable !== false
+      && text(object(entry.review).status) !== 'reviewing',
+  )
+  const hasView = state.views[room.id] !== undefined || state.views[room.sessionId] !== undefined
+  const hasQuestion = state.questions[room.id] !== undefined || state.questions[room.sessionId] !== undefined
   const roomWork = state.work.rooms[room.id]
   const activeMembers = (Array.isArray(roomWork) ? roomWork : [])
     .map(entry => text(object(entry).botId))
     .filter(Boolean)
-  if (hasApproval) {
+  if (hasApproval || hasView || hasQuestion || room.paused || room.idlePaused) {
     return { working: activeMembers.length > 0, waiting: true, label: s.bots.waiting }
   }
   if (activeMembers.length > 0) {
@@ -125,7 +157,8 @@ export function roomLiveStatus(state: BotState, room: BotRoom): { working: boole
     return { working: true, waiting: false, label: `${firstBot}${extra} · ${s.bots.busy}` }
   }
   const goalObj = room.goal
-  if (goalObj && text(goalObj.status) === 'running') {
+  const goalStatus = goalObj ? text(goalObj.status) : ''
+  if (goalObj && (goalStatus === 'active' || goalStatus === 'running')) {
     return { working: true, waiting: false, label: text(goalObj.title) || s.bots.busy }
   }
   return {
@@ -187,9 +220,12 @@ export function BotSidebarSection({
   const [filter, setFilter] = useState<RosterFilter>('all')
   const [filterMenuOpen, setFilterMenuOpen] = useState(false)
   const [createMenuOpen, setCreateMenuOpen] = useState(false)
+  const [inboxCollapsed, setInboxCollapsed] = useState(false)
+  const [inboxExpandedAll, setInboxExpandedAll] = useState(false)
 
   const query = searchQuery.trim().toLocaleLowerCase()
   const visibleError = actionError ?? error
+  const inboxItems = useMemo(() => objects(state?.inbox?.items), [state?.inbox])
 
   const sessionMap = useMemo(() => {
     const map = new Map<string, (typeof sessions)[number]>()
@@ -295,8 +331,8 @@ export function BotSidebarSection({
     },
   ]
 
-  const surfaceBg = scheme === 'light' ? '#FFFFFF' : colors.surface
-  const filterPillBg = scheme === 'light' ? '#F2F2F7' : colors.grouped
+  const surfaceBg = colors.surface
+  const filterPillBg = scheme === 'light' ? (colors.surfaceMuted ?? colors.surfaceStrong) : colors.surfaceMuted ?? colors.grouped
 
   const showBots = filter === 'all' || filter === 'bots'
   const showRooms = filter === 'all' || filter === 'rooms'
@@ -387,6 +423,78 @@ export function BotSidebarSection({
         {state?.readOnly !== undefined && (
           <View style={styles.readOnlyBadge}>
             <Text style={styles.readOnlyText}>{s.bots.readOnly}: {state.readOnly}</Text>
+          </View>
+        )}
+
+        {state !== undefined && !query && inboxItems.length > 0 && (
+          <View style={styles.unifiedInboxCard}>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => setInboxCollapsed(c => !c)}
+              style={styles.unifiedInboxHeader}
+            >
+              <View style={styles.unifiedInboxHeaderLeft}>
+                <CircleAlert size={15} color={colors.warning} />
+                <Text style={styles.unifiedInboxTitle}>{s.bots.inboxTitle}</Text>
+                <View style={styles.unifiedInboxCountPill}>
+                  <Text style={styles.unifiedInboxCountText}>{inboxItems.length}</Text>
+                </View>
+              </View>
+              {inboxCollapsed ? <ChevronDown size={15} color={colors.muted} /> : <ChevronUp size={15} color={colors.muted} />}
+            </Pressable>
+            {!inboxCollapsed && (
+              <View style={styles.unifiedInboxList}>
+                {(inboxExpandedAll ? inboxItems : inboxItems.slice(0, 5)).map((item, idx) => {
+                  const targetRoomId = text(item.roomId)
+                  const targetBotId = text(item.botId)
+                  const targetId = targetRoomId || targetBotId
+                  const targetName = targetRoomId
+                    ? state.rooms.find(r => r.id === targetRoomId)?.name ?? targetRoomId
+                    : state.bots.find(b => b.id === targetBotId)?.name ?? targetBotId
+                  const kindKey = text(item.kind)
+                  const kindLabel = (s.bots.inboxKindLabels as Record<string, string>)[kindKey] ?? kindKey
+                  const summary = text(item.text) || text(item.tool) || text(item.note) || kindLabel
+                  return (
+                    <Pressable
+                      key={text(item.id) || `inbox-${idx}`}
+                      accessibilityRole="button"
+                      disabled={!targetId}
+                      onPress={() => {
+                        if (targetId) onSelectBot(targetId)
+                      }}
+                      style={({ pressed }) => [
+                        styles.unifiedInboxRow,
+                        idx > 0 && styles.rowDivider,
+                        pressed && styles.rowPressed,
+                      ]}
+                    >
+                      <View style={styles.unifiedInboxKindBadge}>
+                        <Text style={styles.unifiedInboxKindText}>{kindLabel}</Text>
+                      </View>
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text style={styles.unifiedInboxTarget} numberOfLines={1}>
+                          {targetName}
+                        </Text>
+                        <Text style={styles.unifiedInboxSummary} numberOfLines={1}>
+                          {summary}
+                        </Text>
+                      </View>
+                    </Pressable>
+                  )
+                })}
+                {!inboxExpandedAll && inboxItems.length > 5 && (
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => setInboxExpandedAll(true)}
+                    style={[styles.unifiedInboxRow, styles.rowDivider, { justifyContent: 'center' }]}
+                  >
+                    <Text style={[styles.retryPillText, { fontSize: 12.5 }]}>
+                      {s.bots.inboxShowAll(inboxItems.length)}
+                    </Text>
+                  </Pressable>
+                )}
+              </View>
+            )}
           </View>
         )}
 
@@ -512,15 +620,21 @@ export function BotSidebarSection({
               ]}
             >
               <View style={[styles.groupAvatarBox, { backgroundColor: filterPillBg }]}>
-                {entry.members.slice(0, 3).map((id, idx) => {
-                  const member = state.bots.find(b => b.id === id)
-                  return member ? (
-                    <View key={id} style={{ position: 'absolute', left: 5 + idx * 8, top: 7 + (idx % 2) * 11 }}>
-                      <BotAvatar bot={member} size={24} />
-                    </View>
-                  ) : null
-                })}
-                {entry.members.length === 0 && <Users color={colors.muted} size={22} />}
+                {entry.avatar?.image ? (
+                  <RoomAvatar members={entry.members} bots={state.bots} avatar={entry.avatar} size={46} />
+                ) : (
+                  <>
+                    {entry.members.slice(0, 3).map((id, idx) => {
+                      const member = state.bots.find(b => b.id === id)
+                      return member ? (
+                        <View key={id} style={{ position: 'absolute', left: 5 + idx * 8, top: 7 + (idx % 2) * 11 }}>
+                          <BotAvatar bot={member} size={24} />
+                        </View>
+                      ) : null
+                    })}
+                    {entry.members.length === 0 && <Users color={colors.muted} size={22} />}
+                  </>
+                )}
               </View>
 
               <View style={styles.rowBody}>
@@ -623,11 +737,7 @@ export function BotSidebarSection({
 }
 
 /** Shared modals for DS-Bot (Editor, Context Menu, Full-Screen Profile Page, Usage/Schedules Report). */
-export function BotModalsHost({
-  onDeleteConfirmChange,
-}: {
-  onDeleteConfirmChange?: (active: boolean) => void
-} = {}) {
+export function BotModalsHost() {
   const styles = useThemedStyles(createStyles)
   const { sheetMaxHeight } = useResponsiveLayout()
   const state = useBotTeamStore(store => store.state)
@@ -667,18 +777,18 @@ export function BotModalsHost({
 
   const performAdapter: BotPerform = (operation, payload) => perform(operation, payload)
 
-  const [deleteConfirm, setDeleteConfirm] = useState<{ kind: 'bot' | 'room'; id: string } | undefined>()
-  const confirmDelete = (kind: 'bot' | 'room', id: string) => setDeleteConfirm({ kind, id })
-  const onDeleteConfirmChangeRef = useRef(onDeleteConfirmChange)
-  onDeleteConfirmChangeRef.current = onDeleteConfirmChange
-
-  useEffect(() => {
-    onDeleteConfirmChangeRef.current?.(deleteConfirm !== undefined)
-  }, [deleteConfirm])
-
-  useEffect(() => () => {
-    onDeleteConfirmChangeRef.current?.(false)
-  }, [])
+  const confirmDelete = (kind: 'bot' | 'room', id: string) => {
+    Alert.alert(s.bots.delete, s.bots.deleteHint, [
+      { text: s.bots.cancel, style: 'cancel' },
+      {
+        text: s.bots.delete,
+        style: 'destructive',
+        onPress: () => {
+          void perform(kind === 'bot' ? 'delete-bot' : 'delete-room', { id })
+        },
+      },
+    ])
+  }
 
   const menuBot = contextMenu?.kind === 'bot' ? state?.bots.find(b => b.id === contextMenu.id) : undefined
   const menuRoom = contextMenu?.kind === 'room' ? state?.rooms.find(r => r.id === contextMenu.id) : undefined
@@ -840,27 +950,29 @@ export function BotModalsHost({
           </ModalSurface>
         </Modal>
       )}
-
-      <ConfirmDialog
-        visible={deleteConfirm !== undefined}
-        title={s.bots.delete}
-        message={s.bots.deleteHint}
-        onClose={() => setDeleteConfirm(undefined)}
-        buttons={[
-          { label: s.bots.cancel },
-          {
-            label: s.bots.delete,
-            danger: true,
-            onPress: () => {
-              if (!deleteConfirm) return
-              void perform(deleteConfirm.kind === 'bot' ? 'delete-bot' : 'delete-room', { id: deleteConfirm.id })
-            },
-          },
-        ]}
-      />
     </>
   )
 }
+
+/** Conditionally mounts `BotModalsHost` based on host visibility, store modals, and post-close linger. */
+export const BotModalsGate = memo(function BotModalsGate({ visible }: { visible: boolean }) {
+  const hasStoreModal = useBotTeamStore(
+    store =>
+      store.editor !== undefined
+      || store.detailsOpen
+      || store.report !== undefined
+      || store.contextMenu !== undefined,
+  )
+  const { shouldRender } = useBotModalsGate({
+    visible,
+    hasStoreModal,
+  })
+
+  if (!shouldRender) {
+    return null
+  }
+  return <BotModalsHost />
+})
 
 function BotReportView({ value, kind, state }: { value: unknown; kind: 'usage' | 'schedules'; state?: BotState }) {
   const styles = useThemedStyles(createStyles)
@@ -1203,6 +1315,74 @@ function createStyles(colors: ThemeColors) {
       backgroundColor: colors.surfaceStrong,
     },
     readOnlyText: { ...type.caption, color: colors.muted },
+    unifiedInboxCard: {
+      marginHorizontal: 6,
+      marginBottom: 6,
+      borderRadius: 16,
+      backgroundColor: colors.surface,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.separator,
+      overflow: 'hidden',
+    },
+    unifiedInboxHeader: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      paddingHorizontal: 12,
+      paddingVertical: 10,
+    },
+    unifiedInboxHeaderLeft: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+    },
+    unifiedInboxTitle: {
+      fontSize: 13.5,
+      fontWeight: '700',
+      color: colors.ink,
+    },
+    unifiedInboxCountPill: {
+      paddingHorizontal: 7,
+      paddingVertical: 1,
+      borderRadius: radius.pill,
+      backgroundColor: colors.warningSoft,
+    },
+    unifiedInboxCountText: {
+      fontSize: 11.5,
+      fontWeight: '700',
+      color: colors.warning,
+    },
+    unifiedInboxList: {
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: colors.separator,
+    },
+    unifiedInboxRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      paddingHorizontal: 12,
+      paddingVertical: 9,
+    },
+    unifiedInboxKindBadge: {
+      paddingHorizontal: 7,
+      paddingVertical: 2,
+      borderRadius: 6,
+      backgroundColor: colors.grouped,
+    },
+    unifiedInboxKindText: {
+      fontSize: 11,
+      fontWeight: '600',
+      color: colors.primary,
+    },
+    unifiedInboxTarget: {
+      fontSize: 13,
+      fontWeight: '600',
+      color: colors.ink,
+    },
+    unifiedInboxSummary: {
+      fontSize: 12,
+      color: colors.muted,
+    },
     loadingWrap: { paddingVertical: spacing.xxl, alignItems: 'center' },
     emptyWrap: { paddingVertical: spacing.lg, paddingHorizontal: 8 },
     sectionBlock: { gap: 4, marginTop: 4, paddingHorizontal: 6 },

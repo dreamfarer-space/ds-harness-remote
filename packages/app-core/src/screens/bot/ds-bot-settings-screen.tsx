@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
+  BackHandler,
   Modal,
   Pressable,
   ScrollView,
@@ -63,8 +64,7 @@ import {
   SectionTitle,
   TopBar,
 } from '../../ui/components'
-import { useResponsiveLayout } from '../../ui/responsive'
-import { androidRipple } from '../../ui/platform-style'
+import { SETTINGS_DETAIL_MAX_WIDTH, useResponsiveLayout } from '../../ui/responsive'
 import { radius, spacing, type } from '../../ui/theme'
 import { useTheme, type ThemeColors } from '../../ui/theme-context'
 import { Toggle } from '../../ui/toggle'
@@ -72,8 +72,8 @@ import { useThemedStyles } from '../../ui/use-themed-styles'
 import { DsBotInstallCard } from '../bot-sidebar-section'
 import { ModalSurface } from '../chat/modal'
 import { PluginsModal } from '../plugins-modal'
-import { BotAgentBadge } from './agent-badge'
-import { BotAvatarWithBadge } from './avatar'
+import { BotAgentBadge, engineOfModel } from './agent-badge'
+import { BotAvatarWithBadge, RoomAvatar } from './avatar'
 import {
   DsBotCapabilitiesSubpage,
   DsBotComputerSubpage,
@@ -157,10 +157,16 @@ export function DsBotSettingsModal({
   visible,
   initialTab,
   onClose,
+  embeddedTitle,
+  sectionResetKey = 0,
+  active = true,
 }: {
   visible: boolean
   initialTab?: DsBotSettingsTab
   onClose: () => void
+  embeddedTitle?: string
+  sectionResetKey?: number
+  active?: boolean
 }) {
   const { colors, scheme } = useTheme()
   const styles = useThemedStyles(createStyles)
@@ -179,8 +185,21 @@ export function DsBotSettingsModal({
   const perform = useBotTeamStore(store => store.perform)
 
   const [subpage, setSubpage] = useState<DsBotSettingsTab | null>(initialTab ?? null)
+  const embedded = embeddedTitle !== undefined
+  useEffect(() => {
+    if (embedded) setSubpage(null)
+  }, [embedded, sectionResetKey])
+  useEffect(() => {
+    if (!embedded || !visible || !active || subpage === null) return
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      setSubpage(null)
+      return true
+    })
+    return () => subscription.remove()
+  }, [embedded, visible, active, subpage])
   const [editorTarget, setEditorTarget] = useState<{ kind: 'bot' | 'room'; bot?: BotEntry; room?: BotRoom } | null>(null)
   const [defaultModelPickerOpen, setDefaultModelPickerOpen] = useState(false)
+  const [approvalModelPickerOpen, setApprovalModelPickerOpen] = useState(false)
   const [mainBotPickerOpen, setMainBotPickerOpen] = useState(false)
   const [teamFolderPickerOpen, setTeamFolderPickerOpen] = useState(false)
   const [botFolderTarget, setBotFolderTarget] = useState<BotEntry | null>(null)
@@ -324,9 +343,36 @@ export function DsBotSettingsModal({
     [usageData, usageRange, language],
   )
   const activityYear = useMemo(
-    () => buildDsBotActivityYear(usageData, 24),
+    () => buildDsBotActivityYear(usageData, 53),
     [usageData],
   )
+
+  useEffect(() => {
+    if (!visible || subpage !== 'usage' || !usageView.scanning || !clientInstance) return
+    const control = new AbortController()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const scheduleTick = () => {
+      if (control.signal.aborted) return
+      timer = setTimeout(() => {
+        void clientInstance
+          .call('usage', { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }, control.signal)
+          .then(res => {
+            if (!control.signal.aborted) {
+              setUsageData(object(res))
+              scheduleTick()
+            }
+          })
+          .catch(() => {
+            if (!control.signal.aborted) scheduleTick()
+          })
+      }, 2_000)
+    }
+    scheduleTick()
+    return () => {
+      control.abort()
+      if (timer !== undefined) clearTimeout(timer)
+    }
+  }, [visible, subpage, usageView.scanning, clientInstance])
 
   const [contentMounted, setContentMounted] = useState(visible)
   useEffect(() => {
@@ -342,9 +388,14 @@ export function DsBotSettingsModal({
 
   const prefs = object(effectiveState.prefs)
   const showThinking = prefs.thinking !== false && prefs.showThinking !== false
+  const memoryAutoRecall = prefs.memoryAutoRecall !== false
+  const backgroundAfterSec = typeof prefs.backgroundAfterSec === 'number' && Number.isFinite(prefs.backgroundAfterSec)
+    ? prefs.backgroundAfterSec
+    : 0
   const motion = text(prefs.motion) || text(prefs.animation) || 'lively'
   const enterToSend = prefs.enterToSend !== false
   const defaultBotModel = text(prefs.defaultBotModel) || effectiveState.defaultModel || ''
+  const approvalModelRef = text(prefs.approvalModel)
 
   const mainBot =
     effectiveState.bots.find(b => b.id === effectiveState.mainBotId)
@@ -352,8 +403,8 @@ export function DsBotSettingsModal({
     ?? effectiveState.bots[0]
   const mainBotName = mainBot?.name ?? 'Chief'
 
-  const connectedConnectorItems = objects(effectiveState.connectors?.items).filter(
-    it => it.connected === true || text(it.status) === 'connected',
+  const connectedConnectorItems = objects(effectiveState.connectors?.connectors ?? effectiveState.connectors?.items).filter(
+    it => it.connected === true || text(it.status) === 'connected' || text(it.state) === 'ready',
   )
   const connectedImList = objects(effectiveState.im?.connections ?? effectiveState.im?.bots)
   const totalBrowserGrants = effectiveState.bots.reduce(
@@ -380,7 +431,8 @@ export function DsBotSettingsModal({
       case 'models':
         return configuredProviderCount > 0 ? s.dsBotSettings.providersCount(configuredProviderCount) : s.dsBotSettings.modelsCount(effectiveState.models.length)
       case 'local-agents': {
-        const det = objects(localAgentsData?.detected).filter(d => d.installed === true || d.available === true).length
+        const detList = objects(localAgentsData?.detected)
+        const det = detList.filter(d => d.installed === true || d.available === true || d.route === true).length
         const dshCount = effectiveState.agents.length
         return det + dshCount > 0 ? s.dsBotSettings.enabledCount(det + dshCount) : s.dsBotSettings.agentsCount(KNOWN_LOCAL_AGENTS.length)
       }
@@ -527,20 +579,22 @@ export function DsBotSettingsModal({
   ]
   const tabById = new Map(tabs.map(item => [item.id, item]))
 
-  return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={handleBack} statusBarTranslucent>
+  const content = (
       <View style={styles.root}>
         <BlurHeaderFrame
+          inset={embedded}
+          hasHeaderChip={embedded}
           header={
             <TopBar
-              title={activeTabItem ? activeTabItem.label : s.bots.dsBotSettingsTitle}
-              onBack={handleBack}
+              title={activeTabItem?.label ?? embeddedTitle ?? s.bots.dsBotSettingsTitle}
+              onBack={embedded && subpage === null ? undefined : handleBack}
               action={<RefreshAction refreshing={loading || checkingPlugin} onPress={() => void handleRetryAll()} />}
             />
           }
         >
           <Screen key={subpage ?? 'index'}>
-            <View style={[styles.contentColumn, subpage !== null && styles.subpageColumn, landscape && { maxWidth: contentMaxWidth }]}>
+            <View style={[styles.contentColumn, subpage !== null && styles.subpageColumn,
+              embedded ? { maxWidth: SETTINGS_DETAIL_MAX_WIDTH } : landscape && { maxWidth: contentMaxWidth }]}>
               {isLiveState && visibleError !== undefined && (
                 <Text accessibilityRole="alert" style={styles.errorBanner}>{visibleError}</Text>
               )}
@@ -603,6 +657,15 @@ export function DsBotSettingsModal({
                       onPress={() => setDefaultModelPickerOpen(true)}
                     />
                     <GroupRow
+                      icon={ShieldCheck}
+                      label={s.dsBotSettings.approvalModel}
+                      detail={s.dsBotSettings.approvalModelDetail}
+                      value={approvalModelRef ? approvalModelRef.split('/').pop() : s.dsBotSettings.defaultValue}
+                      chevron
+                      disabled={!isLiveState}
+                      onPress={() => setApprovalModelPickerOpen(true)}
+                    />
+                    <GroupRow
                       icon={Sparkles}
                       label={s.bots.showThinking}
                       detail={s.dsBotSettings.showThinkingDetail}
@@ -613,6 +676,21 @@ export function DsBotSettingsModal({
                           disabled={!isLiveState}
                           onValueChange={val => void setPref({ thinking: val })}
                           accessibilityLabel={s.bots.showThinking}
+                          {...switchColors}
+                        />
+                      }
+                    />
+                    <GroupRow
+                      icon={Sparkles}
+                      label={s.dsBotSettings.memoryAutoRecall}
+                      detail={s.dsBotSettings.memoryAutoRecallDetail}
+                      chevron={false}
+                      accessory={
+                        <Toggle
+                          value={memoryAutoRecall}
+                          disabled={!isLiveState}
+                          onValueChange={val => void setPref({ memoryAutoRecall: val })}
+                          accessibilityLabel={s.dsBotSettings.memoryAutoRecall}
                           {...switchColors}
                         />
                       }
@@ -632,6 +710,34 @@ export function DsBotSettingsModal({
                         />
                       }
                     />
+                  </GroupCard>
+
+                  <GroupCard style={{ padding: 15, gap: 10 }}>
+                    <View>
+                      <Text style={styles.rowTitle}>{s.dsBotSettings.backgroundAfter}</Text>
+                      <Text style={styles.rowSub}>{s.dsBotSettings.backgroundAfterDetail}</Text>
+                    </View>
+                    <View style={[styles.inlinePills, { flexWrap: 'wrap' }]}>
+                      {([
+                        [0, s.dsBotSettings.off],
+                        [30, '30s'],
+                        [60, '60s'],
+                        [180, '3m'],
+                        [300, '5m'],
+                      ] as const).map(([sec, label]) => {
+                        const on = backgroundAfterSec === sec
+                        return (
+                          <Pressable
+                            key={sec}
+                            disabled={!isLiveState}
+                            onPress={() => void setPref({ backgroundAfterSec: sec === 0 ? null : sec })}
+                            style={[styles.smallPill, on && styles.smallPillActive]}
+                          >
+                            <Text style={[styles.smallPillText, on && styles.smallPillTextActive]}>{label}</Text>
+                          </Pressable>
+                        )
+                      })}
+                    </View>
                   </GroupCard>
 
                   <SectionTitle>{s.dsBotSettings.sectionLocation}</SectionTitle>
@@ -820,26 +926,48 @@ export function DsBotSettingsModal({
 
                   <SectionTitle>{s.dsBotSettings.sectionLocalAgents}</SectionTitle>
                   <GroupCard>
-                    {KNOWN_LOCAL_AGENTS.map((agent, idx) => {
+                    {(() => {
                       const detectedList = objects(localAgentsData?.detected)
-                      const matched = detectedList.find(d => text(d.id) === agent.id)
-                      const hasModels = effectiveState.models.some(
-                        m => text(m.provider) === agent.id || text(m.ref).startsWith(`${agent.id}/`),
-                      )
-                      const ready = Boolean(matched?.available ?? matched?.installed ?? hasModels)
-                      const ver = text(matched?.version)
-                      return (
-                        <GroupRow
-                          key={agent.id}
-                          first={idx === 0}
-                          icon={Terminal}
-                          label={agent.name}
-                          detail={ver ? `${agent.desc} · ${ver}` : `${agent.desc} (${text(matched?.command) || agent.cmd})`}
-                          value={ready ? s.dsBotSettings.ready : s.dsBotSettings.notDetected}
-                          chevron={false}
-                        />
-                      )
-                    })}
+                      if (detectedList.length > 0) {
+                        return detectedList.map((entry, idx) => {
+                          const id = text(entry.id) || `agent-${idx}`
+                          const label = text(entry.label) || text(entry.name) || id
+                          const matchedKnown = KNOWN_LOCAL_AGENTS.find(agent => agent.id === id)
+                          const cmd = text(entry.path) || text(entry.command) || matchedKnown?.cmd || id
+                          const ver = text(entry.version)
+                          const ready = Boolean(entry.available ?? entry.installed ?? entry.route)
+                          const signedMark = entry.signedIn === true ? ' · ✓' : ''
+                          return (
+                            <GroupRow
+                              key={id}
+                              first={idx === 0}
+                              icon={Terminal}
+                              label={label}
+                              detail={ver ? `${cmd} · ${ver}${signedMark}` : `${cmd}${signedMark}`}
+                              value={ready ? s.dsBotSettings.ready : s.dsBotSettings.notDetected}
+                              chevron={false}
+                            />
+                          )
+                        })
+                      }
+                      return KNOWN_LOCAL_AGENTS.map((agent, idx) => {
+                        const hasModels = effectiveState.models.some(
+                          m => text(m.provider) === agent.id || text(m.ref).startsWith(`${agent.id}/`),
+                        )
+                        const ready = Boolean(hasModels)
+                        return (
+                          <GroupRow
+                            key={agent.id}
+                            first={idx === 0}
+                            icon={Terminal}
+                            label={agent.name}
+                            detail={`${agent.desc} (${agent.cmd})`}
+                            value={ready ? s.dsBotSettings.ready : s.dsBotSettings.notDetected}
+                            chevron={false}
+                          />
+                        )
+                      })
+                    })()}
                   </GroupCard>
                 </>
               )}
@@ -919,7 +1047,6 @@ export function DsBotSettingsModal({
                       >
                         <Pressable
                           disabled={!isLiveState}
-                          android_ripple={androidRipple(colors)}
                           onPress={() => setEditorTarget({ kind: 'bot', bot })}
                           style={({ pressed }) => [
                             styles.botListMain,
@@ -962,7 +1089,6 @@ export function DsBotSettingsModal({
                               accessibilityRole="button"
                               accessibilityLabel={`${s.bots.delete} ${bot.name}`}
                               disabled={busy}
-                              android_ripple={androidRipple(colors, true)}
                               hitSlop={6}
                               onPress={() => {
                                 Alert.alert(s.bots.delete, s.bots.deleteHint, [
@@ -1034,14 +1160,18 @@ export function DsBotSettingsModal({
                           >
                             <Pressable
                               disabled={!isLiveState}
-                              android_ripple={androidRipple(colors)}
                               onPress={() => setEditorTarget({ kind: 'room', room })}
                               style={({ pressed }) => [
                                 styles.botListMain,
                                 pressed && { opacity: 0.75 },
                               ]}
                             >
-                              <Users size={20} color={colors.ink} />
+                              <RoomAvatar
+                                members={room.members}
+                                bots={effectiveState.bots}
+                                avatar={room.avatar}
+                                size={36}
+                              />
                               <View style={{ flex: 1, minWidth: 0 }}>
                                 <Text style={styles.rowTitle} numberOfLines={1}>{room.name}</Text>
                                 <Text style={styles.rowSub} numberOfLines={1}>
@@ -1058,7 +1188,6 @@ export function DsBotSettingsModal({
                                   accessibilityRole="button"
                                   accessibilityLabel={`${s.bots.delete} ${room.name}`}
                                   disabled={busy}
-                                  android_ripple={androidRipple(colors, true)}
                                   hitSlop={6}
                                   onPress={() => {
                                     Alert.alert(s.bots.delete, s.bots.deleteHint, [
@@ -1090,7 +1219,12 @@ export function DsBotSettingsModal({
 
               {/* 6. 连接器 (ConnectorsPage — strictly aligned with Screenshot 2) */}
               {subpage === 'connectors' && (
-                <DsBotConnectorsSubpage effectiveState={effectiveState} />
+                <DsBotConnectorsSubpage
+                  effectiveState={effectiveState}
+                  isLiveState={isLiveState}
+                  busy={busy}
+                  perform={perform}
+                />
               )}
 
               {/* 7. IM (ImPage — strictly aligned with Screenshot 3) */}
@@ -1137,7 +1271,12 @@ export function DsBotSettingsModal({
 
               {/* 13. 密钥 (SecretsPage) */}
               {subpage === 'secrets' && (
-                <DsBotSecretsSubpage effectiveState={effectiveState} />
+                <DsBotSecretsSubpage
+                  effectiveState={effectiveState}
+                  isLiveState={isLiveState}
+                  busy={busy}
+                  perform={perform}
+                />
               )}
             </View>
           </Screen>
@@ -1236,6 +1375,56 @@ export function DsBotSettingsModal({
           </Modal>
         )}
 
+        {/* Approval Model Picker Modal */}
+        {approvalModelPickerOpen && (
+          <Modal transparent animationType="fade" visible onRequestClose={() => setApprovalModelPickerOpen(false)}>
+            <ModalSurface onClose={() => setApprovalModelPickerOpen(false)}>
+              <View style={{ gap: 10 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <Text style={styles.sheetTitle}>{s.dsBotSettings.approvalModel}</Text>
+                  <IconButton label={s.common.close} icon={X} onPress={() => setApprovalModelPickerOpen(false)} />
+                </View>
+                <ScrollView style={{ maxHeight: 380 }}>
+                  <GroupCard>
+                    <GroupRow
+                      first
+                      label={s.dsBotSettings.defaultValue}
+                      selected={approvalModelRef === ''}
+                      chevron={false}
+                      accessory={approvalModelRef === '' ? <Check size={18} color={colors.primary} /> : undefined}
+                      onPress={() => {
+                        setApprovalModelPickerOpen(false)
+                        void setPref({ approvalModel: null })
+                      }}
+                    />
+                    {effectiveState.models
+                      .filter(m => engineOfModel(text(m.ref)) === undefined)
+                      .map(m => {
+                        const ref = text(m.ref)
+                        const label = text(m.name) || text(m.label) || ref
+                        const on = approvalModelRef === ref
+                        return (
+                          <GroupRow
+                            key={ref}
+                            label={label}
+                            detail={ref}
+                            selected={on}
+                            chevron={false}
+                            accessory={on ? <Check size={18} color={colors.primary} /> : undefined}
+                            onPress={() => {
+                              setApprovalModelPickerOpen(false)
+                              void setPref({ approvalModel: ref })
+                            }}
+                          />
+                        )
+                      })}
+                  </GroupCard>
+                </ScrollView>
+              </View>
+            </ModalSurface>
+          </Modal>
+        )}
+
         {/* Team Workspace Folder Picker */}
         <BotFolderPickerModal
           visible={teamFolderPickerOpen}
@@ -1279,6 +1468,12 @@ export function DsBotSettingsModal({
         {/* Plugins Management Modal */}
         <PluginsModal visible={pluginsModalOpen} onClose={() => setPluginsModalOpen(false)} />
       </View>
+  )
+
+  if (embedded) return content
+  return (
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={handleBack} statusBarTranslucent>
+      {content}
     </Modal>
   )
 }
@@ -1339,7 +1534,7 @@ const createStyles = (colors: ThemeColors) =>
       color: colors.ink,
     },
     smallPillTextActive: {
-      color: colors.white,
+      color: colors.onPrimary ?? colors.white,
       fontWeight: '600',
     },
     inlineCreateBtn: {

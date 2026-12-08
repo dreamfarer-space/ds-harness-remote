@@ -36,7 +36,7 @@ Harness 始终运行在工作电脑上，原有的工作区、工具和项目配
 
 已支持 DeepSeek Harness 桌面版，使用最新版本安装即可：
 
-`ds-harness-remote@0.6.5`
+`ds-harness-remote`
 
 ## 主要特性
 
@@ -70,12 +70,12 @@ Harness 始终运行在工作电脑上，原有的工作区、工具和项目配
 
 ### 支持 DeepSeek Harness 桌面版
 
-在 DeepSeek Harness Desktop 的 **扩展 / 插件管理** 中，选择从 **npm** 安装，输入包名和版本：
+在 DeepSeek Harness Desktop 的 **扩展 / 插件管理** 中，选择从 **npm** 安装，输入包名：
 
-`ds-harness-remote@0.6.5`
+`ds-harness-remote`
 
-安装后重启 Desktop。也可使用它的官方 `dsh` 启动器安装固定版本：
-`dsh plugin --profile desktop add -w ds-harness-remote@0.6.5`。
+安装后重启 Desktop。也可使用它的官方 `dsh` 启动器安装：
+`dsh plugin --profile desktop add -w ds-harness-remote`。
 
 DSH 0.2.2 起，npm 安装支持在插件页检查版本和一键更新；热更新失败时由 DSH 尝试恢复旧版。GitHub / 本地 link 安装需先切换到 npm，见[在线更新说明](docs/installation.zh.md#dsh-插件页在线更新)。
 
@@ -103,7 +103,7 @@ DSH 0.2.2 起，npm 安装支持在插件页检查版本和一键更新；热更
 ## 快速开始
 
 1. 从 DeepSeek Harness 侧边栏打开 **Remote** 入口。
-2. 按需选择登录方式：「知乎」、「Github」、[Google ] 授权登录均已支持，账号密码登录（使用邀请码注册，可邮件本仓库作者申请）
+2. 按需选择登录方式：「知乎」、「Github」、[Google ] 授权登录均已支持
 3. 在另一台设备上使用 DeepSeek Harness安装同样插件，根据1、2完成同样方式的登录。也可以按需使用Remote Web、iOS、Android、DSH Go等客户端，即开即用，无需安装任何插件。
 4. 选择在线 Host，再选择已有 Workspace 或浏览远端目录后打开。
 
@@ -166,12 +166,13 @@ Host 启动本机支持ACP 的Agent，通过ds-harness-remote 通道传递 Promp
 - **OpenCode**：通过 `opencode acp` 接入，支持工作区与历史；会话归档需版本提供认证 API，暂不支持恢复归档。
 - **Claude**：通过本机已授权的 `claude-agent-acp` 接入，需在设置中开启；支持文字与审批，暂不支持图片。
 - **Hermes**：通过 `hermes acp` 接入，需在设置中开启；支持文字、图片、流式输出、审批与模型选择。
+- **Kimi**：通过 `kimi acp` 接入，需在设置中开启；支持文字、图片、流式输出、审批与模型/思考强度/模式选择。
 
-Claude 和 Hermes 均支持直接 Files/Terminal 访问，复用 Host 的工作区路径隔离与终端权限设置。
+Claude、Hermes 和 Kimi 均支持直接 Files/Terminal 访问，复用 Host 的工作区路径隔离与终端权限设置。
 
 配置与后端适配开发见 [Agent 工作区接入指南](docs/acp-remote.md)。
 
-Desktop/Android 的 Cursor、Claude、Hermes、Pi、OpenCode、AGY 模型选择使用 Host 实际模型目录，由Agent ACP决定
+Desktop/Android 的 Cursor、Claude、Hermes、Kimi、Pi、OpenCode、AGY 模型选择使用 Host 实际模型目录，由Agent ACP决定
 
 思考强度选项以上游实际提供为准。Cursor 每个会话使用独立进程，切换模型不会影响其他会话。
 
@@ -187,11 +188,14 @@ Harness 业务流量在 Client 加密，只能由选定的 Host 解密，固定�
 
 ## 网络与传输
 
-Host 只建立出站连接，不监听公网端口，也不要求路由器端口转发。
+Host 主动连接 Server。LAN 上传和本地 DSH Web 访问可在符合条件的本机地址上临时监听，无需配置路由器端口转发。
 
 Remote 按 `LAN -> P2P -> TURN -> Relay` 协商路径；
 
 WebRTC 不可用或连接失败时，会降级到加密的 WebSocket Relay。
+
+在非 musl 平台上，Host 默认在独立 Node 子进程中运行原生 WebRTC（不可用时回退至 werift），以避免 DSH 原地热更新插件时在宿主进程内二次加载原生模块；Linux musl 上使用 werift。
+在 Host 环境中设置 `DSH_REMOTE_WEBRTC_BACKEND=werift` 可在所有平台强制使用 werift；在非 Electron 宿主中设置 `DSH_REMOTE_WEBRTC_BACKEND=native-inprocess` 可显式启用进程内原生加载（热更新场景不推荐）。
 
 所有路径都承载同一份 Noise 密文，并保持相同的 Host/Client 身份边界。
 
@@ -207,6 +211,7 @@ WebRTC 不可用或连接失败时，会降级到加密的 WebSocket Relay。
 - 不开放通用工具 RPC 或远程桌面。
 - Workspace 选择器只列出文件夹，并且只返回受限的只读目录元数据。
 - 远端文件预览不能写入、删除、上传、执行文件，也不能调用远端系统的“外部打开”。
+- 对话消息中引用的 Markdown 图片遵循与 `workspaceFiles/*` 相同的会话工作区路径 containment 边界和符号链接限制：保存在会话工作区之外（或经符号链接访问）的图片无法在远程端预览，请将生成的图表或图片保存在会话工作区内，或在 Host 本地查看。
 - Codex Remote / Agent ACP是可选功能，可以关闭，并遵循与 Remote 其他能力相同的加密 Host 权限边界。
 - 移除设备后，其凭证、membership 和已建立的 Remote 连接均会失效。
 
@@ -214,7 +219,7 @@ WebRTC 不可用或连接失败时，会降级到加密的 WebSocket Relay。
 
 **需要公网 IP 或端口转发吗？**
 
-不需要。Host 只建立出站连接，不监听公网端口。
+不需要。Host 主动连接 Server，无需开放公网监听端口。
 
 **服务端能看到我的会话内容吗？**
 
@@ -230,7 +235,7 @@ WebRTC 不可用或连接失败时，会降级到加密的 WebSocket Relay。
 
 **支持哪些 Harness 版本？**
 
-当前基线为 `dsh-v0.2.2-rc.1`；`dsh-v0.2.1-rc.5` 与 `0.2.0` rc.2 / rc.1 在同一官方 carrier 上继续兼容，详见[兼容性说明](docs/compatibility.zh.md)。
+当前基线为 `dsh-v0.2.3-alpha.3`；`dsh-v0.2.1-rc.5` 与 `0.2.0` rc.2 / rc.1 在同一官方 carrier 上继续兼容，详见[兼容性说明](docs/compatibility.zh.md)。
 
 Host 插件、随包 Remote 客户端和 Android 已移除 Harness `0.1.1-rc.2` ApiProxy 兼容。请使用提供官方 Typert Remote carrier 的 Host；
 
@@ -284,7 +289,7 @@ DS Bot 是一个基于 DeepSeek Harness（简称 dsh）的 bot 插件，插件�
 - [更新记录](docs/CHANGELOG.md)
 - [隐私说明](docs/PRIVACY.md)
 - [Android 说明](apps/android/README.md)
-- 当前开发适配基线为 `dsh-v0.2.2-rc.1`，验证范围见[兼容性说明](docs/compatibility.zh.md)。
+- 当前开发适配基线为 `dsh-v0.2.3-alpha.3`，验证范围见[兼容性说明](docs/compatibility.zh.md)。
 
 ## 友情链接
 
@@ -319,7 +324,7 @@ DS Bot 是一个基于 DeepSeek Harness（简称 dsh）的 bot 插件，插件�
 
 <p align="center">
   <a href="https://github.com/liguobao/ds-harness-remote/graphs/contributors">
-    <img src="https://contrib.rocks/image?repo=liguobao/ds-harness-remote&max=30" alt="贡献者头像墙" />
+    <img src="https://contrib.rocks/image?repo=liguobao/ds-harness-remote&max=100" alt="贡献者头像墙" />
   </a>
 </p>
 

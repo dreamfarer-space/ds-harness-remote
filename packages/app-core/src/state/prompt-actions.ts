@@ -1,6 +1,9 @@
 import * as Haptics from 'expo-haptics'
-import { friendlyError, isQueueItemNotFoundError, isRecoverableTransportError, isRpcTimeoutError } from '../lib/errors'
+import { friendlyError, isApprovalNotFoundError, isQueueItemNotFoundError, isRecoverableTransportError, isRpcTimeoutError } from '../lib/errors'
+import { parseHandoffMessage } from '../lib/handoff-context'
+import { firstLineSnippet, harnessDisplayName, isHandoffRawText, sanitizeHandoffDisplayTitle } from '../lib/handoff-preview'
 import { strings as zhCN } from '../locales/i18n'
+import { browseScope, recordHandoffOrigin } from '../services/browse-memory'
 import { createNativeRpcId } from '../services/rpc-id'
 import {
   codexPermissionPresetFromResponse,
@@ -11,8 +14,9 @@ import { cursorNativeId } from '../services/cursor'
 import { isAcpManagedBackend } from '../lib/workspace-key'
 import { resolveHarnessSendMode } from '../screens/chat/composer-gate'
 import type { ChatItem, RemoteSession } from '../types'
+import { acpClientForBackend } from './acp-backend-helpers'
 import { withCodexPermissionState } from './codex-session-state'
-import { findApproval, findQuestion, inboxQueuedItems, inboxRpcIds, mapApprovalOutcome, mapQuestionAnswered, removeInboxQueueItem } from './message-helpers'
+import { findQuestion, inboxQueuedItems, inboxRpcIds, mapApprovalOutcome, mapQuestionAnswered, removeInboxQueueItem } from './message-helpers'
 import type { SessionAccess } from './session-runtime'
 import { isRecord, record, stringValue, withActiveCodexTurn } from './session-state'
 import type { AppState } from './store-state'
@@ -31,7 +35,7 @@ export function createPromptActions({ get, set, runtime }: SessionAccess): Pick<
       // Fail closed before the optimistic row is inserted. Without this guard an
       // offline prompt becomes a `local:` row marked failed/unconfirmed and the
       // call returns 'kept', which forbids the caller from restoring the draft.
-      if (get().connection.phase !== 'connected') return 'rejected'
+      if (get().connection.phase !== 'connected' || get().acpReadOnlySessionId === session.sessionId) return 'rejected'
       if (session.backend === 'codex' && (get().codexReadySessionId !== session.sessionId
         || runtime.activeCodexStream === undefined
         || runtime.activeCodexTimeline?.session.nativeId !== codexThreadId(session))) return 'rejected'
@@ -84,6 +88,26 @@ export function createPromptActions({ get, set, runtime }: SessionAccess): Pick<
           return 'rejected'
         }
       }
+      const parsedHandoff = parseHandoffMessage(text)
+      if (parsedHandoff !== undefined) {
+        const fallbackTitle = firstLineSnippet(parsedHandoff.instruction, 80)
+        recordHandoffOrigin(browseScope(get()), session.sessionId, {
+          sourceBackend: parsedHandoff.meta.sourceBackend,
+          targetBackend: parsedHandoff.meta.targetBackend,
+          sourceSessionId: parsedHandoff.meta.sourceSessionId,
+          ...(parsedHandoff.meta.sourceTitle !== undefined ? { sourceTitle: parsedHandoff.meta.sourceTitle } : {}),
+          ...(fallbackTitle !== undefined ? { fallbackTitle } : {}),
+          preset: parsedHandoff.meta.preset,
+          createdAt: parsedHandoff.meta.createdAt,
+        })
+      }
+      const optimisticAcpTitle = parsedHandoff !== undefined
+        ? (parsedHandoff.meta.sourceTitle?.trim()
+          || firstLineSnippet(parsedHandoff.instruction, 60)
+          || `${harnessDisplayName(parsedHandoff.meta.sourceBackend)} → ${harnessDisplayName(parsedHandoff.meta.targetBackend)}`)
+        : isHandoffRawText(text)
+          ? (sanitizeHandoffDisplayTitle(text, zhCN.handoff.title) ?? zhCN.handoff.title)
+          : (text.slice(0, 60) || zhCN.chat.unnamedImage)
       const requestRpcId = reuseRpcId ?? createNativeRpcId()
       // DSH semantics (`ui-conversation.busyEnter`): while a turn is active,
       // prompts default to `'queue'` unless the user selected `'steer'`.
@@ -93,6 +117,16 @@ export function createPromptActions({ get, set, runtime }: SessionAccess): Pick<
         preferredMode: get().busySendMode,
       })
       const expectQueued = runningAtSend && harnessSendMode === 'queue'
+      const previousMessages = get().messages[session.sessionId] ?? []
+      const previousAcpUser = isAcpManagedBackend(session.backend)
+        ? previousMessages.findLast(item => item.kind === 'message' && item.role === 'user')
+        : undefined
+      const emptyAcpHistory = runtime.emptyAcpHistory
+      const startedWithoutHistory = previousMessages.length === 0 && emptyAcpHistory?.sessionId === session.sessionId
+        && emptyAcpHistory.loadGeneration === runtime.sessionLoadGeneration
+        && emptyAcpHistory.connectionGeneration === runtime.connectionGeneration
+      const acpPromptAfter = previousAcpUser?.nativeSeq !== undefined ? previousAcpUser.id
+        : startedWithoutHistory ? null : undefined
       const optimistic: ChatItem = {
         kind: 'message',
         // `local:` prefix is load-bearing for mergeCodexLive's optimistic matching;
@@ -109,6 +143,8 @@ export function createPromptActions({ get, set, runtime }: SessionAccess): Pick<
         // Retry material travels with the row (not a module map) so image rows
         // stay resendable across reconnects and cannot leak after cleanup.
         promptImages: images,
+        ...(!runningAtSend && (session.backend === undefined || session.backend === 'harness')
+          ? { submittedWhileIdle: true } : {}),
       }
       set(state => ({
         messages: {
@@ -204,27 +240,29 @@ export function createPromptActions({ get, set, runtime }: SessionAccess): Pick<
           await runtime.ensureCursorStream(session, () => streamGeneration === runtime.sessionLoadGeneration
             && get().selectedSession?.sessionId === session.sessionId)
           set(state => ({
-            sessions: state.sessions.map(item => item.sessionId === session.sessionId ? { ...item, running: true, blank: false, title: item.blank ? text.slice(0, 60) || zhCN.chat.unnamedImage : item.title } : item),
+            sessions: state.sessions.map(item => item.sessionId === session.sessionId ? { ...item, running: true, blank: false, title: item.blank ? optimisticAcpTitle : item.title } : item),
             selectedSession: state.selectedSession?.sessionId === session.sessionId
-              ? { ...state.selectedSession, running: true, blank: false, title: state.selectedSession.blank ? text.slice(0, 60) || zhCN.chat.unnamedImage : state.selectedSession.title }
+              ? { ...state.selectedSession, running: true, blank: false, title: state.selectedSession.blank ? optimisticAcpTitle : state.selectedSession.title }
               : state.selectedSession,
           }))
           // Host may return immediately with stopReason=in_progress so frames can
           // interleave; keep running until prompt_completed / failure.
-          const acpClient = session.backend === 'claude' ? runtime.connection.requireClaude()
-            : session.backend === 'hermes' ? runtime.connection.requireHermes()
-            : session.backend === 'opencode' ? runtime.connection.requireOpencode()
-            : session.backend === 'pi' ? runtime.connection.requirePi()
-            : session.backend === 'antigravity' ? runtime.connection.requireAntigravity()
-            : session.backend === 'cursor' ? runtime.connection.requireCursor()
-            : runtime.connection.requireAcpBackend(session.backend)
+          const acpClient = acpClientForBackend(runtime.connection, session.backend)
           const promptResult = await acpClient.prompt(cursorNativeId(session), text, undefined, images.map(image => ({
             type: 'image' as const, mimeType: image.mediaType, data: image.data,
           })), session.backend)
           const inProgress = isRecord(promptResult)
             && promptResult.accepted === true
             && promptResult.stopReason === 'in_progress'
-          if (!inProgress) {
+          if (inProgress && acpPromptAfter !== undefined) {
+            set(state => ({
+              messages: {
+                ...state.messages,
+                [session.sessionId]: (state.messages[session.sessionId] ?? []).map(item =>
+                  item.kind === 'message' && item.id === optimistic.id ? { ...item, acpPromptAfter } : item),
+              },
+            }))
+          } else if (!inProgress) {
             set(state => ({
               sessions: state.sessions.map(item => item.sessionId === session.sessionId ? { ...item, running: false } : item),
               selectedSession: state.selectedSession?.sessionId === session.sessionId
@@ -426,7 +464,7 @@ export function createPromptActions({ get, set, runtime }: SessionAccess): Pick<
 
     async stopSession() {
       const session = get().selectedSession
-      if (session === undefined) return
+      if (session === undefined || get().acpReadOnlySessionId === session.sessionId) return
       set({ busyAction: 'stop-session' })
       try {
         if (session.backend === 'codex') {
@@ -444,12 +482,8 @@ export function createPromptActions({ get, set, runtime }: SessionAccess): Pick<
           }
           if (turnId === undefined) throw new Error(zhCN.runtime.codexTurnUnavailable)
           await client.interrupt(threadId, turnId)
-        } else if (session.backend === 'cursor' || session.backend === 'antigravity' || session.backend === 'pi' || session.backend === 'opencode' || session.backend === 'claude' || session.backend === 'hermes') {
-          const acpClient = session.backend === 'claude' ? runtime.connection.requireClaude() : session.backend === 'hermes' ? runtime.connection.requireHermes() : session.backend === 'opencode'
-            ? runtime.connection.requireOpencode()
-            : session.backend === 'pi'
-              ? runtime.connection.requirePi()
-              : session.backend === 'antigravity' ? runtime.connection.requireAntigravity() : runtime.connection.requireCursor()
+        } else if (isAcpManagedBackend(session.backend)) {
+          const acpClient = acpClientForBackend(runtime.connection, session.backend)
           await acpClient.cancel(cursorNativeId(session))
           set(state => ({
             sessions: state.sessions.map(item => item.sessionId === session.sessionId ? { ...item, running: false } : item),
@@ -467,25 +501,19 @@ export function createPromptActions({ get, set, runtime }: SessionAccess): Pick<
       }
     },
 
-    async respondApproval(itemId, outcome) {
+    async respondApproval(itemId, outcome, sessionId) {
       runtime.flushPendingMuxFrames()
       set({ busyAction: `approval:${itemId}`, error: undefined })
+      const item = get().messages[sessionId]?.find(value => value.kind === 'approval' && value.id === itemId)
       try {
-        const item = findApproval(get().messages, itemId)
-        if (item === undefined) {
+        if (item?.kind !== 'approval') {
           throw new Error(zhCN.runtime.openSessionFirst)
         }
         const session = get().sessions.find(value => value.sessionId === item.sessionId) ?? get().selectedSession
         if (session?.backend === 'codex') {
           await runtime.connection.requireCodex().respond(item.approvalId, outcome === 'allowed-once' ? 'accept' : 'decline')
         } else if (isAcpManagedBackend(session?.backend)) {
-          const acpClient = session.backend === 'claude' ? runtime.connection.requireClaude()
-            : session.backend === 'hermes' ? runtime.connection.requireHermes()
-            : session.backend === 'opencode' ? runtime.connection.requireOpencode()
-            : session.backend === 'pi' ? runtime.connection.requirePi()
-            : session.backend === 'antigravity' ? runtime.connection.requireAntigravity()
-            : session.backend === 'cursor' ? runtime.connection.requireCursor()
-            : runtime.connection.requireAcpBackend(session.backend)
+          const acpClient = acpClientForBackend(runtime.connection, session.backend)
           await acpClient.respond(
             item.approvalId,
             outcome === 'allowed-once' ? 'allow-once' : 'reject-once',
@@ -495,13 +523,20 @@ export function createPromptActions({ get, set, runtime }: SessionAccess): Pick<
           await runtime.connection.requireProxy().respondApproval(item.frameRpcId, item.sessionId, item.approvalId, outcome)
         }
         set(state => ({
-          messages: mapApprovalOutcome(state.messages, itemId, outcome),
+          messages: mapApprovalOutcome(state.messages, item.sessionId, itemId, outcome),
           busyAction: undefined,
         }))
         await Haptics.notificationAsync(outcome === 'rejected'
           ? Haptics.NotificationFeedbackType.Warning
           : Haptics.NotificationFeedbackType.Success)
       } catch (error) {
+        if (isApprovalNotFoundError(error)) {
+          set(state => {
+            const messages = mapApprovalOutcome(state.messages, sessionId, itemId, 'unavailable')
+            return { messages, busyAction: undefined, error: messages === state.messages ? state.error : friendlyError(error) }
+          })
+          return
+        }
         set({ busyAction: undefined, error: friendlyError(error) })
       }
     },
@@ -525,13 +560,7 @@ export function createPromptActions({ get, set, runtime }: SessionAccess): Pick<
         })
         const session = get().sessions.find(value => value.sessionId === item.sessionId) ?? get().selectedSession
         if (isAcpManagedBackend(session?.backend)) {
-          const acpClient = session.backend === 'claude' ? runtime.connection.requireClaude()
-            : session.backend === 'hermes' ? runtime.connection.requireHermes()
-            : session.backend === 'opencode' ? runtime.connection.requireOpencode()
-            : session.backend === 'pi' ? runtime.connection.requirePi()
-            : session.backend === 'antigravity' ? runtime.connection.requireAntigravity()
-            : session.backend === 'cursor' ? runtime.connection.requireCursor()
-            : runtime.connection.requireAcpBackend(session.backend)
+          const acpClient = acpClientForBackend(runtime.connection, session.backend)
           await acpClient.respond(item.frameRpcId, 'allow-once', { answers })
           set(state => ({
             messages: mapQuestionAnswered(state.messages, itemId),

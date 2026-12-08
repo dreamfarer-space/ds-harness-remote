@@ -1,10 +1,14 @@
+import { extractHandoffOriginFromItems, formatHandoffPayload, type PendingHandoffDraft } from '../lib/handoff-context'
+import { firstLineSnippet } from '../lib/handoff-preview'
+import { isSessionInTargetWorkspace } from '../lib/handoff-workspace'
+import { catalogMutationVersion, invalidateCatalogMetadata, mergeBackendPinnedSessionIds } from '../lib/session-backend'
 import { isSubagentSession } from '../lib/session-kind'
-import { isAcpManagedBackend } from '../lib/workspace-key'
-import { selectAcpModel } from '../services/acp-models'
+import { isAbsoluteHostPath, isAcpManagedBackend } from '../lib/workspace-key'
+import { readAcpBackendHistory } from '../services/acp-backends'
+import { normalizeAcpModels, selectAcpModel } from '../services/acp-models'
 import { createCodexTimelineState, projectCodexThread } from '@dsh-remote/client-core'
 import { friendlyError, isRecoverableTransportError, isRpcTimeoutError, isStreamTimeoutError } from '../lib/errors'
 import { strings as zhCN } from '../locales/i18n'
-import { readAntigravityHistory } from '../services/antigravity'
 import {
   codexPermissionPreset,
   codexPermissionPresetFromResponse,
@@ -13,39 +17,63 @@ import {
   isCodexPermissionPreset,
   readCodexHistoryPage,
   readCodexSession,
+  withCodexPermission,
 } from '../services/codex'
 import {
+  ACP_BUILT_IN_BACKENDS,
   acpPermissionsValue,
   createAcpSession,
-  createAntigravitySession,
-  createCursorSession,
-  createOpencodeSession,
-  createClaudeSession,
-  createHermesSession,
-  createPiSession,
   cursorNativeId,
   finalizeAssistantLive,
   foldAcpHistory,
   mergeAcpHistoryAndLive,
   readAcpHistory,
+  reconcileAcpCachedPrompts,
 } from '../services/cursor'
 import { forkMessage } from '../services/message-actions'
-import { readOpencodeHistory, selectOpencodeModel } from '../services/opencode'
-import { readClaudeHistory, selectClaudeModel } from '../services/claude'
-import { loadHermesCatalog, mergeHermesCatalog, readHermesHistory, selectHermesModel } from '../services/hermes'
-import { readPiHistory, selectPiModel } from '../services/pi'
 import { saveCodexPermissionPreset } from '../services/storage'
-import { browseKey, browseScope, getCachedSessionMessages, saveSessionMessagesSnapshot, updateBrowseEntry, useBrowseMemory } from '../services/browse-memory'
-import type { RemoteSession } from '../types'
+import * as browseMemoryModule from '../services/browse-memory'
+import { browseKey, browseScope, getCachedSessionMessages, recordHandoffOrigin, saveSessionMessagesSnapshot, updateBrowseEntry, useBrowseMemory } from '../services/browse-memory'
+import type { AgentBackend, ChatItem, RemoteSession, WorkspaceView } from '../types'
+import { syncActiveCodexTurn } from './codex-reconcile'
 import { loadSavedCodexPermissions, withBestCodexPermission, withCodexPermissionState } from './codex-session-state'
 import { foldHistory, settleTurnItems } from './event-reducer'
-import { inboxRpcIds, mergeHistoryAndLive, oldestSeq, prependHistory, reconcileDeliveryStates, reconcileUserQuestionsProjection, reuseUnchangedChatItems } from './message-helpers'
+import { inboxRpcIds, isPendingInteraction, isSettledEphemeralInteraction, mergeHistoryAndLive, oldestSeq, prependHistory, reconcileDeliveryStates, reconcileUserQuestionsProjection, reuseUnchangedChatItems } from './message-helpers'
 import type { SessionAccess } from './session-runtime'
-import { applyFeedback, latestHistoryLifecycle, record, withActiveCodexTurn } from './session-state'
-import type { AppState } from './store-state'
+import { applyFeedback, latestHistoryLifecycle, record } from './session-state'
+import type { AppState, HandoffSessionResult } from './store-state'
 
-const ACP_PAGE_SIZE = 60
+export const ACP_PAGE_SIZE = 60
+const BUILT_IN_ACP_HISTORY_BACKENDS = new Set<string>(ACP_BUILT_IN_BACKENDS.filter(backend => backend !== 'cursor'))
+const AUTO_HISTORY_PAGES = 3
+
+function isHistoryPrompt(item: ChatItem): boolean {
+  return item.kind === 'message' && item.role === 'user' && !item.id.startsWith('local:')
+}
+
+function canFillTurn(state: AppState, id: string): boolean {
+  return state.selectedSession?.sessionId === id && state.selectedSession.running === false
+    && !(state.messages[id] ?? []).some(item => isPendingInteraction(item)
+      || (item.kind === 'message' && (item.streaming || item.sendState === 'queued')))
+}
 const acpOlderHistory = new Map<string, import('../types').ChatItem[]>()
+
+export function resolveAcpHistoryPage(
+  sessionId: string,
+  merged: import('../types').ChatItem[],
+  details: { hasMore?: boolean; oldestSeq?: number },
+): { tail: import('../types').ChatItem[]; historyHasMore: boolean; oldestLoadedSeq?: number } {
+  if (details.hasMore !== undefined) {
+    acpOlderHistory.delete(sessionId)
+    const hasMore = details.hasMore === true && details.oldestSeq !== undefined
+    return {
+      tail: merged,
+      historyHasMore: hasMore,
+      ...(hasMore ? { oldestLoadedSeq: details.oldestSeq } : {}),
+    }
+  }
+  return storeAcpPagedMessages(sessionId, merged)
+}
 
 export function storeAcpPagedMessages(
   sessionId: string,
@@ -63,33 +91,17 @@ export function storeAcpPagedMessages(
   }
 }
 
-export function hasAcpBackendFor(connection: SessionAccess['runtime']['connection'], backend: string): boolean {
-  if (backend === 'claude') return connection.hasClaude()
-  if (backend === 'hermes') return connection.hasHermes()
-  if (backend === 'opencode') return connection.hasOpencode()
-  if (backend === 'pi') return connection.hasPi()
-  if (backend === 'antigravity') return connection.hasAntigravity()
-  if (backend === 'cursor') return connection.hasCursor()
-  return connection.hasAcpBackend(backend)
-}
-
-export function acpClientForBackend(connection: SessionAccess['runtime']['connection'], backend: string) {
-  if (backend === 'claude') return connection.requireClaude()
-  if (backend === 'hermes') return connection.requireHermes()
-  if (backend === 'opencode') return connection.requireOpencode()
-  if (backend === 'pi') return connection.requirePi()
-  if (backend === 'antigravity') return connection.requireAntigravity()
-  if (backend === 'cursor') return connection.requireCursor()
-  return connection.requireAcpBackend(backend)
-}
+import { acpClientForBackend, hasAcpBackendFor } from './acp-backend-helpers'
+export { acpClientForBackend, hasAcpBackendFor }
 
 /** Session actions use the store's single connection/session runtime. */
 export function createSessionActions({ get, set, runtime }: SessionAccess): Pick<AppState,
-  'refreshSessionStatus' | 'syncHarnessCatalog' | 'openSession' | 'forkChatMessage' | 'quoteChatMessage' | 'rateMessage' | 'createSession' | 'forkSession' | 'archiveSession' | 'unarchiveSession' | 'pinSession' | 'unpinSession' | 'renameSession' | 'selectModel' | 'selectPermission' | 'loadAgentPresets' | 'selectAgentPreset' | 'loadOlderHistory'> {
+  'refreshSessionStatus' | 'syncHarnessCatalog' | 'openSession' | 'forkChatMessage' | 'quoteChatMessage' | 'rateMessage' | 'createSession' | 'loadSessionHandoffItems' | 'handoffSession' | 'forkSession' | 'archiveSession' | 'unarchiveSession' | 'pinSession' | 'unpinSession' | 'renameSession' | 'selectModel' | 'selectPermission' | 'loadAgentPresets' | 'selectAgentPreset' | 'setAgentTeamEnabled' | 'loadOlderHistory'> {
   let modelSelectToken = 0
   let permissionSelectToken = 0
   let agentPresetLoadToken = 0
   let agentPresetSelectToken = 0
+  let agentTeamToggleToken = 0
 
   const isHarnessBackend = (backend?: RemoteSession['backend']) =>
     (backend ?? 'harness') === 'harness'
@@ -98,6 +110,239 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
     const target = get().sessions.find(item => item.sessionId === sessionId)
     const effectiveBackend = backend ?? target?.backend ?? 'harness'
     return isHarnessBackend(effectiveBackend) && (!target || isHarnessBackend(target.backend))
+  }
+
+  const persistCatalogState = () => {
+    const state = get()
+    if (!state.selectedDevice) return
+    try {
+      const scope = browseScope(state)
+      if (!scope) return
+      if (browseMemoryModule.saveBrowseCatalog?.(scope, state.workspaces, state.sessions, {
+        pinnedSessionIds: state.pinnedSessionIds,
+        archivedSessionIds: state.archivedSessionIds,
+      })) void Promise.resolve(browseMemoryModule.flushBrowseMemory?.()).catch(() => undefined)
+    } catch { /* ignore partial browse-memory mocks in unit tests */ }
+  }
+
+  const createAcpSessionForBackend = (
+    backend: Exclude<AgentBackend, 'harness' | 'codex'>,
+    acpSessionId: string,
+    cwd?: string,
+    title?: string,
+  ): RemoteSession => createAcpSession({
+    backend,
+    acpSessionId,
+    cwd,
+    ...((ACP_BUILT_IN_BACKENDS as readonly string[]).includes(backend) ? {} : { title }),
+  })
+
+  const applyDefaultAcpPermission = async (
+    acpBackend: string,
+    client: ReturnType<typeof acpClientForBackend>,
+    session: RemoteSession,
+    defaultPermission: AppState['defaultPermissionPreset'],
+  ): Promise<RemoteSession> => {
+    if (defaultPermission !== 'workspace-write' && defaultPermission !== 'danger-full-access') {
+      return session
+    }
+    if (defaultPermission === 'workspace-write') return session
+    try {
+      const confirmed = await client.selectPermission(cursorNativeId(session), acpBackend, defaultPermission)
+      const confirmedRecord = typeof confirmed === 'object' && confirmed !== null
+        ? confirmed as Record<string, unknown>
+        : undefined
+      const effective = typeof confirmedRecord?.preset === 'string'
+        ? confirmedRecord.preset
+        : defaultPermission
+      return {
+        ...session,
+        projections: {
+          ...session.projections,
+          values: {
+            ...session.projections?.values,
+            permissions: acpPermissionsValue(effective),
+          },
+        },
+      }
+    } catch {
+      // Older Hosts may not support dsh/selectPermission; keep the safe default.
+      return session
+    }
+  }
+
+  const createOrReuseWorkspaceSession = async ({
+    workspaceId,
+    workspace,
+    targetBackend,
+    generation,
+    excludeSavedDraft = false,
+    excludeSessionId,
+  }: {
+    workspaceId?: string
+    workspace: WorkspaceView | undefined
+    targetBackend?: AgentBackend
+    generation: number
+    excludeSavedDraft?: boolean
+    excludeSessionId?: string
+  }): Promise<{ ok: true; session: RemoteSession; generation: number } | { ok: false; error?: string }> => {
+    const defaultPermission = get().defaultPermissionPreset
+    const initialHostId = get().selectedDevice?.deviceId
+    const initialIdentityKey = get().selectedDevice?.identityKey
+    const openOnSameHost = async (target: RemoteSession): Promise<{ ok: true; session: RemoteSession; generation: number } | { ok: false; error?: string }> => {
+      const opened = await get().openSession(target)
+      const currentState = get()
+      if (generation === runtime.connectionGeneration) {
+        return opened ? { ok: true, session: target, generation } : { ok: false, error: currentState.error }
+      }
+      const sameConnectedHost = currentState.connection.phase === 'connected'
+        && currentState.selectedDevice?.deviceId === initialHostId
+        && currentState.selectedDevice?.identityKey === initialIdentityKey
+        && currentState.selectedSession?.sessionId === target.sessionId
+        && (currentState.selectedSession?.backend ?? 'harness') === (target.backend ?? 'harness')
+      if (opened && sameConnectedHost) {
+        return { ok: true, session: target, generation: runtime.connectionGeneration }
+      }
+      return { ok: false }
+    }
+    set({ busyAction: 'create-session', error: undefined })
+    try {
+      const backend = targetBackend ?? workspace?.backend ?? 'harness'
+      // Only an explicitly blank, idle conversation in this workspace is
+      // reusable. Titles are not evidence that a conversation is empty.
+      const state = get()
+      const scope = excludeSavedDraft ? browseScope({ config: state.config, selectedDevice: state.selectedDevice }) : undefined
+      const browseEntries = excludeSavedDraft ? useBrowseMemory.getState().entries : undefined
+      const reusable = workspace === undefined ? undefined : state.sessions
+        .filter(item => {
+          if (!workspace.sessionIds.includes(item.sessionId)
+            || (excludeSessionId !== undefined && item.sessionId === excludeSessionId)
+            || (item.backend ?? 'harness') !== backend
+            || item.blank !== true || item.running
+            || state.sessionLifecycles[item.sessionId]?.running
+            || isSubagentSession(item)
+            || state.archivedSessionIds.includes(item.sessionId)
+            || (state.messages[item.sessionId]?.length ?? 0) > 0
+            || (state.selectedSession?.sessionId === item.sessionId
+              && (state.selectedSession.blank === false || state.selectedSession.running))) {
+            return false
+          }
+          if (excludeSavedDraft && scope !== undefined) {
+            const entry = browseEntries?.[browseKey(scope, item.sessionId)]
+            if (
+              entry?.handoff !== undefined
+              || (entry?.draft?.trim().length ?? 0) > 0
+              || (entry?.images?.length ?? 0) > 0
+              || (entry?.quotes?.length ?? 0) > 0
+              || (entry?.messages?.length ?? 0) > 0
+            ) return false
+          }
+          return true
+        })
+        .sort((a, b) => b.updatedAt - a.updatedAt)[0]
+      if (reusable !== undefined) {
+        return await openOnSameHost(reusable)
+      }
+      const explicitPath = typeof workspace?.path === 'string' && workspace.path.trim().length > 0
+        ? workspace.path
+        : undefined
+      if (backend === 'codex') {
+        if (explicitPath === undefined) throw new Error(zhCN.handoff.noWorkspaceAvailable)
+        const cwd = explicitPath
+        const client = runtime.connection.requireCodex()
+        const result = record(await client.request('thread/start', {
+          cwd,
+          permissionPreset: defaultPermission === 'default' ? 'workspace-write' : defaultPermission,
+        }))
+        if (generation !== runtime.connectionGeneration) return { ok: false }
+        const display = projectCodexThread(result.thread)
+        if (display === undefined) throw new Error(zhCN.runtime.codexInvalidResponse)
+        const effectivePreset = codexPermissionPresetFromResponse(result)
+          ?? (defaultPermission === 'default' ? 'workspace-write' : defaultPermission)
+        const created = codexSession(display, effectivePreset)
+        const hostDeviceId = get().selectedDevice?.deviceId
+        if (hostDeviceId === undefined) throw new Error(zhCN.runtime.connectHostFirst)
+        await saveCodexPermissionPreset(hostDeviceId, display.nativeId, effectivePreset)
+        if (generation !== runtime.connectionGeneration) return { ok: false }
+        set(currentState => ({
+          sessions: [created, ...currentState.sessions.filter(item => item.sessionId !== created.sessionId)],
+          ...(workspace === undefined ? {} : {
+            workspaces: currentState.workspaces.map(item => item.workspaceId === workspace.workspaceId
+              ? { ...item, sessionIds: [created.sessionId, ...item.sessionIds.filter(id => id !== created.sessionId)] }
+              : item),
+          }),
+          busyAction: undefined,
+        }))
+        return await openOnSameHost(created)
+      }
+      if (isAcpManagedBackend(backend)) {
+        if (explicitPath === undefined) throw new Error(zhCN.handoff.noWorkspaceAvailable)
+        const cwd = explicitPath
+        const client = acpClientForBackend(runtime.connection, backend)
+        const created = await client.createSession(cwd, 'agent', backend)
+        if (generation !== runtime.connectionGeneration) return { ok: false }
+        const session = await applyDefaultAcpPermission(
+          backend,
+          client,
+          createAcpSessionForBackend(backend, created.sessionId, cwd, workspace?.title),
+          defaultPermission,
+        )
+        if (generation !== runtime.connectionGeneration) return { ok: false }
+        set(currentState => ({
+          sessions: [session, ...currentState.sessions.filter(item => item.sessionId !== session.sessionId)],
+          ...(workspace === undefined ? {} : {
+            workspaces: currentState.workspaces.map(item => item.workspaceId === workspace.workspaceId
+              ? {
+                ...item,
+                sessionIds: [session.sessionId, ...item.sessionIds.filter(id => id !== session.sessionId)],
+                updatedAt: new Date().toISOString(),
+              }
+              : item),
+          }),
+          busyAction: undefined,
+        }))
+        return await openOnSameHost(session)
+      }
+      const targetWorkspaceId = (workspaceId ?? workspace?.workspaceId)?.trim()
+      if (!targetWorkspaceId) throw new Error(zhCN.handoff.noWorkspaceAvailable)
+      const proxy = runtime.connection.requireProxy()
+      const { sessionId } = await proxy.sessionCreate(targetWorkspaceId)
+      if (generation !== runtime.connectionGeneration) return { ok: false }
+      if (defaultPermission !== 'default') {
+        await proxy.sessionSelectPermission(sessionId, defaultPermission)
+        if (generation !== runtime.connectionGeneration) return { ok: false }
+      }
+      const sessions = await proxy.sessionList()
+      if (generation !== runtime.connectionGeneration) return { ok: false }
+      const created = sessions.find(session => session.sessionId === sessionId)
+      if (defaultPermission !== 'default') {
+        const permissions = created?.projections?.values?.permissions
+        if (typeof permissions !== 'object' || permissions === null || !('currentValue' in permissions) || permissions.currentValue !== defaultPermission) {
+          throw new Error(zhCN.settings.defaultPermissionNotConfirmed)
+        }
+      }
+      set(currentState => ({
+        sessions: [
+          ...currentState.sessions.filter(item => !isHarnessBackend(item.backend)),
+          ...sessions,
+        ],
+        busyAction: undefined,
+        ...(workspace === undefined ? {} : {
+          workspaces: currentState.workspaces.map(item => item.workspaceId === workspace.workspaceId
+            ? { ...item, sessionIds: [sessionId, ...item.sessionIds.filter(id => id !== sessionId)] }
+            : item),
+        }),
+      }))
+      if (created === undefined) return { ok: false }
+      return await openOnSameHost(created)
+    } catch (error) {
+      if (generation !== runtime.connectionGeneration) return { ok: false }
+      const message = friendlyError(error)
+      set({ busyAction: undefined, error: message })
+      return { ok: false, error: message }
+    } finally {
+      if (get().busyAction === 'create-session') set({ busyAction: undefined })
+    }
   }
 
   return {
@@ -173,8 +418,9 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
         && get().selectedDevice?.deviceId === deviceId
         && (() => { try { return runtime.connection.requireProxy() === proxy } catch { return false } })()
       try {
+        const metadataVersion = catalogMutationVersion(runtime.connection, 'harness')
         const [workspaces, rows] = await Promise.all([proxy.workspaceList(), proxy.sessionList()])
-        if (!current()) return
+        if (!current() || metadataVersion !== catalogMutationVersion(runtime.connection, 'harness')) return
         set(state => {
           const byId = new Map(rows.map(item => [item.sessionId, item]))
           const marks: typeof state.sessionLifecycles = { ...state.sessionLifecycles }
@@ -199,19 +445,29 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
           const selectedFresh = state.selectedSession === undefined
             ? undefined
             : byId.get(state.selectedSession.sessionId)
+          const archivedSet = new Set(workspaces.archivedSessionIds ?? [])
+          const currentPinned = state.pinnedSessionIds ?? []
+          const nextPinnedSessionIds = workspaces.pinnedSessionIds !== undefined
+            ? mergeBackendPinnedSessionIds(
+                currentPinned,
+                'harness',
+                workspaces.pinnedSessionIds.filter(id => !archivedSet.has(id)),
+              )
+            : currentPinned.filter(id => !archivedSet.has(id))
           return {
             sessionLifecycles: marks,
             workspaces: [...nonHarnessWorkspaces, ...workspaces.items],
             sessions: [...nonHarnessSessions, ...rows],
             archivedSessionIds: workspaces.archivedSessionIds,
-            ...(workspaces.pinnedSessionIds === undefined ? {} : { pinnedSessionIds: workspaces.pinnedSessionIds }),
+            pinnedSessionIds: nextPinnedSessionIds,
             ...(selectedFresh === undefined ? {} : { selectedSession: selectedFresh }),
           }
         })
+        persistCatalogState()
       } catch { /* background catalog sync is best-effort */ }
     },
 
-    async openSession(session) {
+    async openSession(session, options) {
       runtime.flushPendingMuxFrames()
       runtime.flushPendingCodexFrames()
       const compact = get().compactHistory
@@ -219,7 +475,7 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
       if (historyModeChanged) {
         runtime.browsePages.clear()
         set(state => ({ messages: Object.fromEntries(Object.entries(state.messages).map(([id, items]) =>
-          [id, items.filter(item => item.kind === 'approval' || item.kind === 'question'
+          [id, items.filter(item => isPendingInteraction(item)
             || (item.kind === 'tool' && item.state === 'running')
             || (item.kind === 'message' && (item.sendState !== undefined || item.streaming)))])) }))
       }
@@ -234,8 +490,15 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
       const preservedMessages = (inMemoryMessages && inMemoryMessages.length > 0)
         ? inMemoryMessages
         : (cachedSnapshot && cachedSnapshot.length > 0 ? cachedSnapshot : undefined)
+      const syncHandoffOrigin = (items: readonly ChatItem[] | undefined) => {
+        if (!canPersistSnapshot() || items === undefined || items.length === 0) return
+        const detected = extractHandoffOriginFromItems(items)
+        if (detected !== undefined) recordHandoffOrigin(memoryScope, session.sessionId, detected)
+      }
 
       if (get().connection.phase !== 'connected') {
+        runtime.offlineOnlySessionIds.add(session.sessionId)
+        syncHandoffOrigin(preservedMessages)
         set(state => ({
           busyAction: undefined,
           selectedSession: session,
@@ -249,6 +512,7 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
             }
           } : {}),
           error: undefined,
+          historyTurnIncomplete: false,
           historyLoadingOlder: false,
           sessionModels: undefined,
           modelSelecting: false,
@@ -256,6 +520,7 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
           agentPresetOptions: undefined,
           agentPresetLoading: false,
           agentPresetSelecting: false,
+          agentTeamToggling: false,
           historyHasMore: false,
           oldestLoadedSeq: undefined,
         }))
@@ -278,9 +543,13 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
         contiguousCache = items.some(item => cachedIds.has(item.id))
         // When the tail no longer overlaps, pagination starts from the new tail.
         // Retain live/optimistic rows and pending approvals/questions, not a misleading gap in cached history.
-        return contiguousCache ? existing : existing.filter(item => !cachedIds.has(item.id) || item.id.startsWith('local:') || item.kind === 'approval' || item.kind === 'question')
+        const retained = contiguousCache
+          ? existing
+          : existing.filter(item => !cachedIds.has(item.id) || item.id.startsWith('local:') || isPendingInteraction(item))
+        return retained.filter(item => !isSettledEphemeralInteraction(item))
       }
       runtime.clearCodexRecoveryTimer()
+      runtime.clearCursorRecoveryTimer()
       runtime.sessionReadAbort?.abort()
       const readAbort = new AbortController()
       runtime.sessionReadAbort = readAbort
@@ -288,9 +557,12 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
       const connectionGeneration = runtime.connectionGeneration
       const current = () => loadGeneration === runtime.sessionLoadGeneration
         && connectionGeneration === runtime.connectionGeneration && !readAbort.signal.aborted
-      const pageState = (hasMore: boolean, oldest: number | undefined) => {
+      let completed = false
+      let hasPrompt = false
+      const pageState = (hasMore: boolean, oldest: number | undefined, items: ChatItem[]) => {
         // Already loaded older pages remain contiguous with a refreshed tail.
         const retained = cachedPage?.oldestLoadedSeq
+        hasPrompt = items.some(isHistoryPrompt) || (contiguousCache && (inMemoryMessages ?? []).some(isHistoryPrompt))
         return contiguousCache && retained !== undefined && oldest !== undefined && retained <= oldest
           ? cachedPage! : { historyHasMore: hasMore, oldestLoadedSeq: oldest }
       }
@@ -307,6 +579,7 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
       set(state => ({
         busyAction: `session:${session.sessionId}`,
         codexReadySessionId: undefined,
+        acpReadOnlySessionId: undefined,
         selectedSession: session,
         ...(preservedMessages !== undefined && state.messages[session.sessionId] !== preservedMessages ? {
           messages: {
@@ -317,6 +590,7 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
         historyHasMore: cachedPage?.historyHasMore ?? false,
         oldestLoadedSeq: cachedPage?.oldestLoadedSeq,
         error: undefined,
+        historyTurnIncomplete: false,
         historyLoadingOlder: false,
         sessionModels: undefined,
         modelSelecting: false,
@@ -324,6 +598,7 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
         agentPresetOptions: undefined,
         agentPresetLoading: false,
         agentPresetSelecting: false,
+        agentTeamToggling: false,
         sessionLifecycles: state.sessionLifecycles[session.sessionId] === undefined
           ? state.sessionLifecycles
           : {
@@ -357,22 +632,37 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
             savedPermissions: Awaited<ReturnType<typeof loadSavedCodexPermissions>>,
             recovering = false,
           ) => {
+            completed = history.goalActive !== true && history.activeTurnId === undefined && read.session.running === false
+              && (record(read.thread.status).type === 'idle' || latestHistoryLifecycle(history.events)?.running === false)
             const timeline = createCodexTimelineState({ ...read.thread, turns: [] })
             if (timeline === undefined) throw new Error(zhCN.runtime.codexInvalidResponse)
-            runtime.activeCodexTimeline = withActiveCodexTurn(timeline, history.activeTurnId)
+            const activeTurnId = history.activeTurnId !== undefined
+              && !runtime.isCodexTurnCompleted(threadId, history.activeTurnId)
+              ? history.activeTurnId
+              : undefined
+            if (history.goalActive !== undefined) timeline.session.goalActive = history.goalActive
+            runtime.activeCodexTimeline = syncActiveCodexTurn(timeline, activeTurnId)
             const items = foldHistory(history.events, session.sessionId, true)
             set(state => {
               const latestSession = state.sessions.find(item => item.sessionId === session.sessionId) ?? session
               const baseSession = recovering ? latestSession : withBestCodexPermission(latestSession, undefined, savedPermissions)
-              const nextSession = {
+              const snapshot = {
                 ...baseSession,
                 ...read.session,
-                ...(history.activeTurnId !== undefined ? { running: true } : recovering ? { running: false } : {}),
+                running: activeTurnId !== undefined || history.goalActive === true,
               }
+              const nextSession = history.permissionPreset === undefined
+                ? snapshot
+                : withCodexPermission(snapshot, history.permissionPreset)
               const prevList = state.messages[session.sessionId]
               const codexMerged = mergeHistoryAndLive(items, browseLive(items, prevList ?? []))
-              const nextList = reuseUnchangedChatItems(prevList, codexMerged)
+              completed = completed && !codexMerged.some(isPendingInteraction)
+              const codexSettled = activeTurnId !== undefined
+                ? settleTurnItems(codexMerged, undefined, activeTurnId)
+                : settleTurnItems(codexMerged)
+              const nextList = reuseUnchangedChatItems(prevList, codexSettled)
               if (nextList !== prevList && canPersistSnapshot()) saveSessionMessagesSnapshot(memoryScope, session.sessionId, nextList)
+              syncHandoffOrigin(nextList)
               return {
                 selectedSession: state.selectedSession?.sessionId === session.sessionId ? nextSession : state.selectedSession,
                 sessions: state.sessions.map(item => item.sessionId === session.sessionId ? nextSession : item),
@@ -382,28 +672,50 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
                     ...state.messages,
                     [session.sessionId]: nextList,
                   },
-                ...pageState(history.hasMore, oldestSeq(history.events)),
+                ...pageState(history.hasMore, oldestSeq(history.events), items),
               }
             })
           }
-          const applyCodexRefreshedHistory = (history: Awaited<ReturnType<typeof readCodexHistoryPage>>) => {
+          const applyCodexRefreshedHistory = (
+            history: Awaited<ReturnType<typeof readCodexHistoryPage>>,
+            snapshotActiveTurnId: string | undefined,
+            goalBeforeRefresh: boolean | undefined,
+          ) => {
             const items = foldHistory(history.events, session.sessionId, true)
             const activeTurnId = history.activeTurnId !== undefined
               && !runtime.isCodexTurnCompleted(threadId, history.activeTurnId)
               ? history.activeTurnId
               : undefined
-            if (runtime.activeCodexTimeline?.session.nativeId === threadId && activeTurnId !== undefined
-              && runtime.activeCodexTimeline.activeTurnId === undefined) {
-              runtime.activeCodexTimeline = withActiveCodexTurn(runtime.activeCodexTimeline, activeTurnId)
+            const timelineTurnId = runtime.activeCodexTimeline?.session.nativeId === threadId
+              ? runtime.activeCodexTimeline.activeTurnId
+              : undefined
+            const liveNewTurnId = timelineTurnId !== undefined && timelineTurnId !== snapshotActiveTurnId
+              ? timelineTurnId
+              : undefined
+            const effectiveActiveTurnId = activeTurnId ?? liveNewTurnId
+            const timeline = runtime.activeCodexTimeline
+            const liveGoal = timeline?.session.goalActive
+            const goalActive = liveGoal === goalBeforeRefresh ? history.goalActive ?? liveGoal : liveGoal
+            const running = effectiveActiveTurnId !== undefined || goalActive === true
+            if (timeline?.session.nativeId === threadId) {
+              runtime.activeCodexTimeline = syncActiveCodexTurn(
+                { ...timeline, session: { ...timeline.session, goalActive } },
+                effectiveActiveTurnId,
+              )
             }
             set(state => {
               const prevList = state.messages[session.sessionId]
+              completed = completed && !running
               const codexMerged = mergeHistoryAndLive(items, browseLive(items, prevList ?? []))
-              const nextList = reuseUnchangedChatItems(prevList, codexMerged)
+              completed = completed && !codexMerged.some(isPendingInteraction)
+              const codexSettled = effectiveActiveTurnId !== undefined
+                ? settleTurnItems(codexMerged, undefined, effectiveActiveTurnId)
+                : settleTurnItems(codexMerged)
+              const nextList = reuseUnchangedChatItems(prevList, codexSettled)
               if (nextList !== prevList && canPersistSnapshot()) saveSessionMessagesSnapshot(memoryScope, session.sessionId, nextList)
-              const activeTurnKnown = activeTurnId !== undefined || runtime.activeCodexTimeline?.activeTurnId !== undefined
+              syncHandoffOrigin(nextList)
               const syncRunning = (item: RemoteSession): RemoteSession => item.sessionId === session.sessionId
-                ? { ...item, running: activeTurnKnown }
+                ? { ...item, running }
                 : item
               return {
                 selectedSession: state.selectedSession === undefined ? undefined : syncRunning(state.selectedSession),
@@ -414,11 +726,14 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
                     ...state.messages,
                     [session.sessionId]: nextList,
                   },
-                ...pageState(history.hasMore, oldestSeq(history.events)),
+                ...pageState(history.hasMore, oldestSeq(history.events), items),
               }
             })
           }
           const openCodexSubscription = async (recovering: boolean) => {
+            const snapshotActiveTurnId = runtime.activeCodexTimeline?.session.nativeId === threadId
+              ? runtime.activeCodexTimeline.activeTurnId
+              : undefined
             let subscribedStream: import('@dsh-remote/client-core').CodexStream | undefined
             let streamClosed = false
             let ready = false
@@ -457,6 +772,7 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
             subscribedStream = stream
             runtime.activeCodexStream = stream
             if (stream.replayTruncated === true) {
+              const goalBeforeRefresh = runtime.activeCodexTimeline?.session.goalActive
               let refreshed: Awaited<ReturnType<typeof readCodexHistoryPage>>
               try {
                 refreshed = await readCodexHistoryPage(client, threadId, undefined, 16, readAbort.signal)
@@ -478,7 +794,8 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
                 await stream.close().catch(() => undefined)
                 throw new Error(zhCN.runtime.codexUnavailable)
               }
-              applyCodexRefreshedHistory(refreshed)
+              runtime.flushPendingCodexFrames()
+              applyCodexRefreshedHistory(refreshed, snapshotActiveTurnId, goalBeforeRefresh)
             }
             ready = true
             set(state => ({
@@ -554,27 +871,40 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
               : {}),
           }))
           const acpClient = acpClientForBackend(runtime.connection, acpBackend)
-          const [details] = await Promise.all([
+          const [details, readOnly] = await Promise.all([
             (async () => {
               if (typeof acpClient.loadSessionDetails === 'function') {
                 try {
-                  return await readAcpHistory(acpClient, cursorNativeId(session), acpBackend)
+                  const readOptions = acpClient.supportsHistoryPagination?.() ? { maxMessages: ACP_PAGE_SIZE } : undefined
+                  return await readAcpHistory(acpClient, cursorNativeId(session), acpBackend, readAbort.signal, readOptions)
                 } catch (err) {
                   if (acpBackend !== 'cursor') throw err
                   return { events: [] as unknown[] }
                 }
               }
-              const events = acpBackend === 'claude' ? await readClaudeHistory(acpClient, cursorNativeId(session))
-                : acpBackend === 'hermes' ? await readHermesHistory(acpClient, cursorNativeId(session))
-                : acpBackend === 'opencode' ? await readOpencodeHistory(acpClient, cursorNativeId(session))
-                : acpBackend === 'pi' ? await readPiHistory(acpClient, cursorNativeId(session))
-                : acpBackend === 'antigravity' ? await readAntigravityHistory(acpClient, cursorNativeId(session))
+              const events = BUILT_IN_ACP_HISTORY_BACKENDS.has(acpBackend)
+                ? await readAcpBackendHistory(acpBackend, acpClient, cursorNativeId(session), readAbort.signal)
                 : [] as unknown[]
               return { events }
             })(),
-            runtime.ensureCursorStream(session, current),
+            runtime.ensureCursorStream(session, current).catch((error: unknown) => {
+              if (!(error instanceof Error) || !('code' in error) || error.code !== 'CURSOR_SESSION_OWNED') throw error
+              return true
+            }),
           ])
           if (!current()) return
+          // Every native-catalog ACP backend serves `dsh/sessionHistory`: a read
+          // that reports an idle turn with no events means the session has no
+          // history yet, so its first prompt has no predecessor to reconcile
+          // against. Cursor is excluded: its history reader is optional on the
+          // Host, which answers with an empty list even for a session that does
+          // have history, so emptiness proves nothing there.
+          if (acpBackend !== 'cursor' && details.running === false && details.events.length === 0) {
+            runtime.emptyAcpHistory = { sessionId: session.sessionId, loadGeneration, connectionGeneration }
+          } else if (runtime.emptyAcpHistory?.sessionId === session.sessionId) {
+            runtime.emptyAcpHistory = undefined
+          }
+          const models = normalizeAcpModels(details.models, acpBackend)
           const items = foldAcpHistory(details.events, session.sessionId)
           let enrichedSession: RemoteSession = {
             ...session,
@@ -593,13 +923,18 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
           set(state => {
             const prevList = state.messages[session.sessionId]
             const currentMessages = prevList ?? []
-            const liveDeltas = currentMessages.filter(item => !initialAcpIds.has(item.id) || item.id.startsWith('local:') || item.kind === 'approval' || item.kind === 'question')
-            const merged = details.events.length > 0 || acpBackend !== 'cursor'
-              ? mergeAcpHistoryAndLive(items, liveDeltas)
+            const hasAcpHistory = details.events.length > 0 || acpBackend !== 'cursor'
+            const currentLocals = new Map(currentMessages.filter(item => item.id.startsWith('local:')).map(item => [item.id, item]))
+            const cached = hasAcpHistory ? cleanExisting.map(item => currentLocals.get(item.id) ?? item) : []
+            const { history, confirmedIds, retainedIds } = reconcileAcpCachedPrompts(items, cached)
+            const historyWithCachedTail = retainedIds.size === 0 ? history
+              : [...history, ...currentMessages.filter(item => retainedIds.has(item.id))]
+            const liveDeltas = currentMessages.filter(item => !retainedIds.has(item.id) && !isSettledEphemeralInteraction(item) && (!initialAcpIds.has(item.id)
+              || (item.id.startsWith('local:') && !confirmedIds.has(item.id))
+              || isPendingInteraction(item)))
+            const merged = hasAcpHistory
+              ? mergeAcpHistoryAndLive(historyWithCachedTail, liveDeltas)
               : mergeHistoryAndLive(items, liveDeltas)
-            const paged = storeAcpPagedMessages(session.sessionId, merged)
-            const nextList = reuseUnchangedChatItems(prevList, paged.tail)
-            if (nextList !== prevList && canPersistSnapshot()) saveSessionMessagesSnapshot(memoryScope, session.sessionId, nextList)
             const currentSession = state.selectedSession?.sessionId === session.sessionId
               ? state.selectedSession
               : state.sessions.find(item => item.sessionId === session.sessionId)
@@ -617,6 +952,13 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
                 : details.running === true
                   ? (liveTurnSettled || (runtime.acpTerminalRevisions.get(session.sessionId) ?? 0) !== terminalRevision || (preOpenRunning && currentSession?.running === false) ? false : true)
                   : (currentSession?.running ?? session.running)
+            const settled = resolvedRunning === false ? settleTurnItems(merged) : merged
+            const paged = resolveAcpHistoryPage(session.sessionId, settled, details)
+            completed = details.running === false && resolvedRunning === false && !merged.some(isPendingInteraction)
+            hasPrompt = paged.tail.some(isHistoryPrompt)
+            const nextList = reuseUnchangedChatItems(prevList, paged.tail)
+            if (nextList !== prevList && canPersistSnapshot()) saveSessionMessagesSnapshot(memoryScope, session.sessionId, nextList)
+            syncHandoffOrigin(settled)
             const active = state.selectedSession?.sessionId === session.sessionId
               ? { ...state.selectedSession, ...enrichedSession, running: resolvedRunning }
               : { ...enrichedSession, running: resolvedRunning }
@@ -632,10 +974,11 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
                   ...state.messages,
                   [session.sessionId]: nextList,
                 },
-              sessionModels: undefined,
+              sessionModels: state.sessionModels ?? models,
               historyHasMore: paged.historyHasMore,
               oldestLoadedSeq: paged.oldestLoadedSeq,
               busyAction: undefined,
+              acpReadOnlySessionId: readOnly ? session.sessionId : undefined,
               ...(details.modes?.availableModes
                 ? {
                     agentPresetOptions: details.modes.availableModes.map(m => ({
@@ -648,13 +991,7 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
                 : {}),
             }
           })
-          if (acpBackend === 'antigravity') void runtime.refreshAntigravityModels(enrichedSession, current)
-          else if (acpBackend === 'pi') void runtime.refreshPiModels(enrichedSession, current)
-          else if (acpBackend === 'opencode') void runtime.refreshOpencodeModels(enrichedSession, current)
-          else if (acpBackend === 'claude') void runtime.refreshClaudeModels(enrichedSession, current)
-          else if (acpBackend === 'hermes') void runtime.refreshHermesModels(enrichedSession, current)
-          else if (acpBackend === 'cursor') void runtime.refreshCursorModels(enrichedSession, current)
-          else void runtime.refreshCustomAcpModels(enrichedSession, current)
+          if (!readOnly && !models) void runtime.refreshAcpModels(enrichedSession, current)
           return
         }
         void runtime.closeActiveCodexStream()
@@ -678,6 +1015,7 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
           const liveLifecycle = state.sessionLifecycles[session.sessionId]
           const authoritativeLifecycle = liveLifecycle !== undefined && liveLifecycle.seq > (history.throughSeq ?? lifecycle?.seq ?? -1)
             ? liveLifecycle : lifecycle
+          completed = authoritativeLifecycle?.running === false
           const nextSession = { ...latest, running: authoritativeLifecycle?.running ?? latest.running }
           // Reconcile local delivery states against Host truth — only when a real
           // `inbox` snapshot exists (the key itself, not merely the projection
@@ -713,6 +1051,7 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
           const withQuestions = userQuestionsSnapshot === undefined
             ? merged
             : reconcileUserQuestionsProjection(merged, session.sessionId, userQuestionsSnapshot, inboxSnapshot)
+          completed = completed && !withQuestions.some(isPendingInteraction)
           const hasRunningAskUserTool = items.some(item => item.kind === 'tool' && item.state === 'running' && (item.toolKey ?? item.toolName) === 'ask_user_question')
           const effectivelyRunning = nextSession.running || (authoritativeLifecycle === undefined && hasRunningAskUserTool)
           const activeTurn = authoritativeLifecycle?.turn
@@ -721,16 +1060,18 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
             : activeTurn === undefined ? withQuestions : settleTurnItems(withQuestions, undefined, activeTurn)
           const nextList = reuseUnchangedChatItems(prevList, restored)
           if (nextList !== prevList && canPersistSnapshot()) saveSessionMessagesSnapshot(memoryScope, session.sessionId, nextList)
+          syncHandoffOrigin(nextList)
           return {
             selectedSession: nextSession,
             sessions: state.sessions.map(item => item.sessionId === session.sessionId ? nextSession : item),
             ...(authoritativeLifecycle === undefined ? {} : { sessionLifecycles: { ...state.sessionLifecycles, [session.sessionId]: authoritativeLifecycle } }),
+            historyTurnIncomplete: false,
             historyLoadingOlder: false,
             feedbackBySession: ratings === undefined ? state.feedbackBySession : { ...state.feedbackBySession, [session.sessionId]: ratings },
             messages: nextList === prevList
               ? state.messages
               : { ...state.messages, [session.sessionId]: nextList },
-            ...pageState(history.hasMore, oldestSeq(history.events)),
+            ...pageState(history.hasMore, oldestSeq(history.events), items),
             busyAction: undefined,
           }
         })
@@ -739,7 +1080,16 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
       try {
         await load()
         if (!current()) return false
-        return await finishOpen()
+        runtime.offlineOnlySessionIds.delete(session.sessionId)
+        const opened = await finishOpen()
+        if (opened && current() && options?.fillCompletedTurn !== false && completed && !hasPrompt
+          && get().historyHasMore && canFillTurn(get(), session.sessionId)) {
+          set({ historyTurnIncomplete: true })
+          setTimeout(() => {
+            if (current() && get().historyTurnIncomplete) void get().loadOlderHistory('auto')
+          }, 0)
+        }
+        return opened
       } catch (error) {
         if (!current()) return false
         // A subagent address that never answers must not burn a full reconnect
@@ -763,7 +1113,7 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
             // The replaced connection owns a new abort/generation scope.
             // Mark this bounded retry so another failed read cannot reconnect in a loop.
             runtime.sessionReadRetry = true
-            try { return await get().openSession(session) }
+            try { return await get().openSession(session, options) }
             finally { runtime.sessionReadRetry = false }
           }
           set({ busyAction: undefined })
@@ -775,7 +1125,14 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
     },
 
     async forkChatMessage(message) {
-      if (get().connection.phase !== 'connected' || get().busyAction !== undefined || get().selectedSession?.backend === 'codex') return false
+      if (get().connection.phase !== 'connected' || get().busyAction !== undefined || message.streaming) return false
+      const source = get().selectedSession
+      if (source?.sessionId !== message.sessionId) return false
+      if (source.backend === 'codex') {
+        if (typeof message.turn !== 'string' || !message.turn) return false
+        return !!await get().forkSession(source.sessionId, source.backend, message.codexTurnId ?? message.turn, message.id)
+      }
+      if (!isHarnessBackend(source.backend)) return false
       set({ busyAction: `fork:${message.id}`, error: undefined })
       try {
         const result = await forkMessage(message, runtime.connection.requireProxy())
@@ -824,293 +1181,330 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
       if (runtime.createSessionFlight !== undefined || get().busyAction === 'create-session') return false
       const task = (async () => {
         const generation = runtime.connectionGeneration
-        const defaultPermission = get().defaultPermissionPreset
-        set({ busyAction: 'create-session', error: undefined })
-        try {
-          const workspace = workspaceId === undefined ? undefined : get().workspaces.find(item => item.workspaceId === workspaceId)
-          const backend = targetBackend ?? workspace?.backend ?? 'harness'
-          // Only an explicitly blank, idle conversation in this workspace is
-          // reusable. Titles are not evidence that a conversation is empty.
-          const state = get()
-          const reusable = workspace === undefined ? undefined : state.sessions
-            .filter(item => workspace.sessionIds.includes(item.sessionId)
-              && (item.backend ?? 'harness') === backend
-              && item.blank === true && !item.running
-              && !state.sessionLifecycles[item.sessionId]?.running
-              && !isSubagentSession(item)
-              && !state.archivedSessionIds.includes(item.sessionId)
-              && !(state.messages[item.sessionId]?.length)
-              && !(state.selectedSession?.sessionId === item.sessionId
-                && (state.selectedSession.blank === false || state.selectedSession.running)))
-            .sort((a, b) => b.updatedAt - a.updatedAt)[0]
-          if (reusable !== undefined) return await get().openSession(reusable)
-          const existingPath = workspace?.path || get().workspaces.find(w => !!w.path)?.path
-          const isWin = get().selectedDevice?.platform === 'windows'
-          const cwd = existingPath || (isWin ? 'C:\\' : '/')
-          if (backend === 'codex') {
-            const client = runtime.connection.requireCodex()
-            const result = record(await client.request('thread/start', {
-              cwd,
-              permissionPreset: defaultPermission === 'default' ? 'workspace-write' : defaultPermission,
-            }))
-            if (generation !== runtime.connectionGeneration) return false
-            const display = projectCodexThread(result.thread)
-            if (display === undefined) throw new Error(zhCN.runtime.codexInvalidResponse)
-            const effectivePreset = codexPermissionPresetFromResponse(result)
-              ?? (defaultPermission === 'default' ? 'workspace-write' : defaultPermission)
-            const created = codexSession(display, effectivePreset)
-            const hostDeviceId = get().selectedDevice?.deviceId
-            if (hostDeviceId === undefined) throw new Error(zhCN.runtime.connectHostFirst)
-            await saveCodexPermissionPreset(hostDeviceId, display.nativeId, effectivePreset)
-            if (generation !== runtime.connectionGeneration) return false
-            set(state => ({
-              sessions: [created, ...state.sessions.filter(item => item.sessionId !== created.sessionId)],
-              ...(workspace === undefined ? {} : {
-                workspaces: state.workspaces.map(item => item.workspaceId === workspace.workspaceId
-                  ? { ...item, sessionIds: [created.sessionId, ...item.sessionIds.filter(id => id !== created.sessionId)] }
-                  : item),
-              }),
-              busyAction: undefined,
-            }))
-            return get().openSession(created)
-          }
-          const applyDefaultAcpPermission = async (
-            acpBackend: string,
-            client: ReturnType<typeof acpClientForBackend>,
-            session: RemoteSession,
-          ): Promise<RemoteSession> => {
-            if (defaultPermission !== 'workspace-write' && defaultPermission !== 'danger-full-access') {
-              return session
-            }
-            if (defaultPermission === 'workspace-write') return session
-            try {
-              const confirmed = await client.selectPermission(cursorNativeId(session), acpBackend, defaultPermission)
-              const confirmedRecord = typeof confirmed === 'object' && confirmed !== null
-                ? confirmed as Record<string, unknown>
-                : undefined
-              const effective = typeof confirmedRecord?.preset === 'string'
-                ? confirmedRecord.preset
-                : defaultPermission
-              return {
-                ...session,
-                projections: {
-                  ...session.projections,
-                  values: {
-                    ...session.projections?.values,
-                    permissions: acpPermissionsValue(effective),
-                  },
-                },
-              }
-            } catch {
-              // Older Hosts may not support dsh/selectPermission; keep the safe default.
-              return session
-            }
-          }
-          if (backend === 'cursor') {
-            const client = runtime.connection.requireCursor()
-            const created = await client.createSession(cwd, 'agent', 'cursor')
-            if (generation !== runtime.connectionGeneration) return false
-            const session = await applyDefaultAcpPermission('cursor', client, createCursorSession({
-              acpSessionId: created.sessionId,
-              cwd,
-            }))
-            if (generation !== runtime.connectionGeneration) return false
-            set(state => ({
-              sessions: [session, ...state.sessions.filter(item => item.sessionId !== session.sessionId)],
-              ...(workspace === undefined ? {} : {
-                workspaces: state.workspaces.map(item => item.workspaceId === workspace.workspaceId
-                  ? {
-                    ...item,
-                    sessionIds: [session.sessionId, ...item.sessionIds.filter(id => id !== session.sessionId)],
-                    updatedAt: new Date().toISOString(),
-                  }
-                  : item),
-              }),
-              busyAction: undefined,
-            }))
-            return get().openSession(session)
-          }
-          if (backend === 'antigravity') {
-            const client = runtime.connection.requireAntigravity()
-            const created = await client.createSession(cwd, 'agent', 'antigravity')
-            if (generation !== runtime.connectionGeneration) return false
-            const session = await applyDefaultAcpPermission('antigravity', client, createAntigravitySession({
-              acpSessionId: created.sessionId,
-              cwd,
-            }))
-            if (generation !== runtime.connectionGeneration) return false
-            set(state => ({
-              sessions: [session, ...state.sessions.filter(item => item.sessionId !== session.sessionId)],
-              ...(workspace === undefined ? {} : {
-                workspaces: state.workspaces.map(item => item.workspaceId === workspace.workspaceId
-                  ? {
-                    ...item,
-                    sessionIds: [session.sessionId, ...item.sessionIds.filter(id => id !== session.sessionId)],
-                    updatedAt: new Date().toISOString(),
-                  }
-                  : item),
-              }),
-              busyAction: undefined,
-            }))
-            return get().openSession(session)
-          }
-          if (backend === 'pi') {
-            const client = runtime.connection.requirePi()
-            const created = await client.createSession(cwd, 'agent', 'pi')
-            if (generation !== runtime.connectionGeneration) return false
-            const session = await applyDefaultAcpPermission('pi', client, createPiSession({
-              acpSessionId: created.sessionId,
-              cwd,
-            }))
-            if (generation !== runtime.connectionGeneration) return false
-            set(state => ({
-              sessions: [session, ...state.sessions.filter(item => item.sessionId !== session.sessionId)],
-              ...(workspace === undefined ? {} : {
-                workspaces: state.workspaces.map(item => item.workspaceId === workspace.workspaceId
-                  ? {
-                    ...item,
-                    sessionIds: [session.sessionId, ...item.sessionIds.filter(id => id !== session.sessionId)],
-                    updatedAt: new Date().toISOString(),
-                  }
-                  : item),
-              }),
-              busyAction: undefined,
-            }))
-            return get().openSession(session)
-          }
-          if (backend === 'opencode') {
-            const client = runtime.connection.requireOpencode()
-            const created = await client.createSession(cwd, 'agent', 'opencode')
-            if (generation !== runtime.connectionGeneration) return false
-            const session = await applyDefaultAcpPermission('opencode', client, createOpencodeSession({
-              acpSessionId: created.sessionId,
-              cwd,
-            }))
-            if (generation !== runtime.connectionGeneration) return false
-            set(state => ({
-              sessions: [session, ...state.sessions.filter(item => item.sessionId !== session.sessionId)],
-              ...(workspace === undefined ? {} : {
-                workspaces: state.workspaces.map(item => item.workspaceId === workspace.workspaceId
-                  ? {
-                    ...item,
-                    sessionIds: [session.sessionId, ...item.sessionIds.filter(id => id !== session.sessionId)],
-                    updatedAt: new Date().toISOString(),
-                  }
-                  : item),
-              }),
-              busyAction: undefined,
-            }))
-            return get().openSession(session)
-          }
-          if (backend === 'claude' || backend === 'hermes') {
-            const client = backend === 'hermes'
-              ? runtime.connection.requireHermes()
-              : runtime.connection.requireClaude()
-            const created = await client.createSession(cwd, 'agent', backend)
-            if (generation !== runtime.connectionGeneration) return false
-            const baseSession = backend === 'hermes'
-              ? createHermesSession({ acpSessionId: created.sessionId, cwd })
-              : createClaudeSession({
-                acpSessionId: created.sessionId,
-                cwd,
-              })
-            const session = await applyDefaultAcpPermission(backend, client, baseSession)
-            if (generation !== runtime.connectionGeneration) return false
-            set(state => ({
-              sessions: [session, ...state.sessions.filter(item => item.sessionId !== session.sessionId)],
-              ...(workspace === undefined ? {} : {
-                workspaces: state.workspaces.map(item => item.workspaceId === workspace.workspaceId
-                  ? {
-                    ...item,
-                    sessionIds: [session.sessionId, ...item.sessionIds.filter(id => id !== session.sessionId)],
-                    updatedAt: new Date().toISOString(),
-                  }
-                  : item),
-              }),
-              busyAction: undefined,
-            }))
-            return get().openSession(session)
-          }
-          if (isAcpManagedBackend(backend) && backend !== 'cursor' && backend !== 'antigravity' && backend !== 'pi' && backend !== 'opencode' && backend !== 'claude' && backend !== 'hermes') {
-            const client = runtime.connection.requireAcpBackend(backend)
-            const created = await client.createSession(cwd, 'agent', backend)
-            if (generation !== runtime.connectionGeneration) return false
-            const session = await applyDefaultAcpPermission(backend, client, createAcpSession({ backend, acpSessionId: created.sessionId, cwd, title: workspace?.title }))
-            if (generation !== runtime.connectionGeneration) return false
-            set(state => ({
-              sessions: [session, ...state.sessions.filter(item => item.sessionId !== session.sessionId)],
-              ...(workspace === undefined ? {} : {
-                workspaces: state.workspaces.map(item => item.workspaceId === workspace.workspaceId
-                  ? {
-                    ...item,
-                    sessionIds: [session.sessionId, ...item.sessionIds.filter(id => id !== session.sessionId)],
-                    updatedAt: new Date().toISOString(),
-                  }
-                  : item),
-              }),
-              busyAction: undefined,
-            }))
-            return get().openSession(session)
-          }
-          const proxy = runtime.connection.requireProxy()
-          const { sessionId } = await proxy.sessionCreate(workspaceId)
-          if (generation !== runtime.connectionGeneration) return false
-          if (defaultPermission !== 'default') {
-            await proxy.sessionSelectPermission(sessionId, defaultPermission)
-            if (generation !== runtime.connectionGeneration) return false
-          }
-          const sessions = await proxy.sessionList()
-          if (generation !== runtime.connectionGeneration) return false
-          const created = sessions.find(session => session.sessionId === sessionId)
-          if (defaultPermission !== 'default') {
-            const permissions = created?.projections?.values?.permissions
-            if (typeof permissions !== 'object' || permissions === null || !('currentValue' in permissions) || permissions.currentValue !== defaultPermission) {
-              throw new Error(zhCN.settings.defaultPermissionNotConfirmed)
-            }
-          }
-          set(state => ({
-            sessions,
-            busyAction: undefined,
-            ...(workspace === undefined ? {} : {
-              workspaces: state.workspaces.map(item => item.workspaceId === workspace.workspaceId
-                ? { ...item, sessionIds: [sessionId, ...item.sessionIds.filter(id => id !== sessionId)] }
-                : item),
-            }),
-          }))
-          if (created === undefined) return false
-          return get().openSession(created)
-        } catch (error) {
-          set({ busyAction: undefined, error: friendlyError(error) })
-          return false
-        }
+        const workspace = workspaceId === undefined ? undefined : get().workspaces.find(item => item.workspaceId === workspaceId)
+        const outcome = await createOrReuseWorkspaceSession({ workspaceId, workspace, targetBackend, generation })
+        return outcome.ok
       })()
       runtime.createSessionFlight = task
       void task.finally(() => { if (runtime.createSessionFlight === task) runtime.createSessionFlight = undefined })
       return task
     },
 
-    async forkSession(sessionId, backend) {
+    async loadSessionHandoffItems(session) {
+      const sid = session.sessionId
+      if (!sid) return []
+      const cached = [...(acpOlderHistory.get(sid) ?? []), ...(get().messages[sid] ?? [])]
+      if (get().connection.phase !== 'connected') {
+        if (cached.length > 0) return cached
+        if (get().config?.baseUrl && get().selectedDevice?.identityKey) {
+          return getCachedSessionMessages(browseScope(get()), sid) ?? []
+        }
+        return []
+      }
+      const isSelectedLiveSession = get().selectedSession?.sessionId === sid
+        && (get().selectedSession?.backend ?? 'harness') === (session.backend ?? 'harness')
+        && !runtime.offlineOnlySessionIds.has(sid)
+      if (isSelectedLiveSession && cached.length > 0) return cached
+
+      const finalizeReadOnlyItems = (items: ChatItem[]): ChatItem[] => {
+        const running = get().sessionLifecycles[sid]?.running ?? session.running
+        return running ? items : settleTurnItems(items)
+      }
+      const generation = runtime.connectionGeneration
+      if (session.backend === 'codex') {
+        const client = runtime.connection.requireCodex()
+        const page = await readCodexHistoryPage(client, codexThreadId(session), undefined, 60)
+        if (generation !== runtime.connectionGeneration) throw new Error(zhCN.runtime.hostClosed)
+        return finalizeReadOnlyItems(foldHistory(page.events, sid, true))
+      }
+      if (isAcpManagedBackend(session.backend)) {
+        const acpBackend = session.backend
+        const acpClient = acpClientForBackend(runtime.connection, acpBackend)
+        const details = typeof acpClient.loadSessionDetails === 'function'
+          ? await (async () => {
+              try {
+                const readOptions = acpClient.supportsHistoryPagination?.() ? { maxMessages: ACP_PAGE_SIZE } : undefined
+                return await readAcpHistory(acpClient, cursorNativeId(session), acpBackend, undefined, readOptions)
+              } catch (error) {
+                if (acpBackend !== 'cursor') throw error
+                return { events: [] as unknown[] }
+              }
+            })()
+          : {
+              events: BUILT_IN_ACP_HISTORY_BACKENDS.has(acpBackend)
+                ? await readAcpBackendHistory(acpBackend, acpClient, cursorNativeId(session))
+                : [] as unknown[],
+            }
+        if (generation !== runtime.connectionGeneration) throw new Error(zhCN.runtime.hostClosed)
+        return finalizeReadOnlyItems(foldAcpHistory(details.events, sid))
+      }
+      const proxy = runtime.connection.requireProxy()
+      if (typeof proxy.sessionReadOnlyHistory !== 'function') {
+        throw new Error(zhCN.handoff.loadHistoryFailed)
+      }
+      const history = await proxy.sessionReadOnlyHistory(
+        sid,
+        60,
+        isSubagentSession(session) ? session.parentSessionId : undefined,
+      )
+      if (generation !== runtime.connectionGeneration) throw new Error(zhCN.runtime.hostClosed)
+      return finalizeReadOnlyItems(foldHistory(history.events, sid, true))
+    },
+
+    async handoffSession(params) {
+      if (get().connection.phase !== 'connected') {
+        return { ok: false, error: zhCN.runtime.connectHostFirst }
+      }
+      if (runtime.createSessionFlight !== undefined || get().busyAction === 'create-session') {
+        return { ok: false, error: zhCN.errors.AGENT_BUSY }
+      }
+      const run = async (): Promise<HandoffSessionResult> => {
+        let activeGeneration = runtime.connectionGeneration
+        const initialHostId = get().selectedDevice?.deviceId
+        const initialIdentityKey = get().selectedDevice?.identityKey
+        const initialScope = browseScope({ config: get().config, selectedDevice: get().selectedDevice })
+        try {
+          let targetWorkspace: WorkspaceView | undefined
+          if (params.targetWorkspaceId !== undefined) {
+            targetWorkspace = get().workspaces.find(
+              item => item.workspaceId === params.targetWorkspaceId
+                && (item.backend ?? 'harness') === params.targetBackend,
+            )
+          } else if (params.registerPath !== undefined) {
+            const registerPath = params.registerPath.trim()
+            if (!registerPath || registerPath.includes('\0') || !isAbsoluteHostPath(registerPath)) {
+              return { ok: false, error: zhCN.handoff.noWorkspaceAvailable }
+            }
+            targetWorkspace = await get().workspaceCreate(registerPath, params.targetBackend)
+            if (activeGeneration !== runtime.connectionGeneration || get().connection.phase !== 'connected') {
+              return { ok: false, error: zhCN.runtime.hostClosed }
+            }
+            if (targetWorkspace === undefined) {
+              return { ok: false, error: get().error ?? zhCN.handoff.noWorkspaceAvailable }
+            }
+          }
+
+          if (targetWorkspace === undefined || (targetWorkspace.backend ?? 'harness') !== params.targetBackend) {
+            return { ok: false, error: zhCN.handoff.noWorkspaceAvailable }
+          }
+
+          let created: RemoteSession
+          let isExistingTarget = false
+          if (params.targetSessionId !== undefined) {
+            const trimmedTargetId = params.targetSessionId.trim()
+            const existingTarget = trimmedTargetId.length > 0
+              ? get().sessions.find(item => item.sessionId === trimmedTargetId)
+              : undefined
+            const validExistingTarget = existingTarget !== undefined
+              && (existingTarget.backend ?? 'harness') === params.targetBackend
+              && !isSubagentSession(existingTarget)
+              && !get().archivedSessionIds.includes(existingTarget.sessionId)
+              && existingTarget.sessionId !== params.packet.meta.sourceSessionId
+              && isSessionInTargetWorkspace({
+                session: existingTarget,
+                targetBackend: params.targetBackend,
+                workspace: targetWorkspace,
+                registerPath: params.registerPath,
+                hostPlatform: get().selectedDevice?.platform,
+              })
+            if (!validExistingTarget || existingTarget === undefined) {
+              return { ok: false, error: zhCN.errors.SESSION_NOT_FOUND }
+            }
+            const opened = await get().openSession(existingTarget)
+            const stateAfterOpen = get()
+            const sameConnectedHost = stateAfterOpen.connection.phase === 'connected'
+              && stateAfterOpen.selectedDevice?.deviceId === initialHostId
+              && stateAfterOpen.selectedDevice?.identityKey === initialIdentityKey
+              && stateAfterOpen.selectedSession?.sessionId === existingTarget.sessionId
+              && (stateAfterOpen.selectedSession?.backend ?? 'harness') === (existingTarget.backend ?? 'harness')
+            if (!opened || !sameConnectedHost) {
+              if (activeGeneration !== runtime.connectionGeneration || stateAfterOpen.connection.phase !== 'connected') {
+                return { ok: false, error: zhCN.runtime.hostClosed }
+              }
+              return { ok: false, error: stateAfterOpen.error ?? zhCN.runtime.hostClosed }
+            }
+            activeGeneration = runtime.connectionGeneration
+            created = stateAfterOpen.sessions.find(item => item.sessionId === existingTarget.sessionId) ?? existingTarget
+            isExistingTarget = true
+          } else {
+            const createdResult = await createOrReuseWorkspaceSession({
+              workspaceId: targetWorkspace.workspaceId,
+              workspace: targetWorkspace,
+              targetBackend: params.targetBackend,
+              generation: activeGeneration,
+              excludeSavedDraft: true,
+              excludeSessionId: params.packet.meta.sourceSessionId,
+            })
+            if (!createdResult.ok) {
+              return { ok: false, error: createdResult.error ?? get().error }
+            }
+            activeGeneration = createdResult.generation
+            if (activeGeneration !== runtime.connectionGeneration || get().connection.phase !== 'connected') {
+              return { ok: false, error: zhCN.runtime.hostClosed }
+            }
+            created = createdResult.session
+          }
+
+          const handoffDraft: PendingHandoffDraft = {
+            meta: params.packet.meta,
+            contextBlock: params.packet.contextBlock,
+          }
+          const fallbackTitle = firstLineSnippet(params.instruction, 80)
+          const persistConfirmedOrigin = () => {
+            recordHandoffOrigin(initialScope, created.sessionId, {
+              sourceBackend: params.packet.meta.sourceBackend,
+              targetBackend: params.packet.meta.targetBackend,
+              sourceSessionId: params.packet.meta.sourceSessionId,
+              ...(params.packet.meta.sourceTitle !== undefined ? { sourceTitle: params.packet.meta.sourceTitle } : {}),
+              ...(fallbackTitle !== undefined ? { fallbackTitle } : {}),
+              preset: params.packet.meta.preset,
+              createdAt: params.packet.meta.createdAt,
+            })
+          }
+          const saveDraftFallback = () => {
+            const existingEntry = isExistingTarget
+              ? useBrowseMemory.getState().entries[browseKey(initialScope, created.sessionId)]
+              : undefined
+            const nextDraft = params.instruction.trim().length > 0
+              ? params.instruction
+              : (existingEntry?.draft ?? params.instruction)
+            updateBrowseEntry(initialScope, created.sessionId, {
+              draft: nextDraft,
+              handoff: handoffDraft,
+            })
+          }
+
+          if (params.mode === 'draft') {
+            saveDraftFallback()
+            return {
+              ok: true,
+              session: created,
+              workspace: targetWorkspace,
+              delivered: 'draft',
+            }
+          }
+
+          const targetRunning = isExistingTarget
+            && (get().sessionLifecycles[created.sessionId]?.running ?? created.running)
+          if (targetRunning) {
+            saveDraftFallback()
+            return {
+              ok: true,
+              session: created,
+              workspace: targetWorkspace,
+              delivered: 'draft-fallback',
+            }
+          }
+
+          const codexReady = params.targetBackend !== 'codex' || (
+            get().codexReadySessionId === created.sessionId
+            && runtime.activeCodexStream !== undefined
+            && runtime.activeCodexTimeline?.session.nativeId === codexThreadId(created)
+          )
+          if (!codexReady) {
+            saveDraftFallback()
+            return {
+              ok: true,
+              session: created,
+              workspace: targetWorkspace,
+              delivered: 'draft-fallback',
+            }
+          }
+
+          const payload = formatHandoffPayload(params.packet, params.instruction)
+          const sendResult = await get().sendMessage(payload)
+          if (activeGeneration !== runtime.connectionGeneration || get().connection.phase !== 'connected') {
+            return { ok: false, error: zhCN.runtime.hostClosed }
+          }
+          if (sendResult === 'rejected') {
+            saveDraftFallback()
+            return {
+              ok: true,
+              session: created,
+              workspace: targetWorkspace,
+              delivered: 'draft-fallback',
+            }
+          }
+          if (sendResult === 'kept') {
+            persistConfirmedOrigin()
+            // Never auto-retry or overwrite draft on 'kept'; timeline retains the row.
+            return {
+              ok: true,
+              session: created,
+              workspace: targetWorkspace,
+              delivered: 'kept',
+            }
+          }
+          persistConfirmedOrigin()
+          return {
+            ok: true,
+            session: created,
+            workspace: targetWorkspace,
+            delivered: 'sent',
+          }
+        } catch (error) {
+          return { ok: false, error: friendlyError(error) }
+        }
+      }
+      let gate: Promise<boolean> | undefined
+      const flight = (async (): Promise<HandoffSessionResult> => {
+        try {
+          return await run()
+        } finally {
+          if (gate !== undefined && runtime.createSessionFlight === gate) {
+            runtime.createSessionFlight = undefined
+          }
+        }
+      })()
+      gate = flight.then(result => result.ok, () => false)
+      runtime.createSessionFlight = gate
+      return flight
+    },
+
+    async forkSession(sessionId, backend, lastTurnId, messageId) {
       if (get().connection.phase !== 'connected') return undefined
       const targetSession = get().sessions.find(item => item.sessionId === sessionId)
       const effectiveBackend = backend ?? targetSession?.backend
-      if (isAcpManagedBackend(effectiveBackend) && targetSession !== undefined) {
+      if (lastTurnId !== undefined && (effectiveBackend !== 'codex' || !lastTurnId)) return undefined
+      if (targetSession !== undefined && (effectiveBackend === 'codex' || isAcpManagedBackend(effectiveBackend))) {
         const generation = runtime.connectionGeneration
         set({ busyAction: `fork:${sessionId}`, error: undefined })
         try {
-          const client = acpClientForBackend(runtime.connection, effectiveBackend)
-          const result = await client.forkSession(cursorNativeId(targetSession), effectiveBackend)
-          if (generation !== runtime.connectionGeneration) return undefined
-          const forked = effectiveBackend === 'claude' ? createClaudeSession({ acpSessionId: result.sessionId, cwd: targetSession.cwd })
-            : effectiveBackend === 'hermes' ? createHermesSession({ acpSessionId: result.sessionId, cwd: targetSession.cwd })
-            : effectiveBackend === 'opencode' ? createOpencodeSession({ acpSessionId: result.sessionId, cwd: targetSession.cwd })
-            : effectiveBackend === 'pi' ? createPiSession({ acpSessionId: result.sessionId, cwd: targetSession.cwd })
-            : effectiveBackend === 'antigravity' ? createAntigravitySession({ acpSessionId: result.sessionId, cwd: targetSession.cwd })
-            : effectiveBackend === 'cursor' ? createCursorSession({ acpSessionId: result.sessionId, cwd: targetSession.cwd })
-            : createAcpSession({ backend: effectiveBackend, acpSessionId: result.sessionId, cwd: targetSession.cwd })
+          let forked: RemoteSession
+          if (effectiveBackend === 'codex') {
+            const client = runtime.connection.requireCodex()
+            const threadId = codexThreadId(targetSession)
+            // Older Hosts project history with ordinal turn numbers. Resolve the
+            // clicked item against the native thread before sending a mutation.
+            if (messageId && lastTurnId && /^\d+$/.test(lastTurnId)) {
+              const response = record(await client.request('thread/read', { threadId, includeTurns: true }))
+              if (generation !== runtime.connectionGeneration) return undefined
+              const thread = record(response.thread)
+              const turn = thread.id === threadId && Array.isArray(thread.turns)
+                ? thread.turns.map(record).find(candidate => Array.isArray(candidate.items)
+                  && candidate.items.some(item => record(item).id === messageId))
+                : undefined
+              if (typeof turn?.id !== 'string' || !turn.id) throw new Error(zhCN.runtime.codexInvalidResponse)
+              lastTurnId = turn.id
+            }
+            const result = record(await client.request('thread/fork', {
+              threadId,
+              ...(lastTurnId === undefined ? {} : { lastTurnId }),
+            }))
+            if (generation !== runtime.connectionGeneration) return undefined
+            const display = projectCodexThread(result.thread)
+            if (display === undefined || display.id === sessionId) throw new Error(zhCN.runtime.codexInvalidResponse)
+            forked = codexSession(display, codexPermissionPresetFromResponse(result))
+          } else {
+            const client = acpClientForBackend(runtime.connection, effectiveBackend)
+            const result = await client.forkSession(cursorNativeId(targetSession), effectiveBackend)
+            if (generation !== runtime.connectionGeneration) return undefined
+            forked = createAcpSessionForBackend(effectiveBackend, result.sessionId, targetSession.cwd)
+          }
           set(state => ({
             sessions: [forked, ...state.sessions.filter(item => item.sessionId !== forked.sessionId)],
             workspaces: state.workspaces.map(w => w.sessionIds.includes(sessionId)
-              ? { ...w, sessionIds: [forked.sessionId, ...w.sessionIds] }
+              ? { ...w, sessionIds: [forked.sessionId, ...w.sessionIds.filter(id => id !== forked.sessionId)] }
               : w),
             busyAction: undefined,
           }))
@@ -1129,22 +1523,37 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
         const proxy = runtime.connection.requireProxy()
         const { sessionId: childId } = await proxy.sessionFork(sessionId)
         if (generation !== runtime.connectionGeneration) return undefined
+        const metadataVersion = catalogMutationVersion(runtime.connection, 'harness')
         const [sessions, workspaceList] = await Promise.all([proxy.sessionList(), proxy.workspaceList()])
         if (generation !== runtime.connectionGeneration) return undefined
         const created = sessions.find(s => s.sessionId === childId)
-        set(state => ({
-          sessions: [
-            ...(state.sessions ?? []).filter(item => !isHarnessBackend(item.backend)),
-            ...sessions,
-          ],
-          workspaces: [
-            ...(state.workspaces ?? []).filter(item => !isHarnessBackend(item.backend)),
-            ...workspaceList.items,
-          ],
-          archivedSessionIds: workspaceList.archivedSessionIds,
-          ...(workspaceList.pinnedSessionIds ? { pinnedSessionIds: workspaceList.pinnedSessionIds } : {}),
-          busyAction: undefined,
-        }))
+        set(state => {
+          const metadataCurrent = metadataVersion === catalogMutationVersion(runtime.connection, 'harness')
+          const archivedSet = new Set(workspaceList.archivedSessionIds ?? [])
+          const currentPinned = state.pinnedSessionIds ?? []
+          return {
+            sessions: [
+              ...(state.sessions ?? []).filter(item => !isHarnessBackend(item.backend)),
+              ...sessions,
+            ],
+            workspaces: [
+              ...(state.workspaces ?? []).filter(item => !isHarnessBackend(item.backend)),
+              ...workspaceList.items,
+            ],
+            ...(metadataCurrent ? {
+              archivedSessionIds: workspaceList.archivedSessionIds,
+              pinnedSessionIds: workspaceList.pinnedSessionIds !== undefined
+                ? mergeBackendPinnedSessionIds(
+                    currentPinned,
+                    'harness',
+                    workspaceList.pinnedSessionIds.filter(id => !archivedSet.has(id)),
+                  )
+                : currentPinned.filter(id => !archivedSet.has(id)),
+            } : {}),
+            busyAction: undefined,
+          }
+        })
+        persistCatalogState()
         if (created) {
           await get().openSession(created)
         }
@@ -1167,12 +1576,14 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
           if (generation !== runtime.connectionGeneration) return false
           if (runtime.activeCodexTimeline?.session.id === sessionId) await runtime.closeActiveCodexStream()
           if (generation !== runtime.connectionGeneration) return false
+          invalidateCatalogMetadata(runtime.connection, 'codex')
           set(state => ({
             sessions: state.sessions.filter(item => item.sessionId !== sessionId),
             workspaces: state.workspaces.map(workspace => ({
               ...workspace,
               sessionIds: workspace.sessionIds.filter(id => id !== sessionId),
             })),
+            pinnedSessionIds: (state.pinnedSessionIds ?? []).filter(id => id !== sessionId),
             busyAction: undefined,
             ...(state.selectedSession?.sessionId === sessionId ? {
               selectedSession: undefined,
@@ -1182,8 +1593,10 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
               agentPresetOptions: undefined,
               agentPresetLoading: false,
               agentPresetSelecting: false,
+              agentTeamToggling: false,
             } : {}),
           }))
+          persistCatalogState()
           return true
         }
         if (isAcpManagedBackend(session?.backend)) {
@@ -1192,12 +1605,14 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
           if (generation !== runtime.connectionGeneration) return false
           if (get().selectedSession?.sessionId === sessionId) await runtime.closeActiveCursorStream()
           if (generation !== runtime.connectionGeneration) return false
+          invalidateCatalogMetadata(runtime.connection, session.backend)
           set(state => ({
             sessions: state.sessions.filter(item => item.sessionId !== sessionId),
             workspaces: state.workspaces.map(workspace => ({
               ...workspace,
               sessionIds: workspace.sessionIds.filter(id => id !== sessionId),
             })),
+            pinnedSessionIds: (state.pinnedSessionIds ?? []).filter(id => id !== sessionId),
             busyAction: undefined,
             ...(state.selectedSession?.sessionId === sessionId ? {
               selectedSession: undefined,
@@ -1207,18 +1622,21 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
               agentPresetOptions: undefined,
               agentPresetLoading: false,
               agentPresetSelecting: false,
+              agentTeamToggling: false,
             } : {}),
           }))
+          persistCatalogState()
           return true
         }
         const proxy = runtime.connection.requireProxy()
         const archivedSessionIds = await proxy.workspaceArchiveSession(sessionId)
         if (generation !== runtime.connectionGeneration) return false
+        invalidateCatalogMetadata(runtime.connection, 'harness')
         // The mutation returns the complete Host-confirmed archive set. Preserve
         // catalog membership, and do not let a second read hide a successful write.
         set(state => ({
           archivedSessionIds,
-          pinnedSessionIds: state.pinnedSessionIds.filter(id => id !== sessionId),
+          pinnedSessionIds: (state.pinnedSessionIds ?? []).filter(id => id !== sessionId),
           busyAction: undefined,
           ...(state.selectedSession?.sessionId === sessionId ? {
             selectedSession: undefined,
@@ -1228,8 +1646,10 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
             agentPresetOptions: undefined,
             agentPresetLoading: false,
             agentPresetSelecting: false,
+            agentTeamToggling: false,
           } : {}),
         }))
+        persistCatalogState()
         return true
       } catch (error) {
         if (generation !== runtime.connectionGeneration) return false
@@ -1247,7 +1667,9 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
         const proxy = runtime.connection.requireProxy()
         const archivedSessionIds = await proxy.workspaceUnarchiveSession(sessionId)
         if (generation !== runtime.connectionGeneration) return false
+        invalidateCatalogMetadata(runtime.connection, 'harness')
         set({ archivedSessionIds, busyAction: undefined })
+        persistCatalogState()
         return true
       } catch (error) {
         if (generation !== runtime.connectionGeneration) return false
@@ -1266,11 +1688,12 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
         try {
           const updated = await acpClientForBackend(runtime.connection, effectiveBackend).pinSession(cursorNativeId(targetSession), effectiveBackend)
           if (generation !== runtime.connectionGeneration) return false
-          const prefixed = updated.map(id => id.includes(':') ? id : `${effectiveBackend}:${id}`)
+          invalidateCatalogMetadata(runtime.connection, effectiveBackend)
           set(state => ({
-            pinnedSessionIds: [...state.pinnedSessionIds.filter(id => !id.startsWith(`${effectiveBackend}:`)), ...prefixed],
+            pinnedSessionIds: mergeBackendPinnedSessionIds(state.pinnedSessionIds, effectiveBackend, updated),
             busyAction: undefined,
           }))
+          persistCatalogState()
           return true
         } catch (error) {
           if (generation !== runtime.connectionGeneration) return false
@@ -1285,7 +1708,12 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
         const proxy = runtime.connection.requireProxy()
         const pinnedSessionIds = await proxy.workspacePinSession(sessionId)
         if (generation !== runtime.connectionGeneration) return false
-        set({ pinnedSessionIds, busyAction: undefined })
+        invalidateCatalogMetadata(runtime.connection, 'harness')
+        set(state => ({
+          pinnedSessionIds: mergeBackendPinnedSessionIds(state.pinnedSessionIds, 'harness', pinnedSessionIds),
+          busyAction: undefined,
+        }))
+        persistCatalogState()
         return true
       } catch (error) {
         if (generation !== runtime.connectionGeneration) return false
@@ -1304,11 +1732,13 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
         try {
           const updated = await acpClientForBackend(runtime.connection, effectiveBackend).unpinSession(cursorNativeId(targetSession), effectiveBackend)
           if (generation !== runtime.connectionGeneration) return false
-          const prefixed = updated.map(id => id.includes(':') ? id : `${effectiveBackend}:${id}`)
+          invalidateCatalogMetadata(runtime.connection, effectiveBackend)
           set(state => ({
-            pinnedSessionIds: [...state.pinnedSessionIds.filter(id => !id.startsWith(`${effectiveBackend}:`) && id !== sessionId), ...prefixed],
+            pinnedSessionIds: mergeBackendPinnedSessionIds(state.pinnedSessionIds, effectiveBackend, updated)
+              .filter(id => id !== sessionId),
             busyAction: undefined,
           }))
+          persistCatalogState()
           return true
         } catch (error) {
           if (generation !== runtime.connectionGeneration) return false
@@ -1323,7 +1753,13 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
         const proxy = runtime.connection.requireProxy()
         const pinnedSessionIds = await proxy.workspaceUnpinSession(sessionId)
         if (generation !== runtime.connectionGeneration) return false
-        set({ pinnedSessionIds, busyAction: undefined })
+        invalidateCatalogMetadata(runtime.connection, 'harness')
+        set(state => ({
+          pinnedSessionIds: mergeBackendPinnedSessionIds(state.pinnedSessionIds, 'harness', pinnedSessionIds)
+            .filter(id => id !== sessionId),
+          busyAction: undefined,
+        }))
+        persistCatalogState()
         return true
       } catch (error) {
         if (generation !== runtime.connectionGeneration) return false
@@ -1364,6 +1800,7 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
       const loadGeneration = runtime.sessionLoadGeneration
       const session = get().selectedSession
       if (session === undefined || get().connection.phase !== 'connected') return false
+      if (get().acpReadOnlySessionId === session.sessionId) return false
       const token = ++modelSelectToken
       const isCurrent = () => token === modelSelectToken
         && generation === runtime.connectionGeneration
@@ -1384,40 +1821,8 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
           }))
           return true
         }
-        if (session.backend === 'pi') {
-          const models = await selectPiModel(runtime.connection.requirePi(), cursorNativeId(session), selection)
-          if (!isCurrent()) { releaseIfLatest(); return false }
-          set({ sessionModels: models, modelSelecting: false })
-          return true
-        }
-        if (session.backend === 'opencode') {
-          const models = await selectOpencodeModel(runtime.connection.requireOpencode(), cursorNativeId(session), selection)
-          if (!isCurrent()) { releaseIfLatest(); return false }
-          set({ sessionModels: models, modelSelecting: false })
-          return true
-        }
-        if (session.backend === 'claude' || session.backend === 'hermes') {
-          const models = session.backend === 'hermes'
-            ? await selectHermesModel(runtime.connection.requireHermes(), cursorNativeId(session), selection)
-            : await selectClaudeModel(runtime.connection.requireClaude(), cursorNativeId(session), selection)
-          if (!isCurrent()) { releaseIfLatest(); return false }
-          set({ sessionModels: models, modelSelecting: false })
-          return true
-        }
-        if (session.backend === 'antigravity') {
-          const models = await selectAcpModel(runtime.connection.requireAntigravity(), cursorNativeId(session), 'antigravity', selection)
-          if (!isCurrent()) { releaseIfLatest(); return false }
-          set({ sessionModels: models, modelSelecting: false })
-          return true
-        }
-        if (session.backend === 'cursor') {
-          const models = await selectAcpModel(runtime.connection.requireCursor(), cursorNativeId(session), 'cursor', selection)
-          if (!isCurrent()) { releaseIfLatest(); return false }
-          set({ sessionModels: models, modelSelecting: false })
-          return true
-        }
         if (isAcpManagedBackend(session.backend)) {
-          const models = await selectAcpModel(runtime.connection.requireAcpBackend(session.backend), cursorNativeId(session), session.backend, selection)
+          const models = await selectAcpModel(acpClientForBackend(runtime.connection, session.backend), cursorNativeId(session), session.backend, selection)
           if (!isCurrent()) { releaseIfLatest(); return false }
           set({ sessionModels: models, modelSelecting: false })
           return true
@@ -1439,6 +1844,7 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
     async selectPermission(preset) {
       const session = get().selectedSession
       if (session === undefined || get().connection.phase !== 'connected' || get().permissionSelecting) return false
+      if (get().acpReadOnlySessionId === session.sessionId) return false
       const generation = runtime.connectionGeneration
       const loadGeneration = runtime.sessionLoadGeneration
       const token = ++permissionSelectToken
@@ -1484,7 +1890,8 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
           const threadId = codexThreadId(session)
           const result = await runtime.connection.requireCodex().request('thread/resume', { threadId, permissionPreset: preset })
           if (!isCurrent()) { releaseIfLatest(); return false }
-          const effectivePreset = codexPermissionPresetFromResponse(result) ?? preset
+          const effectivePreset = codexPermissionPresetFromResponse(result)
+          if (effectivePreset !== preset) throw new Error(zhCN.runtime.codexInvalidResponse)
           await saveCodexPermissionPreset(hostDeviceId, threadId, effectivePreset)
           if (!isCurrent()) { releaseIfLatest(); return false }
           set(state => ({
@@ -1529,6 +1936,7 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
       const session = get().selectedSession
       const backend = session?.backend
       if (get().connection.phase !== 'connected' || session === undefined || backend === 'codex') return false
+      if (get().acpReadOnlySessionId === session.sessionId) return false
       if (get().agentPresetLoading) return false
       const sessionId = session.sessionId
       const generation = runtime.connectionGeneration
@@ -1584,6 +1992,7 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
     async selectAgentPreset(preset) {
       const session = get().selectedSession
       if (session === undefined || get().connection.phase !== 'connected') return false
+      if (get().acpReadOnlySessionId === session.sessionId) return false
       if (session.backend === 'codex') return false
       const generation = runtime.connectionGeneration
       const loadGeneration = runtime.sessionLoadGeneration
@@ -1619,61 +2028,170 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
       }
     },
 
-    async loadOlderHistory() {
+    async setAgentTeamEnabled(enabled) {
+      const session = get().selectedSession
+      if (session === undefined || get().connection.phase !== 'connected' || get().agentTeamToggling) return false
+      if (!isHarnessBackend(session.backend) || isSubagentSession(session)) return false
+      const generation = runtime.connectionGeneration
+      const loadGeneration = runtime.sessionLoadGeneration
+      const token = ++agentTeamToggleToken
+      const isCurrent = () => token === agentTeamToggleToken
+        && generation === runtime.connectionGeneration
+        && loadGeneration === runtime.sessionLoadGeneration
+        && get().connection.phase === 'connected'
+        && get().selectedSession?.sessionId === session.sessionId
+      const releaseIfLatest = () => {
+        if (token === agentTeamToggleToken && get().agentTeamToggling) set({ agentTeamToggling: false })
+      }
+      set({ agentTeamToggling: true, error: undefined })
+      try {
+        await runtime.connection.requireProxy().agentTeamSetEnabled(session.sessionId, enabled)
+        if (!isCurrent()) { releaseIfLatest(); return false }
+        set(state => {
+          const update = (item: RemoteSession): RemoteSession => {
+            if (item.sessionId !== session.sessionId) return item
+            const existingRaw = item.projections?.values?.agentTeam
+            const existingTeam = typeof existingRaw === 'object' && existingRaw !== null && !Array.isArray(existingRaw)
+              ? existingRaw as Record<string, unknown>
+              : {}
+            const nextTeam = {
+              ...existingTeam,
+              ...(Array.isArray(existingTeam.tasks) ? {} : { tasks: [] }),
+              enabled,
+            }
+            return {
+              ...item,
+              projections: {
+                ...item.projections,
+                values: {
+                  ...item.projections?.values,
+                  agentTeam: nextTeam,
+                },
+              },
+            }
+          }
+          return {
+            sessions: state.sessions.map(update),
+            selectedSession: state.selectedSession === undefined ? undefined : update(state.selectedSession),
+            agentTeamToggling: false,
+          }
+        })
+        return true
+      } catch (error) {
+        if (!isCurrent()) { releaseIfLatest(); return false }
+        set({ agentTeamToggling: false, error: friendlyError(error) })
+        return false
+      }
+    },
+
+    async loadOlderHistory(mode = 'page') {
       runtime.flushPendingMuxFrames()
       const session = get().selectedSession
-      const beforeSeq = get().oldestLoadedSeq
-      if (session === undefined || beforeSeq === undefined || get().historyLoadingOlder || !get().historyHasMore || get().busyAction?.startsWith('session:')) return
+      let beforeSeq = get().oldestLoadedSeq
+      if (!session || beforeSeq === undefined || get().historyLoadingOlder || !get().historyHasMore || get().busyAction?.startsWith('session:')) return
+      const id = session.sessionId
       const generation = runtime.sessionLoadGeneration
       const connectionGeneration = runtime.connectionGeneration
       const current = () => generation === runtime.sessionLoadGeneration && connectionGeneration === runtime.connectionGeneration
-      if (isAcpManagedBackend(session.backend)) {
-        const buffered = acpOlderHistory.get(session.sessionId) ?? []
-        if (buffered.length === 0) {
-          set({ historyHasMore: false, historyLoadingOlder: false })
-          return
-        }
-        const take = Math.max(0, buffered.length - ACP_PAGE_SIZE)
-        const nextChunk = buffered.slice(take)
-        const remaining = buffered.slice(0, take)
-        if (remaining.length > 0) acpOlderHistory.set(session.sessionId, remaining)
-        else acpOlderHistory.delete(session.sessionId)
-        set(state => ({
-          messages: {
-            ...state.messages,
-            [session.sessionId]: [...nextChunk, ...(state.messages[session.sessionId] ?? [])],
-          },
-          ...(state.selectedSession?.sessionId === session.sessionId ? {
-            historyHasMore: remaining.length > 0,
-            oldestLoadedSeq: remaining.length > 0 ? remaining.length : undefined,
-            historyLoadingOlder: false,
-          } : {}),
-        }))
-        return
-      }
+        && get().selectedSession?.sessionId === id
+      const filling = mode !== 'page'
+      const budget = mode === 'auto' ? AUTO_HISTORY_PAGES : mode === 'page' ? 1 : Infinity
       set({ historyLoadingOlder: true })
       try {
-        const page = session.backend === 'codex'
-          ? await readCodexHistoryPage(runtime.connection.requireCodex(), codexThreadId(session), beforeSeq, 60)
-          : await runtime.connection.requireProxy().sessionHistory(session.sessionId, beforeSeq, 60, isSubagentSession(session) ? session.parentSessionId : undefined)
-        if (!current()) return
-        const items = foldHistory(page.events, session.sessionId, true)
-        const older = oldestSeq(page.events)
-        set(state => ({
-          messages: {
-            ...state.messages,
-            [session.sessionId]: applyFeedback(prependHistory(items, state.messages[session.sessionId] ?? []), session.backend === 'codex' ? undefined : state.feedbackBySession[session.sessionId]),
-          },
-          ...(state.selectedSession?.sessionId === session.sessionId ? {
-            historyHasMore: page.hasMore,
-            oldestLoadedSeq: older ?? state.oldestLoadedSeq,
-            historyLoadingOlder: false,
-          } : {}),
-        }))
+        for (let pageIndex = 0; pageIndex < budget; pageIndex++) {
+          if (filling && (!get().historyTurnIncomplete || !canFillTurn(get(), id))) {
+            set({ historyTurnIncomplete: false })
+            return
+          }
+          if (isAcpManagedBackend(session.backend)) {
+            const buffer = acpOlderHistory.get(id) ?? []
+            if (buffer.length > 0) {
+              let start = Math.max(0, buffer.length - ACP_PAGE_SIZE * budget)
+              if (filling) {
+                for (let index = buffer.length - 1; index >= start; index--) {
+                  if (isHistoryPrompt(buffer[index]!)) {
+                    start = index
+                    break
+                  }
+                }
+              }
+              const chunk = buffer.slice(start)
+              if (start) acpOlderHistory.set(id, buffer.slice(0, start))
+              else acpOlderHistory.delete(id)
+              set(state => ({
+                messages: { ...state.messages, [id]: [...chunk, ...(state.messages[id] ?? [])] },
+                oldestLoadedSeq: start || undefined,
+                historyHasMore: start > 0,
+                historyTurnIncomplete: state.historyTurnIncomplete && start > 0 && !chunk.some(isHistoryPrompt),
+              }))
+              return
+            }
+            const acpClient = acpClientForBackend(runtime.connection, session.backend)
+            if (!acpClient.supportsHistoryPagination?.()) {
+              set({ historyHasMore: false, oldestLoadedSeq: undefined, historyTurnIncomplete: false })
+              return
+            }
+            const page = await readAcpHistory(
+              acpClient,
+              cursorNativeId(session),
+              session.backend,
+              runtime.sessionReadAbort?.signal,
+              { beforeSeq, maxMessages: ACP_PAGE_SIZE },
+            )
+            if (!current() || get().oldestLoadedSeq !== beforeSeq) return
+            if (filling && !canFillTurn(get(), id)) {
+              set({ historyTurnIncomplete: false })
+              return
+            }
+            const items = foldAcpHistory(page.events, id)
+            const validOlderSeq: number | undefined = page.oldestSeq !== undefined && page.oldestSeq < beforeSeq ? page.oldestSeq : undefined
+            const nextHasMore = page.hasMore === true && validOlderSeq !== undefined
+            set(state => {
+              const currentItems = state.messages[id] ?? []
+              const currentSession = state.selectedSession?.sessionId === id
+                ? state.selectedSession : state.sessions.find(item => item.sessionId === id)
+              let older = items
+              if (currentSession?.running === false) older = settleTurnItems(older)
+              else {
+                const endedTurns = new Set(currentItems.filter(item => item.turnEnd !== undefined).map(item => item.turn).filter((turn): turn is string => turn !== undefined))
+                for (const turn of endedTurns) older = settleTurnItems(older, turn)
+              }
+              return {
+                messages: { ...state.messages, [id]: prependHistory(older, currentItems) },
+                historyHasMore: nextHasMore,
+                historyTurnIncomplete: state.historyTurnIncomplete && nextHasMore && !older.some(isHistoryPrompt),
+                oldestLoadedSeq: nextHasMore ? validOlderSeq : undefined,
+              }
+            })
+            if (!get().historyTurnIncomplete || validOlderSeq === undefined) return
+            beforeSeq = validOlderSeq
+            continue
+          }
+          const page = session.backend === 'codex'
+            ? await readCodexHistoryPage(runtime.connection.requireCodex(), codexThreadId(session), beforeSeq, 60, runtime.sessionReadAbort?.signal)
+            : await runtime.connection.requireProxy().sessionHistory(id, beforeSeq, 60, isSubagentSession(session) ? session.parentSessionId : undefined)
+          if (!current() || get().oldestLoadedSeq !== beforeSeq) return
+          if (filling && !canFillTurn(get(), id)) {
+            set({ historyTurnIncomplete: false })
+            return
+          }
+          const items = foldHistory(page.events, id, true)
+          const older = oldestSeq(page.events)
+          const hasMore = page.hasMore && older !== undefined && older < beforeSeq
+          set(state => ({
+            messages: { ...state.messages, [id]: applyFeedback(prependHistory(items, state.messages[id] ?? []),
+              session.backend === 'codex' ? undefined : state.feedbackBySession[id]) },
+            historyHasMore: hasMore,
+            historyTurnIncomplete: state.historyTurnIncomplete && hasMore && !items.some(isHistoryPrompt),
+            oldestLoadedSeq: older ?? beforeSeq,
+          }))
+          if (!get().historyTurnIncomplete || older === undefined) return
+          beforeSeq = older
+        }
       } catch (error) {
-        if (!current()) return
-        set(state => state.selectedSession?.sessionId === session.sessionId
-          ? { historyLoadingOlder: false, error: friendlyError(error) } : {})
+        if (current()) set({ error: friendlyError(error) })
+      } finally {
+        if (current()) set({ historyLoadingOlder: false })
       }
     },
   }

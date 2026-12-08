@@ -1,7 +1,9 @@
-import { useEffect, useState } from 'react'
-import { Archive, ArchiveRestore, ChevronDown, ChevronUp, Folder, ListTree, MessageSquare, Wifi, X } from 'lucide-react-native'
+import { useEffect, useMemo, useState } from 'react'
+import { Activity, ArrowRightLeft, ChevronDown, ChevronUp, Folder, Wifi, X } from 'lucide-react-native'
 import { ScrollView, StyleSheet, Text, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { cacheHitRate, contextPressureFromProjection, resolveSessionUsage } from '../../lib/session-usage'
+import { harnessDisplayName, type SessionHandoffOrigin } from '../../lib/handoff-preview'
 import { strings } from '../../locales/i18n'
 import { useAppStore } from '../../state/store'
 import type { RemoteSession, WorkspaceView } from '../../types'
@@ -19,31 +21,26 @@ export function SessionInfo({
   visible,
   session,
   workspace,
-  trajectory = false,
-  archived = false,
-  archiveDisabled = false,
+  handoffOrigin,
   onClose,
   onDismiss,
   runAfterClose,
   onOpenWorkspace,
-  onToggleTrajectory,
-  onToggleArchive,
+  onOpenSession,
 }: {
   visible: boolean
   session: RemoteSession
   workspace?: WorkspaceView
-  trajectory?: boolean
-  archived?: boolean
-  archiveDisabled?: boolean
+  handoffOrigin?: SessionHandoffOrigin
   onClose: () => void
   onDismiss?: () => void
   runAfterClose?: (action: () => void) => void
   onOpenWorkspace: () => void
-  onToggleTrajectory?: () => void
-  onToggleArchive?: () => void
+  onOpenSession?: (session: RemoteSession) => void
 }) {
   const { colors } = useTheme()
   const device = useAppStore(state => state.selectedDevice)
+  const sessions = useAppStore(state => state.sessions)
   const styles = useThemedStyles(createStyles)
   const insets = useSafeAreaInsets()
   const maxHeight = usePickerListMaxHeight()
@@ -55,6 +52,16 @@ export function SessionInfo({
     backendLabel,
     device?.name,
   ].filter(Boolean).join(' · ')
+
+  const originSession = handoffOrigin?.sourceSessionId !== undefined
+    && handoffOrigin.sourceSessionId !== session.sessionId
+    ? sessions.find(item => item.sessionId === handoffOrigin.sourceSessionId)
+    : undefined
+  const handoffDirection = handoffOrigin !== undefined
+    ? `${harnessDisplayName(handoffOrigin.sourceBackend)} → ${harnessDisplayName(handoffOrigin.targetBackend ?? backend)}`
+    : undefined
+  const handoffSourceTitle = handoffOrigin?.sourceTitle
+    ?? (originSession !== undefined ? sessionTitle(originSession) : undefined)
 
   useEffect(() => {
     if (!visible) setNetworkExpanded(false)
@@ -79,7 +86,7 @@ export function SessionInfo({
       >
         <View style={styles.summary}>
           <View style={styles.summaryTitleRow}>
-            <Text selectable style={styles.sessionTitle}>{sessionTitle(session)}</Text>
+            <Text selectable style={styles.sessionTitle}>{sessionTitle(session, handoffOrigin)}</Text>
             {session.running && <StatusBadge status="running" />}
           </View>
           <Text style={styles.summaryMeta} numberOfLines={2}>{summaryMeta}</Text>
@@ -91,6 +98,24 @@ export function SessionInfo({
           )}
         </View>
 
+        {handoffDirection !== undefined && (
+          <GroupCard>
+            <GroupRow
+              first
+              icon={ArrowRightLeft}
+              label={strings.handoff.title}
+              value={handoffDirection}
+              detail={handoffSourceTitle !== undefined ? strings.handoff.originSessionDetail(handoffSourceTitle) : undefined}
+              accessibilityLabel={originSession !== undefined && onOpenSession !== undefined
+                ? strings.handoff.continueInOrigin(harnessDisplayName(originSession.backend ?? 'harness'))
+                : strings.handoff.title}
+              onPress={originSession !== undefined && onOpenSession !== undefined
+                ? () => runAction(() => onOpenSession(originSession))
+                : undefined}
+            />
+          </GroupCard>
+        )}
+
         <GroupCard>
           <GroupRow
             first
@@ -99,14 +124,9 @@ export function SessionInfo({
             value={workspace?.title ?? strings.chat.workspaceNone}
             onPress={() => runAction(onOpenWorkspace)}
           />
-          {onToggleTrajectory !== undefined && (
-            <GroupRow
-              icon={trajectory ? MessageSquare : ListTree}
-              label={trajectory ? strings.trajectory.close : strings.trajectory.open}
-              onPress={() => runAction(onToggleTrajectory)}
-            />
-          )}
         </GroupCard>
+
+        <SessionUsageCard session={session} />
 
         <GroupCard>
           <GroupRow
@@ -126,21 +146,96 @@ export function SessionInfo({
             </View>
           )}
         </GroupCard>
-
-        {onToggleArchive !== undefined && (
-          <GroupCard>
-            <GroupRow
-              first
-              icon={archived ? ArchiveRestore : Archive}
-              label={archived ? strings.sessions.unarchiveSession : strings.sessions.archiveSession}
-              chevron={false}
-              disabled={archiveDisabled}
-              onPress={() => runAction(onToggleArchive)}
-            />
-          </GroupCard>
-        )}
       </ScrollView>
   </SheetModal>
+}
+
+function formatTokens(value: number): string {
+  return `${value.toLocaleString()} tok`
+}
+
+/**
+ * Session-level token usage summary. The context-window bar is a last-wins
+ * reference value (per the official token-meter contract), not billing data;
+ * absent backends (or a backend without usage yet) render a muted placeholder.
+ */
+function SessionUsageCard({ session }: { session: RemoteSession }) {
+  const { colors } = useTheme()
+  const styles = useThemedStyles(createStyles)
+  const items = useAppStore(state => state.messages[session.sessionId])
+  const usage = useMemo(() => resolveSessionUsage(session, items ?? []), [session, items])
+  const pressure = useMemo(
+    () => contextPressureFromProjection(session.projections?.values?.contextPressure),
+    [session.projections?.values?.contextPressure],
+  )
+  const cacheRate = usage === undefined ? undefined : cacheHitRate(usage)
+  if (usage === undefined && pressure === undefined) {
+    return (
+      <GroupCard>
+        <GroupRow
+          first
+          icon={Activity}
+          label={strings.sessionInfo.usageTitle}
+          value={strings.sessionInfo.usageUnavailable}
+          chevron={false}
+        />
+      </GroupCard>
+    )
+  }
+  return (
+    <GroupCard>
+      {usage !== undefined && (
+        <>
+          <GroupRow
+            first
+            icon={Activity}
+            label={strings.sessionInfo.usageTitle}
+            value={formatTokens(usage.inputTokens + usage.outputTokens)}
+            chevron={false}
+          />
+          <View style={styles.usageGrid}>
+            <Text style={styles.usageLabel}>{strings.sessionInfo.usageSent}</Text>
+            <Text style={styles.usageValue}>{formatTokens(usage.inputTokens)}</Text>
+            <Text style={styles.usageLabel}>{strings.sessionInfo.usageReceived}</Text>
+            <Text style={styles.usageValue}>{formatTokens(usage.outputTokens)}</Text>
+            {cacheRate !== undefined && (
+              <>
+                <Text style={styles.usageLabel}>{strings.sessionInfo.usageCacheRate}</Text>
+                <Text style={styles.usageValue}>{`${Math.round(cacheRate * 100)}%`}</Text>
+              </>
+            )}
+          </View>
+        </>
+      )}
+      {pressure !== undefined && (
+        <>
+          {usage === undefined && (
+            <GroupRow
+              first
+              icon={Activity}
+              label={strings.sessionInfo.usageTitle}
+              value={`${pressure.used.toLocaleString()} / ${pressure.size.toLocaleString()}`}
+              chevron={false}
+            />
+          )}
+          <View style={styles.usageGrid}>
+            <Text style={styles.usageLabel}>{strings.sessionInfo.usageContextWindow}</Text>
+            <Text style={styles.usageValue}>
+              {`${pressure.used.toLocaleString()} / ${pressure.size.toLocaleString()} (${Math.round(pressure.ratio * 100)}%)`}
+            </Text>
+          </View>
+          <View style={styles.windowBarTrack}>
+            <View
+              style={[
+                styles.windowBarFill,
+                { backgroundColor: colors.primary, width: `${Math.min(100, Math.round(pressure.ratio * 100))}%` },
+              ]}
+            />
+          </View>
+        </>
+      )}
+    </GroupCard>
+  )
 }
 
 const createStyles = (colors: ThemeColors) => StyleSheet.create({
@@ -152,6 +247,29 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   sessionTitle: { ...type.bodyStrong, color: colors.ink, flexShrink: 1 },
   summaryMeta: { ...type.small, color: colors.muted },
   summaryPath: { ...type.caption, fontFamily: monoFontFamily, color: colors.subtle },
+  usageGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'baseline',
+    columnGap: spacing.sm,
+    rowGap: 2,
+    paddingHorizontal: spacing.md,
+    paddingBottom: spacing.sm,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.separator,
+    paddingTop: spacing.sm,
+  },
+  usageLabel: { ...type.small, color: colors.muted },
+  usageValue: { ...type.small, color: colors.ink, fontWeight: '600' },
+  windowBarTrack: {
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: colors.separator,
+    marginHorizontal: spacing.md,
+    marginBottom: spacing.sm,
+    overflow: 'hidden',
+  },
+  windowBarFill: { height: 4, borderRadius: 2 },
   networkDetails: {
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: colors.separator,

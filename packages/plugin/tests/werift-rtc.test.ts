@@ -11,10 +11,12 @@ import {
   type RtcSessionDescriptionInit,
 } from '@dsh-remote/webrtc'
 import { describe, expect, it, vi } from 'vitest'
+import { runScenarios } from '../../../scripts/test-scenarios.mjs'
 import { buildExternalNativeRtcFactory, resolveNativeRtcRequireFrom } from '../src/native-rtc-helper.js'
 import {
   buildWeriftFactory,
   detectHostIpv4Candidates,
+  shouldUseWeriftForLinuxLibc,
   loadNodeRtcFactory,
   loadWeriftFactory,
   orderIceServersForWerift,
@@ -63,6 +65,150 @@ class CapturingWeriftPeerConnection {
 }
 
 describe('werift RTC backend', () => {
+  it('uses werift when Linux reports no glibc runtime', () => {
+    expect(shouldUseWeriftForLinuxLibc('linux', undefined)).toBe(true)
+    expect(shouldUseWeriftForLinuxLibc('linux', '2.39')).toBe(false)
+    expect(shouldUseWeriftForLinuxLibc('darwin', undefined)).toBe(false)
+  })
+
+  it('selects Node RTC backend by platform, runtime, and DSH_REMOTE_WEBRTC_BACKEND', async () => {
+    class CapturingNativePeerConnection extends CapturingWeriftPeerConnection {}
+    class CapturingHelperPeerConnection extends CapturingWeriftPeerConnection {}
+
+    const scenarios: Array<{
+      name: string
+      platform: NodeJS.Platform
+      glibcVersion?: string
+      electron?: boolean
+      backendEnv?: string
+      helperAvailable?: boolean
+      expected: {
+        backend: 'helper' | 'native' | 'werift'
+        helperCalls: number
+        nativeCalls: number
+        weriftCalls: number
+      }
+    }> = [
+      {
+        name: 'pure Node Windows default uses external helper',
+        platform: 'win32',
+        expected: { backend: 'helper', helperCalls: 1, nativeCalls: 0, weriftCalls: 0 },
+      },
+      {
+        name: 'pure Node macOS default uses external helper',
+        platform: 'darwin',
+        expected: { backend: 'helper', helperCalls: 1, nativeCalls: 0, weriftCalls: 0 },
+      },
+      {
+        name: 'pure Node Linux glibc default uses external helper',
+        platform: 'linux',
+        glibcVersion: '2.39',
+        expected: { backend: 'helper', helperCalls: 1, nativeCalls: 0, weriftCalls: 0 },
+      },
+      {
+        name: 'pure Node falls back to werift when external helper is unavailable',
+        platform: 'win32',
+        helperAvailable: false,
+        expected: { backend: 'werift', helperCalls: 1, nativeCalls: 0, weriftCalls: 1 },
+      },
+      {
+        name: 'pure Node Linux glibc opts in to native-inprocess',
+        platform: 'linux',
+        glibcVersion: '2.39',
+        backendEnv: 'native-inprocess',
+        expected: { backend: 'native', helperCalls: 0, nativeCalls: 1, weriftCalls: 0 },
+      },
+      {
+        name: 'pure Node Windows trims and lowercases native-inprocess opt-in',
+        platform: 'win32',
+        backendEnv: ' NATIVE-INPROCESS ',
+        expected: { backend: 'native', helperCalls: 0, nativeCalls: 1, weriftCalls: 0 },
+      },
+      {
+        name: 'Electron stays on external helper even with native-inprocess',
+        platform: 'win32',
+        electron: true,
+        backendEnv: 'native-inprocess',
+        expected: { backend: 'helper', helperCalls: 1, nativeCalls: 0, weriftCalls: 0 },
+      },
+      {
+        name: 'werift override disables external and in-process native on non-musl',
+        platform: 'darwin',
+        backendEnv: 'werift',
+        expected: { backend: 'werift', helperCalls: 0, nativeCalls: 0, weriftCalls: 1 },
+      },
+      {
+        name: 'Linux without glibc defaults to werift',
+        platform: 'linux',
+        expected: { backend: 'werift', helperCalls: 0, nativeCalls: 0, weriftCalls: 1 },
+      },
+      {
+        name: 'Linux without glibc stays on werift even with native-inprocess',
+        platform: 'linux',
+        backendEnv: 'native-inprocess',
+        expected: { backend: 'werift', helperCalls: 0, nativeCalls: 0, weriftCalls: 1 },
+      },
+    ]
+
+    await runScenarios(scenarios.map(scenario => ({
+      name: scenario.name,
+      run: async () => {
+        const previousBackend = process.env.DSH_REMOTE_WEBRTC_BACKEND
+        const previousElectronRunAsNode = process.env.ELECTRON_RUN_AS_NODE
+        if (scenario.backendEnv === undefined) delete process.env.DSH_REMOTE_WEBRTC_BACKEND
+        else process.env.DSH_REMOTE_WEBRTC_BACKEND = scenario.backendEnv
+        if (scenario.electron) process.env.ELECTRON_RUN_AS_NODE = '1'
+        else delete process.env.ELECTRON_RUN_AS_NODE
+
+        const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue(scenario.platform)
+        const report = vi.spyOn(process.report, 'getReport').mockReturnValue({
+          header: scenario.glibcVersion === undefined ? {} : { glibcVersionRuntime: scenario.glibcVersion },
+        } as ReturnType<typeof process.report.getReport>)
+
+        const helperCreate = vi.fn(() => new CapturingHelperPeerConnection() as unknown as RtcPeerConnection)
+        const helperLoad = vi.fn(async () => (scenario.helperAvailable ?? true) ? { create: helperCreate } : undefined)
+        const nativeLoad = vi.fn(() => ({ RTCPeerConnection: CapturingNativePeerConnection }))
+        const weriftLoad = vi.fn(() => ({ RTCPeerConnection: CapturingWeriftPeerConnection }))
+
+        CapturingWeriftPeerConnection.instances.length = 0
+        vi.resetModules()
+        vi.doMock('../src/native-rtc-helper.js', () => ({ loadExternalNativeRtcFactory: helperLoad }))
+        vi.doMock('@roamhq/wrtc', nativeLoad)
+        vi.doMock('werift', weriftLoad)
+        try {
+          const { loadNodeRtcFactory: loadFreshFactory } = await import('../src/werift-rtc.js')
+          const factory = await loadFreshFactory({ preferredHostIpv4Candidates: [], interfaces: {} })
+          expect(factory).toBeDefined()
+          factory?.create({ iceServers: [] })
+          expect(helperLoad).toHaveBeenCalledTimes(scenario.expected.helperCalls)
+          expect(nativeLoad).toHaveBeenCalledTimes(scenario.expected.nativeCalls)
+          expect(weriftLoad).toHaveBeenCalledTimes(scenario.expected.weriftCalls)
+          if (scenario.expected.backend === 'helper') {
+            expect(helperCreate).toHaveBeenCalledOnce()
+            expect(CapturingWeriftPeerConnection.instances[0]).toBeInstanceOf(CapturingHelperPeerConnection)
+          } else if (scenario.expected.backend === 'native') {
+            expect(helperCreate).not.toHaveBeenCalled()
+            expect(CapturingWeriftPeerConnection.instances[0]).toBeInstanceOf(CapturingNativePeerConnection)
+          } else {
+            expect(helperCreate).not.toHaveBeenCalled()
+            expect(CapturingWeriftPeerConnection.instances[0]?.constructor).toBe(CapturingWeriftPeerConnection)
+          }
+        } finally {
+          if (previousBackend === undefined) delete process.env.DSH_REMOTE_WEBRTC_BACKEND
+          else process.env.DSH_REMOTE_WEBRTC_BACKEND = previousBackend
+          if (previousElectronRunAsNode === undefined) delete process.env.ELECTRON_RUN_AS_NODE
+          else process.env.ELECTRON_RUN_AS_NODE = previousElectronRunAsNode
+          platform.mockRestore()
+          report.mockRestore()
+          vi.doUnmock('../src/native-rtc-helper.js')
+          vi.doUnmock('@roamhq/wrtc')
+          vi.doUnmock('werift')
+          vi.resetModules()
+        }
+      },
+    })))
+  })
+
   it('resolves native dependencies from a symlinked plugin physical path', () => {
     const directory = mkdtempSync(join(tmpdir(), 'dsh-remote-rtc-'))
     try {

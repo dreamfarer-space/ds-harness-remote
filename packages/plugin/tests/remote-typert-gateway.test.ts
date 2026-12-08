@@ -93,6 +93,16 @@ describe('RemoteTypertGateway', () => {
     ])
   }, 15000)
 
+  it('does not resubmit an executed command when its response is too large', async () => {
+    const error = Object.assign(new Error('response too large'), { code: 'RESPONSE_TOO_LARGE' })
+    const rpc = vi.fn().mockRejectedValue(error)
+    const client = { rpc } as unknown as RemoteClientCore
+    await expect(new RemoteTypertGateway(client).dispatch(
+      'commands/execute', { args: {} }, new AbortController().signal,
+    )).rejects.toBe(error)
+    expect(rpc).toHaveBeenCalledTimes(1)
+  })
+
   it('retries an oversized direct response through the bounded transfer path', async () => {
     const methods: string[] = []
     const rpc = vi.fn(async (method: string, params: unknown) => {
@@ -758,7 +768,7 @@ describe('RemoteTypertGateway', () => {
         },
       },
       {
-        name: 'transferred speech/transcribe fallback passes 3-minute timeout to commit',
+        name: 'transferred speech/transcribe large request passes 3-minute timeout to commit',
         run: async () => {
           const rpc = vi.fn(async (method: string) => {
             if (method === 'harness.remote.call') {
@@ -771,11 +781,11 @@ describe('RemoteTypertGateway', () => {
             return { accepted: true }
           })
           const signal = new AbortController().signal
-          const payload = { args: { request: { audioBase64: 'UklGRg==' } } }
+          const payload = { args: { request: { audioBase64: 'A'.repeat(2 * 1024 * 1024) } } }
           await expect(
             new RemoteTypertGateway({ rpc } as unknown as RemoteClientCore).dispatch('speech/transcribe', payload, signal),
           ).resolves.toEqual({ ok: true, value: { text: 'hello' } })
-          expect(rpc).toHaveBeenCalledWith(
+          expect(rpc).not.toHaveBeenCalledWith(
             'harness.remote.call',
             { endpoint: 'speech/transcribe', payload },
             signal,
@@ -846,5 +856,53 @@ describe('RemoteTypertGateway', () => {
         },
       },
     ])
+  })
+
+  it('invalidates cached session projections by args.agentId when agentTeams/setEnabled runs', async () => {
+    let teamEnabledA = false
+    const projectionReads = { 'session-a': 0, 'session-b': 0 }
+    const rpc = vi.fn(async (_method: string, params: unknown) => {
+      const { endpoint, payload } = params as {
+        endpoint: string
+        payload: { args?: { agentId?: string; enabled?: boolean; request?: { sessionId?: string } } }
+      }
+      if (endpoint === 'session/projections') {
+        const sid = payload.args?.request?.sessionId as 'session-a' | 'session-b'
+        projectionReads[sid] += 1
+        return {
+          ok: true,
+          value: {
+            kind: 'sequenced',
+            asOfSeq: projectionReads[sid],
+            values: { agentTeam: { enabled: sid === 'session-a' ? teamEnabledA : false, tasks: [] } },
+          },
+        }
+      }
+      if (endpoint === 'agentTeams/setEnabled' && payload.args?.agentId === 'session-a') {
+        teamEnabledA = payload.args.enabled === true
+        return { ok: true, value: undefined }
+      }
+      return { ok: true, value: undefined }
+    })
+    const gateway = new RemoteTypertGateway({ rpc } as unknown as RemoteClientCore, undefined, undefined, false, new RemoteSessionHistoryCache())
+    const signal = new AbortController().signal
+
+    await expect(gateway.dispatch('session/projections', { args: { request: { sessionId: 'session-a' } } }, signal))
+      .resolves.toMatchObject({ ok: true, value: { values: { agentTeam: { enabled: false, tasks: [] } } } })
+    await expect(gateway.dispatch('session/projections', { args: { request: { sessionId: 'session-b' } } }, signal))
+      .resolves.toMatchObject({ ok: true, value: { values: { agentTeam: { enabled: false, tasks: [] } } } })
+    // Cached hit for session-a before mutation.
+    await gateway.dispatch('session/projections', { args: { request: { sessionId: 'session-a' } } }, signal)
+    expect(projectionReads['session-a']).toBe(1)
+
+    await expect(gateway.dispatch('agentTeams/setEnabled', { args: { agentId: 'session-a', enabled: true } }, signal))
+      .resolves.toEqual({ ok: true, value: undefined })
+
+    // Only session-a is invalidated; session-b remains cached.
+    await expect(gateway.dispatch('session/projections', { args: { request: { sessionId: 'session-a' } } }, signal))
+      .resolves.toMatchObject({ ok: true, value: { values: { agentTeam: { enabled: true, tasks: [] } } } })
+    await gateway.dispatch('session/projections', { args: { request: { sessionId: 'session-b' } } }, signal)
+    expect(projectionReads['session-a']).toBe(2)
+    expect(projectionReads['session-b']).toBe(1)
   })
 })

@@ -31,6 +31,25 @@ const lockPath = (directory: string) => join(directory, 'server-credentials.json
 const holderPath = (directory: string, pid: number, suffix: string) => `${lockPath(directory)}.holder-${pid}-${suffix}`
 
 describe('credential refresh process lock', () => {
+  it('preserves a previous generation across storage migration without adding files to v1 role directories', async () => {
+    const home = await directory()
+    const scope = '0123456789abcdef01234567'
+    const hostDir = join(home, 'remote', 'servers', scope, 'host')
+    await mkdir(hostDir, { recursive: true })
+    const oldPath = join(hostDir, 'authorization-generation.json')
+    await writeFile(oldPath, JSON.stringify('previous-generation'), { mode: 0o600 })
+    const store = new ServerCredentialStore(hostDir)
+    expect(await store.authorizationGeneration()).toBe('previous-generation')
+    await store.clear()
+    const generation = await store.authorizationGeneration()
+    expect(generation).toEqual(expect.any(String))
+    expect(generation).not.toBe('previous-generation')
+    expect(await readdir(hostDir)).toEqual(['server-credentials.json.refresh-lock'])
+    const renamed = join(home, 'ds-harness-remote', 'servers', scope)
+    expect(await new ServerCredentialStore(join(renamed, 'host')).authorizationGeneration()).toBe(generation)
+    expect(await new ServerCredentialStore(join(renamed, 'client')).authorizationGeneration()).toBeUndefined()
+  })
+
   it('allows only one process to consume the same expired credential', async () => {
     const path = await directory()
     const entry = join(path, 'store.mjs')
@@ -76,7 +95,7 @@ describe('credential refresh process lock', () => {
     await expect(readFile(lock, 'utf8')).resolves.toBe(legacy)
   })
 
-  it.each(['EEXIST', 'EPERM'])('reports a directory lock when link returns %s', async code => {
+  it.each(['EEXIST', 'EPERM', 'EACCES'])('reports a directory lock when link returns %s', async code => {
     const path = await directory()
     const lock = lockPath(path)
     await mkdir(lock)
@@ -88,6 +107,41 @@ describe('credential refresh process lock', () => {
     await expect(assertRefreshQueueIdle(path)).rejects.toMatchObject(expected)
     expect(operation).not.toHaveBeenCalled()
     await expect(readdir(lock)).resolves.toEqual(['legacy-owner'])
+  })
+
+  it.each(['EPERM', 'EACCES'])('treats %s on existing queue markers as contention instead of unsupported hard links', async code => {
+    const root = await directory()
+    const home = join(root, 'home')
+    const hostDir = join(home, 'ds-harness-remote', 'servers', '0123456789abcdef01234567', 'host')
+    const gate = join(home, '.ds-harness-remote-migration', 'credential-refresh-gate')
+    await mkdir(hostDir, { recursive: true })
+    await mkdir(join(home, '.ds-harness-remote-migration'), { recursive: true })
+    await writeFile(gate, marker)
+    await writeFile(lockPath(hostDir), marker)
+
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+    vi.mocked(link).mockImplementation(async (existingPath, newPath) => {
+      const target = String(newPath)
+      if (target === gate || target === lockPath(hostDir)) {
+        throw Object.assign(new Error('existing marker target denied'), { code })
+      }
+      return actual.link(existingPath, newPath)
+    })
+
+    const operation = vi.fn(async () => 'refreshed')
+    await expect(new ServerCredentialStore(hostDir).withRefreshLock(operation)).resolves.toBe('refreshed')
+    expect(operation).toHaveBeenCalledOnce()
+  })
+
+  it.each(['EPERM', 'EACCES'])('reports unsupported hard links when %s occurs on a missing lock target', async code => {
+    const path = await directory()
+    vi.mocked(link).mockRejectedValueOnce(Object.assign(new Error('hard links blocked'), { code }))
+    const operation = vi.fn()
+    await expect(new ServerCredentialStore(path).withRefreshLock(operation)).rejects.toMatchObject({
+      code: 'SERVER_CREDENTIALS_LOCK_UNSUPPORTED',
+      message: expect.stringContaining('hard link'),
+    })
+    expect(operation).not.toHaveBeenCalled()
   })
 
   it('recovers a lock after its owner process exits during refresh', async () => {

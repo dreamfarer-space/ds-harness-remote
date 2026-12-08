@@ -224,7 +224,7 @@ describe('AcpVirtualHarness', () => {
   })
 
   it('deduplicates concurrent ACP history hydration across backends and reuses cached history across workspace switches', async () => {
-    await runScenarios((['claude', 'hermes', 'opencode', 'pi'] as const).map(backend => ({ name: backend, run: async () => {
+    await runScenarios((['claude', 'hermes', 'kimi', 'opencode', 'pi'] as const).map(backend => ({ name: backend, run: async () => {
       const event = { type: 'event', event: { type: 'user/message', seq: 0, time: 1, data: { content: [{ type: 'text', text: 'Cached project prompt' }] } } }
       let resolveHistory!: (value: unknown[]) => void
       const client = {
@@ -372,28 +372,35 @@ describe('AcpVirtualHarness', () => {
     } finally { await target.close() }
   })
 
-  it('passes images and exposes attachments in Hermes sessions', async () => {
-    const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII='
-    let onFrame: ((frame: AgentAcpFrameData) => void) | undefined
-    const client = {
-      ...fakeAcp(),
-      createSession: vi.fn(async (cwd: string) => ({ sessionId: 'hermes_1', cwd })),
-      prompt: vi.fn(async () => ({})),
-      openStream: vi.fn(async (_id: string, handler: (frame: AgentAcpFrameData) => void) => { onFrame = handler; return { close: async () => undefined } }),
-    }
-    const target = new AcpVirtualHarness(client, { deviceId: 'host', name: 'Host' }, 'hermes')
-    const signal = new AbortController().signal
-    try {
-      const workspace = await target.selectOrCreateWorkspace('/test')
-      await target.dispatch('session/create', { args: { request: { workspaceId: workspace.workspaceId } } }, signal)
-      expect(await target.dispatch('session/prompt', { args: { request: { sessionId: 'hermes:hermes_1', content: [{ type: 'image', mediaType: 'image/png', data }] } } }, signal)).toMatchObject({ ok: true })
-      expect(client.prompt).toHaveBeenCalledWith('hermes_1', '', signal, [{ type: 'image', mimeType: 'image/png', data }], 'hermes')
-      const history = await target.dispatch('session/history', { args: { request: { sessionId: 'hermes:hermes_1' } } }, signal) as any
-      const image = history.value.records.find((entry: any) => entry.event.type === 'user/message').event.data.content[0]
-      expect(image).toMatchObject({ type: 'image', attachment: { mediaType: 'image/png', width: 1, height: 1 } })
-      expect(await target.dispatch('session/attachment', { args: { request: { sessionId: 'hermes:hermes_1', attachmentId: image.attachment.attachmentId } } }, signal)).toMatchObject({ ok: true, value: { data } })
-      onFrame!({ frame: { method: 'session/update', params: { sessionId: 'hermes_1', update: { sessionUpdate: 'prompt_completed' } } } } as AgentAcpFrameData)
-    } finally { await target.close() }
+  it('passes images and exposes attachments in Hermes and Kimi sessions', async () => {
+    await runScenarios((['hermes', 'kimi'] as const).map(backend => ({
+      name: backend,
+      run: async () => {
+        const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII='
+        let onFrame: ((frame: AgentAcpFrameData) => void) | undefined
+        const nativeSessionId = `${backend}_1`
+        const publicSessionId = `${backend}:${nativeSessionId}`
+        const client = {
+          ...fakeAcp(),
+          createSession: vi.fn(async (cwd: string) => ({ sessionId: nativeSessionId, cwd })),
+          prompt: vi.fn(async () => ({})),
+          openStream: vi.fn(async (_id: string, handler: (frame: AgentAcpFrameData) => void) => { onFrame = handler; return { close: async () => undefined } }),
+        }
+        const target = new AcpVirtualHarness(client, { deviceId: 'host', name: 'Host' }, backend)
+        const signal = new AbortController().signal
+        try {
+          const workspace = await target.selectOrCreateWorkspace('/test')
+          await target.dispatch('session/create', { args: { request: { workspaceId: workspace.workspaceId } } }, signal)
+          expect(await target.dispatch('session/prompt', { args: { request: { sessionId: publicSessionId, content: [{ type: 'image', mediaType: 'image/png', data }] } } }, signal)).toMatchObject({ ok: true })
+          expect(client.prompt).toHaveBeenCalledWith(nativeSessionId, '', signal, [{ type: 'image', mimeType: 'image/png', data }], backend)
+          const history = await target.dispatch('session/history', { args: { request: { sessionId: publicSessionId } } }, signal) as any
+          const image = history.value.records.find((entry: any) => entry.event.type === 'user/message').event.data.content[0]
+          expect(image).toMatchObject({ type: 'image', attachment: { mediaType: 'image/png', width: 1, height: 1 } })
+          expect(await target.dispatch('session/attachment', { args: { request: { sessionId: publicSessionId, attachmentId: image.attachment.attachmentId } } }, signal)).toMatchObject({ ok: true, value: { data } })
+          onFrame!({ frame: { method: 'session/update', params: { sessionId: nativeSessionId, update: { sessionUpdate: 'prompt_completed' } } } } as AgentAcpFrameData)
+        } finally { await target.close() }
+      },
+    })))
   })
 
   it('delegates unprojected global surfaces to the Host gateway', async () => {
@@ -1855,11 +1862,101 @@ describe('AcpVirtualHarness', () => {
           }
         },
       },
+      {
+        name: 'hydrates paginated Host history incrementally on session/page and session/attachment without caching partial pages as complete',
+        run: async () => {
+          const olderEvents = [
+            { type: 'event', event: { type: 'turn/start', seq: 0, time: 1, data: { turn: 1 } } },
+            {
+              type: 'event',
+              event: {
+                type: 'user/message',
+                seq: 1,
+                time: 2,
+                data: {
+                  id: 'u-old',
+                  role: 'user',
+                  content: [
+                    { type: 'text', text: 'older' },
+                    { type: 'image', attachment: { attachmentId: 'agy-image:old-1', mediaType: 'image/png', bytes: 3 }, data: 'AQID' },
+                  ],
+                  source: { kind: 'user' },
+                },
+              },
+            },
+            { type: 'event', event: { type: 'turn/end', seq: 2, time: 3, data: { turn: 1, reason: { kind: 'completed' } } } },
+          ]
+          const newerEvents = [
+            { type: 'event', event: { type: 'turn/start', seq: 3, time: 4, data: { turn: 2 } } },
+            {
+              type: 'event',
+              event: {
+                type: 'user/message',
+                seq: 4,
+                time: 5,
+                data: { id: 'u-new', role: 'user', content: [{ type: 'text', text: 'newer' }], source: { kind: 'user' } },
+              },
+            },
+            { type: 'event', event: { type: 'turn/end', seq: 5, time: 6, data: { turn: 2, reason: { kind: 'completed' } } } },
+          ]
+          const loadSessionDetails = vi.fn(async (_sid: string, _backend?: string, _signal?: AbortSignal, options?: { beforeSeq?: number; maxMessages?: number }) => {
+            if (options?.beforeSeq === undefined) {
+              return { events: newerEvents, hasMore: true, oldestSeq: 3 }
+            }
+            return { events: olderEvents, hasMore: false, oldestSeq: 0 }
+          })
+          const cache = new AcpSessionHistoryCache()
+          const client = {
+            ...fakeAcp(),
+            supportsHistoryPagination: () => true,
+            loadSessionDetails,
+          }
+          const target = new AcpVirtualHarness(client, { deviceId: 'host-1', name: 'Host' }, 'antigravity', undefined, cache)
+          const signal = new AbortController().signal
+          try {
+            const workspace = await target.selectOrCreateWorkspace('/paged-agy')
+            const sessionId = workspace.sessionIds[0]!
+
+            const page1 = await target.dispatch('session/history', { args: { request: { sessionId, maxMessages: 60 } } }, signal)
+            expect(page1.ok).toBe(true)
+            if (!page1.ok) throw new Error('history page 1 failed')
+            expect((page1.value as { hasMore: boolean; records: Array<{ event: { seq: number } }> }).hasMore).toBe(true)
+            expect((page1.value as { records: Array<{ event: { seq: number } }> }).records.map(r => r.event.seq)).toEqual([3, 4, 5])
+            expect(loadSessionDetails).toHaveBeenCalledWith(sessionId, 'antigravity', undefined, { maxMessages: 60 })
+            // Partial Host page must not be treated as a complete full-session cache.
+            expect(cache.getFresh(sessionId)).toBeUndefined()
+
+            const page2 = await target.dispatch('session/page', { args: { request: { sessionId, beforeSeq: 3, maxMessages: 60 } } }, signal)
+            expect(page2.ok).toBe(true)
+            if (!page2.ok) throw new Error('session/page 2 failed')
+            expect((page2.value as { hasMore: boolean; records: Array<{ event: { seq: number } }> }).hasMore).toBe(false)
+            expect((page2.value as { records: Array<{ event: { seq: number } }> }).records.map(r => r.event.seq)).toEqual([0, 1, 2])
+            expect(loadSessionDetails).toHaveBeenLastCalledWith(sessionId, 'antigravity', undefined, { beforeSeq: 3, maxMessages: 60 })
+
+            // Cross-page attachment lookup walks older pages when attachment is not on the first page.
+            const target2 = new AcpVirtualHarness(
+              { ...fakeAcp(), supportsHistoryPagination: () => true, loadSessionDetails },
+              { deviceId: 'host-1', name: 'Host' },
+              'antigravity',
+            )
+            try {
+              const ws2 = await target2.selectOrCreateWorkspace('/paged-agy-2')
+              const sid2 = ws2.sessionIds[0]!
+              const att = await target2.dispatch('session/attachment', { args: { request: { sessionId: sid2, attachmentId: 'agy-image:old-1' } } }, signal)
+              expect(att).toMatchObject({ ok: true, value: { data: 'AQID' } })
+            } finally {
+              await target2.close()
+            }
+          } finally {
+            await target.close()
+          }
+        },
+      },
     ])
   })
 })
 
-it.each(['claude', 'hermes'] as const)('%s routes direct files and terminal streams through ACP tools', async backend => {
+it.each(['claude', 'hermes', 'kimi'] as const)('%s routes direct files and terminal streams through ACP tools', async backend => {
   const client = { ...fakeAcp(), workspaceToolCall: vi.fn(async () => ({ entries: [] })) }
   const target = new AcpVirtualHarness(client, { deviceId: 'host', name: 'Host' }, backend)
   const signal = new AbortController().signal

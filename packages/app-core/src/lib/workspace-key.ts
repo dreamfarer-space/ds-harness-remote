@@ -157,24 +157,40 @@ export async function loadAcpDirectoryCatalog(spec: {
   const sessions = new Map<string, RemoteSession>()
   let hasPinnedField = false
   const pinnedSessionIds = new Set<string>()
-  for (const [key, workspace] of workspaces) {
-    const isWarm = workspace.path === spec.warmPath || key === warmKey
-    let result: unknown
-    try {
-      result = await spec.client.call('dsh/sessionList', {
-        backend: spec.backend,
-        path: workspace.path,
-        limit: 100,
-        prewarm: isWarm,
-      })
-    } catch (error) {
-      // Keep stale remembered directories selectable for deletion instead of breaking the whole backend catalog.
-      if (!isWarm && isMissingHostDirectoryError(error)) {
-        workspaces.set(key, { ...workspace, sessionIds: [] })
-        continue
+  const entries = [...workspaces]
+  const results: Array<{ value?: unknown; missing?: true }> = new Array(entries.length)
+  let next = 0
+  let failed = false
+  await Promise.all(Array.from({ length: Math.min(4, entries.length) }, async () => {
+    while (!failed) {
+      const index = next++
+      if (index >= entries.length) return
+      const [key, workspace] = entries[index]!
+      const isWarm = workspace.path === spec.warmPath || key === warmKey
+      try {
+        results[index] = { value: await spec.client.call('dsh/sessionList', {
+          backend: spec.backend,
+          path: workspace.path,
+          limit: 100,
+          prewarm: isWarm,
+        }) }
+      } catch (error) {
+        // Keep stale remembered directories selectable for deletion.
+        if (!isWarm && isMissingHostDirectoryError(error)) {
+          results[index] = { missing: true }
+          continue
+        }
+        failed = true
+        throw error
       }
-      throw error
     }
+  }))
+  for (const [index, [key, workspace]] of entries.entries()) {
+    if (results[index]?.missing) {
+      workspaces.set(key, { ...workspace, sessionIds: [] })
+      continue
+    }
+    const result = results[index]?.value
     if (!isObjectRecord(result) || !Array.isArray(result.items)) {
       throw new Error(`Invalid ${spec.label} session catalog.`)
     }
@@ -208,7 +224,7 @@ export async function loadAcpDirectoryCatalog(spec: {
 
 /** Shared ACP catalog merge preserving active turns/blank sessions while enforcing deleted workspace suppression. */
 export function mergeAcpDirectoryCatalog(spec: {
-  backend: Exclude<AcpManagedBackend, 'cursor'>
+  backend: AcpManagedBackend
   catalog: { workspaces: WorkspaceView[]; sessions: RemoteSession[]; pinnedSessionIds?: string[] }
   workspaces: WorkspaceView[]
   sessions: RemoteSession[]
@@ -223,7 +239,21 @@ export function mergeAcpDirectoryCatalog(spec: {
   )
   for (const session of spec.catalog.sessions) {
     const previous = byId.get(session.sessionId)
-    byId.set(session.sessionId, { ...previous, ...session, running: previous?.running ?? false })
+    const merged: RemoteSession = { ...previous, ...session, running: previous?.running ?? false }
+    // Catalog rows carry their own projection snapshot; key-wise merge keeps
+    // live-only keys (usage_update contextPressure, inbox state) that the
+    // catalog summary never includes instead of wiping them wholesale.
+    if (previous?.projections !== undefined && session.projections !== undefined) {
+      const values = {
+        ...previous.projections?.values,
+        ...session.projections?.values,
+      }
+      // A persisted catalog row is the Host's signal that a pending OpenCode
+      // session is durable; the marker is client-local and never echoed back.
+      if ('pendingCatalog' in values) values.pendingCatalog = undefined
+      merged.projections = { values }
+    }
+    byId.set(session.sessionId, merged)
   }
   const roots = new Map(spec.workspaces.filter(item => item.backend === spec.backend).map(item => [item.workspaceId, item]))
   for (const workspace of spec.catalog.workspaces) {

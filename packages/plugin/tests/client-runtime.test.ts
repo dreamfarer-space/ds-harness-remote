@@ -22,7 +22,10 @@ import { AcpVirtualHarness } from '../src/acp/virtual-harness.js'
 import { CodexVirtualHarness, paginateCodexNativeHistory, projectCodexNativeHistory } from '../src/codex/virtual-harness.js'
 import { IdentityStore } from '../src/identity-store.js'
 import type { SafeLogger } from '../src/logging.js'
-import type { ClientServerApi } from '../src/server-api.js'
+import { ClientServerApi, ServerApiError } from '../src/server-api.js'
+import { ServerCredentialStore } from '../src/server-credentials.js'
+import { HostServerConnection } from '../src/server-connection.js'
+import { HostPluginRuntime } from '../src/service.js'
 
 const directories: string[] = []
 
@@ -49,6 +52,48 @@ describe('ClientModeRuntime Host account control', () => {
       expect(create).not.toHaveBeenCalled()
       expect(server.authenticate).not.toHaveBeenCalled()
     } finally { await runtime.close() }
+  })
+
+  it('logs the real error code instead of INTERNAL_ERROR when pollClientOAuthQrLogin fails', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'remote-qr-login-log-'))
+    directories.push(directory)
+    const log = logger()
+    const hostOnlyRuntime = new ClientModeRuntime(
+      config(),
+      new IdentityStore({ directory }),
+      { bindIdentity: vi.fn(), pollOAuthQrLogin: vi.fn() } as unknown as ClientServerApi,
+      gatewayWithCarrier(),
+      log,
+      { hostStatus: () => ({ pairingHostOnly: true }) } as HostAuthorizationControl,
+    )
+    await hostOnlyRuntime.start()
+    try {
+      await expect(hostOnlyRuntime.pollClientOAuthQrLogin('qr-session-123456789012')).rejects.toMatchObject({
+        code: 'DEVICE_SCOPE_REQUIRED',
+      })
+      expect(log.warn).toHaveBeenCalledWith('Client QR login failed', { code: 'DEVICE_SCOPE_REQUIRED' })
+    } finally { await hostOnlyRuntime.close() }
+
+    const serverDirectory = await mkdtemp(join(tmpdir(), 'remote-qr-login-server-'))
+    directories.push(serverDirectory)
+    const serverErrorLog = logger()
+    const pollOAuthQrLogin = vi.fn(async () => {
+      throw new ServerApiError('OAUTH_PROVIDER_UNAVAILABLE', 'unavailable', false)
+    })
+    const serverErrorRuntime = new ClientModeRuntime(
+      config(),
+      new IdentityStore({ directory: serverDirectory }),
+      { bindIdentity: vi.fn(), pollOAuthQrLogin } as unknown as ClientServerApi,
+      gatewayWithCarrier(),
+      serverErrorLog,
+    )
+    await serverErrorRuntime.start()
+    try {
+      await expect(serverErrorRuntime.pollClientOAuthQrLogin('qr-session-123456789012')).rejects.toMatchObject({
+        code: 'OAUTH_PROVIDER_UNAVAILABLE',
+      })
+      expect(serverErrorLog.warn).toHaveBeenCalledWith('Client QR login failed', { code: 'OAUTH_PROVIDER_UNAVAILABLE' })
+    } finally { await serverErrorRuntime.close() }
   })
 
   it('reuses the prepared device connection for tools without replacing or closing it', async () => {
@@ -150,7 +195,7 @@ describe('ClientModeRuntime Host account control', () => {
       onmessage?: (event: { data: string }) => void
       onclose?: (event: { code: number; reason: string }) => void
       readonly id = `connection-${sockets.length + 1}`
-      constructor() { sockets.push(this); queueMicrotask(() => { this.readyState = 1; this.onopen?.() }) }
+      constructor(readonly url: string) { sockets.push(this); queueMicrotask(() => { this.readyState = 1; this.onopen?.() }) }
       receive(type: Parameters<typeof createControlFrame>[0], payload: unknown) {
         queueMicrotask(() => this.onmessage?.({ data: JSON.stringify(createControlFrame(type, payload)) }))
       }
@@ -185,9 +230,13 @@ describe('ClientModeRuntime Host account control', () => {
       loadOrCreate: async () => identity, trustedPeer: () => undefined,
       trustPeer: async (input: unknown) => ({ ...input as object, trustedAt: 1, fingerprint: 'HOST' }),
     } as unknown as IdentityStore
-    const server = { baseUrl: 'https://remote.test', bindIdentity() {}, listDevices: async () => [host],
-      deviceFor: async () => host, presenceFor: async () => ({ online: true }),
-      authenticate: async () => ({ accessToken: 'test-token' }), turnCredentials: async () => [],
+    const primary = 'https://test-dsh.r2049.cn'
+    const pro = 'https://test-pro.r2049.cn'
+    const discoverPeerGateway = vi.fn().mockResolvedValueOnce(pro).mockResolvedValueOnce(primary)
+    const turnCredentials = vi.fn(async () => [])
+    const server = { baseUrl: primary, bindIdentity() {}, listDevices: async () => [host],
+      deviceFor: async () => host, presenceFor: async () => ({ online: true }), discoverPeerGateway,
+      authenticate: async () => ({ accessToken: 'test-token' }), turnCredentials,
     } as unknown as ClientServerApi
     vi.spyOn(RemoteClientCore.prototype, 'rpc').mockResolvedValue({ capabilities: ['harness.remote.v3'] })
     const runtime = new ClientModeRuntime(config(), identities, server, gateway(), logger(), undefined,
@@ -198,7 +247,13 @@ describe('ClientModeRuntime Host account control', () => {
       const connecting = (runtime as unknown as { connect(id: string): Promise<{ client: RemoteClientCore }> }).connect('host-1')
       await vi.advanceTimersByTimeAsync(41000)
       connected = await connecting
-      expect(sockets).toHaveLength(3)
+      expect(sockets.map(socket => socket.url)).toEqual(Array(3).fill('wss://test-pro.r2049.cn/ws/v1/connect'))
+      for (const socket of sockets) {
+        const hello = socket.sent.find(frame => frame.type === 'hello')
+        expect(hello?.payload).toMatchObject({ role: 'client',
+          capabilities: expect.arrayContaining(['gateway.discovery.v1', 'transport.turn', 'transport.relay']) })
+      }
+      expect(turnCredentials).toHaveBeenCalledWith('connection-2', pro)
       expect(sockets.map(socket => socket.sent.find(frame => frame.type === 'connect.request')?.payload.preferredTransports)).toEqual([
         ['lan', 'p2p', 'relay'], ['turn', 'relay'], ['relay'],
       ])
@@ -221,6 +276,9 @@ describe('ClientModeRuntime Host account control', () => {
       const background = state.connection.connect('host-1', undefined, { background: true })
       await vi.advanceTimersByTimeAsync(41000)
       const candidate = await background
+      expect(discoverPeerGateway.mock.calls.map(([target]) => target)).toEqual(['host-1', 'host-1'])
+      expect(sockets.slice(3).map(socket => socket.url)).toEqual(Array(3).fill('wss://test-dsh.r2049.cn/ws/v1/connect'))
+      expect(turnCredentials).toHaveBeenCalledWith('connection-5', primary)
       expect(state.connectionProgress).toBe(progress)
       expect(state.connectionProgressRun).toBe(run)
       expect(state.connected).toBe(connected)
@@ -243,7 +301,6 @@ describe('ClientModeRuntime Host account control', () => {
           run: () => {
             expect(remoteHostFeatures()).toEqual({
               commandList: false,
-              fileViewer: false,
               terminal: false,
 
               remoteGateway: false,
@@ -275,7 +332,6 @@ describe('ClientModeRuntime Host account control', () => {
             }
             await expect(probeRemoteHostFeatures(alphaClient as never, '0.3.15')).resolves.toEqual({
               commandList: true,
-              fileViewer: false,
               terminal: false,
 
               remoteGateway: true,
@@ -292,7 +348,6 @@ describe('ClientModeRuntime Host account control', () => {
             })
             await expect(probeRemoteHostFeatures(alphaClient as never, '0.4.11')).resolves.toEqual({
               commandList: true,
-              fileViewer: false,
               terminal: false,
 
               remoteGateway: true,
@@ -310,7 +365,6 @@ describe('ClientModeRuntime Host account control', () => {
             })
             await expect(probeRemoteHostFeatures(alphaClient as never, '0.4.19')).resolves.toEqual({
               commandList: false,
-              fileViewer: false,
               terminal: false,
 
               remoteGateway: false,
@@ -485,7 +539,7 @@ describe('ClientModeRuntime Host account control', () => {
         trustedAt: 1,
       },
       transport: {},
-      features: { commandList: true, fileViewer: true, remoteGateway: true, codex: false },
+      features: { commandList: true, remoteGateway: true, codex: false },
     }
 
     await expect(runtime.openRemoteWorkspace('host-device-1', '/srv/project')).resolves.toMatchObject({
@@ -758,7 +812,7 @@ describe('ClientModeRuntime Host account control', () => {
         deviceId: 'host-device-1', name: 'Workstation', platform: 'linux', publicKey: 'peer-key', fingerprint: 'PEER', trustedAt: 1,
       },
       transport: {},
-      features: { commandList: true, fileViewer: false, remoteGateway: false, codex: false },
+      features: { commandList: true, remoteGateway: false, codex: false },
     }
     const signal = new AbortController().signal
 
@@ -843,7 +897,7 @@ describe('ClientModeRuntime Host account control', () => {
               trustedAt: 1,
             },
             transport: {},
-            features: { commandList: false, fileViewer: false, remoteGateway: false, codex: true },
+            features: { commandList: false, remoteGateway: false, codex: true },
           }
         }
         const streamId = `stream-${row.name}`
@@ -922,7 +976,7 @@ describe('ClientModeRuntime Host account control', () => {
         deviceId: 'host-device-1', name: 'Workstation', platform: 'linux', publicKey: 'peer-key', fingerprint: 'PEER', trustedAt: 1,
       },
       transport: {},
-      features: { commandList: false, fileViewer: false, remoteGateway: false, codex: true },
+      features: { commandList: false, remoteGateway: false, codex: true },
     }
 
     await expect(runtime.createCodexWorkspace('host-device-1', '/srv/project')).resolves.toMatchObject({
@@ -1011,7 +1065,7 @@ describe('ClientModeRuntime Host account control', () => {
         deviceId: 'host-device-1', name: 'Workstation', platform: 'linux', publicKey: 'peer-key', fingerprint: 'PEER', trustedAt: 1,
       },
       transport: {},
-      features: { commandList: true, fileViewer: false, remoteGateway: true, codex: false },
+      features: { commandList: true, remoteGateway: true, codex: false },
     }
 
     await expect(runtime.listRemoteDirectory('host-device-1', '/srv')).resolves.toMatchObject({ path: '/srv' })
@@ -1086,7 +1140,6 @@ describe('ClientModeRuntime Host account control', () => {
               transport: {},
               features: {
                 commandList: true,
-                fileViewer: false,
 
                 remoteGateway: false,
                 codex: false,
@@ -1099,7 +1152,6 @@ describe('ClientModeRuntime Host account control', () => {
               transport: {},
               features: {
                 commandList: true,
-                fileViewer: false,
 
                 remoteGateway: true,
                 codex: false,
@@ -1162,7 +1214,6 @@ describe('ClientModeRuntime Host account control', () => {
               transport: {},
               features: {
                 commandList: true,
-                fileViewer: false,
 
                 remoteGateway: true,
                 sessionFormat: 3,
@@ -1223,7 +1274,6 @@ describe('ClientModeRuntime Host account control', () => {
               transport: {},
               features: {
                 commandList: true,
-                fileViewer: false,
 
                 remoteGateway: false,
                 codex: false,
@@ -1285,7 +1335,6 @@ describe('ClientModeRuntime Host account control', () => {
               transport: {},
               features: {
                 commandList: true,
-                fileViewer: false,
 
                 remoteGateway: true,
                 codex: false,
@@ -1390,7 +1439,7 @@ describe('ClientModeRuntime Host account control', () => {
     }, signal)).resolves.toMatchObject({ ok: true })
     expect(host.authorizeHostWithAccount).toHaveBeenLastCalledWith('host@example.com', 'correct horse battery staple', verification)
     await expect(handler?.('host.authorization.set', { enabled: true }, signal)).resolves.toMatchObject({ ok: true })
-    expect(host.authorizeHostAsOwned).toHaveBeenCalledWith('client-access-token', 'owner@example.com')
+    expect(host.authorizeHostAsOwned).toHaveBeenCalledWith('client-access-token', 'owner@example.com', expect.objectContaining({ refresh: expect.any(Function) }))
     await expect(handler?.('host.authorization.set', { enabled: false }, signal)).resolves.toMatchObject({ ok: true })
     expect(host.clearHostAuthorization).toHaveBeenCalledOnce()
 
@@ -1398,14 +1447,65 @@ describe('ClientModeRuntime Host account control', () => {
     await runtime.close()
   })
 
+  it.each(['same Client', 'replacement Client'])('repairs an expired Host at startup with the current authorization (%s)', async scenario => {
+    const directory = await mkdtemp(join(tmpdir(), 'dsh-startup-expired-host-'))
+    directories.push(directory)
+    const settings = config()
+    const url = settings.serverUrl!
+    const hostIds = new IdentityStore({ directory: join(directory, 'host') })
+    const clientIds = new IdentityStore({ directory: join(directory, 'client'), role: 'client' })
+    const hostId = await hostIds.loadOrCreate('Host')
+    const clientId = await clientIds.loadOrCreate('Client')
+    const hostStore = new ServerCredentialStore(hostIds.directory)
+    const clientStore = new ServerCredentialStore(clientIds.directory)
+    const now = Date.now()
+    const tokens = { accessToken: 'renewed-host-access', refreshToken: 'renewed-host-refresh',
+      accessTokenExpiresAt: now + 600_000, refreshTokenExpiresAt: now + 86_400_000 }
+    await hostStore.save({ ...tokens, serverUrl: url, deviceId: hostId.deviceId, authorizationMethod: 'owned_device',
+      accessToken: 'expired-host-access', refreshToken: 'expired-host-refresh', accessTokenExpiresAt: now - 2, refreshTokenExpiresAt: now - 1 })
+    const clientCredentials = await clientStore.save({ ...tokens, serverUrl: url, deviceId: clientId.deviceId, authorizationMethod: 'account',
+      account: 'owner@example.com', accessToken: 'persisted-client-access', refreshToken: 'persisted-client-refresh' })
+    let release!: () => void
+    const pending = new Promise<void>(resolve => { release = resolve })
+    const fetcher = vi.fn<typeof fetch>(async () => { await pending; return Response.json(tokens) })
+    vi.stubGlobal('fetch', fetcher)
+    const startControl = vi.spyOn(HostServerConnection.prototype, 'start').mockImplementation(() => {})
+    const host = new HostPluginRuntime(settings, hostIds, logger())
+    const client = new ClientModeRuntime(settings, clientIds, new ClientServerApi(url, clientStore, fetcher), gateway(), logger(), host)
+    try {
+      await host.start()
+      expect(host.hostStatus().accountRequired).toBe(false)
+      const starting = client.start()
+      await vi.waitFor(() => expect(fetcher).toHaveBeenCalledOnce())
+      let activeClient = clientCredentials
+      if (scenario === 'replacement Client') {
+        activeClient = await clientStore.save({ ...clientCredentials, account: 'replacement@example.com',
+          accessToken: 'replacement-client-access', refreshToken: 'replacement-client-refresh' })
+        await client.syncIdentityIfStarted({ reload: true })
+      }
+      const concurrent = client.authorizeHostByDefault()
+      release()
+      await Promise.all([starting, concurrent])
+      expect(fetcher).toHaveBeenCalledWith(url + '/api/v1/devices/register-owned-role', expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: 'Bearer ' + activeClient.accessToken }),
+      }))
+      expect(await hostStore.load(url, hostId.deviceId)).toMatchObject({ ...tokens, account: activeClient.account })
+      expect(await clientStore.load(url, clientId.deviceId)).toEqual(activeClient)
+      await client.authorizeHostByDefault()
+      expect(fetcher).toHaveBeenCalledTimes(scenario === 'same Client' ? 1 : 2)
+    } finally {
+      release()
+      await client.close()
+      await host.close()
+      startControl.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('re-authorizes a Host whose stored credential the Server no longer accepts', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'dsh-client-host-repair-'))
     directories.push(directory)
-    // The Server revoked the token family, but this process still holds the
-    // credential in memory and the file is still on disk, so both local checks
-    // keep claiming the Host is authorized while every credential_refresh fails
-    // with AUTH_INVALID. Signing in again must repair the Host instead of
-    // silently skipping it until the process restarts.
+    // A Server rejection takes precedence over the cached and on-disk Host authorization.
     const host = {
       hostStatus: vi.fn(() => ({
         configured: true,
@@ -1437,12 +1537,14 @@ describe('ClientModeRuntime Host account control', () => {
       host,
     )
     await runtime.start()
-    expect(host.authorizeHostAsOwned).not.toHaveBeenCalled()
+    expect(host.authorizeHostAsOwned).toHaveBeenCalledOnce()
+    host.authorizeHostAsOwned.mockClear()
+    authenticate.mockClear()
 
     await runtime.pollClientOAuthQrLogin('qr-session-identifier-0001')
 
     expect(authenticate).toHaveBeenCalledOnce()
-    expect(host.authorizeHostAsOwned).toHaveBeenCalledWith('fresh-access-token', 'owner@example.com')
+    expect(host.authorizeHostAsOwned).toHaveBeenCalledWith('fresh-access-token', 'owner@example.com', expect.objectContaining({ refresh: expect.any(Function) }))
     await runtime.close()
   })
 
@@ -1573,7 +1675,7 @@ describe('ClientModeRuntime Host account control', () => {
         expect(hosts.every(host => identities.trustedPeer(host.deviceId)?.publicKey === identityKey)).toBe(true)
       } finally { await runtime.close() }
     } })), cleanupScenario1)
-  })
+  }, 20000)
 
   it('cancels queued discovery without starting another page or pinning late identities', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'dsh-directory-cancel-'))
@@ -1741,6 +1843,46 @@ describe('ClientModeRuntime Host account control', () => {
       )
     } finally {
       spy.mockRestore()
+      await runtime.close()
+    }
+  })
+
+  it('respects in-process setHostControlEnabled updates in authorizeHostByDefault', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'dsh-client-host-control-'))
+    directories.push(directory)
+    const authenticate = vi.fn(async () => ({ accessToken: 'client-access-token', account: 'user@example.com' }))
+    const authorizeHostAsOwned = vi.fn(async () => ({ method: 'owned_device' }))
+    const host = {
+      hostStatus: vi.fn(() => ({
+        configured: true,
+        online: false,
+        reconnecting: false,
+        authorized: false,
+        accountRequired: false,
+      })),
+      hasStoredAuthorization: vi.fn(async () => false),
+      authorizeHostAsOwned,
+    } as unknown as HostAuthorizationControl
+    const runtime = new ClientModeRuntime(
+      { ...config(), hostControl: { enabled: true } },
+      new IdentityStore({ directory }),
+      { bindIdentity: vi.fn(), authenticate } as unknown as ClientServerApi,
+      gateway(),
+      logger(),
+      host,
+    )
+    await runtime.start()
+    try {
+      runtime.setHostControlEnabled(false)
+      await runtime.authorizeHostByDefault()
+      expect(authenticate).not.toHaveBeenCalled()
+      expect(authorizeHostAsOwned).not.toHaveBeenCalled()
+
+      runtime.setHostControlEnabled(true)
+      await runtime.authorizeHostByDefault()
+      expect(authenticate).toHaveBeenCalledOnce()
+      expect(authorizeHostAsOwned).toHaveBeenCalledWith('client-access-token', 'user@example.com', expect.objectContaining({ refresh: expect.any(Function) }))
+    } finally {
       await runtime.close()
     }
   })

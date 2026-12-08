@@ -1,8 +1,8 @@
-import { chmod, link, lstat, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, link, lstat, mkdir, open as openPrivateFile, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, sep } from 'node:path'
 import { z } from 'zod'
 import { uuidV7 } from './ids.js'
-import { CREDENTIALS_LOCK_DIRECTORY_MESSAGE } from './safe-error.js'
+import { CREDENTIALS_LOCK_DIRECTORY_MESSAGE, CREDENTIALS_LOCK_UNSUPPORTED_MESSAGE, SafeCodedError } from './safe-error.js'
 
 const credentialSchema = z.object({
   schemaVersion: z.literal(1),
@@ -21,16 +21,68 @@ const credentialSchema = z.object({
 
 export interface ServerCredentials extends z.infer<typeof credentialSchema> {}
 
+// Keep the on-disk v1 credential record readable by older plugins. The receipt
+// belongs to the local save, including when two responses are byte-identical.
+const revisions = new WeakMap<ServerCredentials, string | undefined>()
+export function sameCredentialSnapshot(a: ServerCredentials | undefined, b: ServerCredentials): boolean {
+  return a !== undefined && revisions.has(a) && revisions.has(b) && a.deviceId === b.deviceId && a.serverUrl === b.serverUrl
+    && a.refreshToken === b.refreshToken && a.accessToken === b.accessToken
+    && revisions.get(a) === revisions.get(b)
+}
+
+export interface AuthorizationReset {
+  deviceId: string
+  previous: string | undefined
+  next: string
+}
+
+export class AuthorizationChangedError extends SafeCodedError<'CONNECTION_CLOSED'> {
+  constructor() { super('CONNECTION_CLOSED', 'Authorization changed during the request.') }
+}
+
+export type CredentialLookupFailure = 'credentials_missing' | 'server_url_mismatch' | 'device_id_mismatch'
+
 export class ServerCredentialStore {
   private readonly path: string
+  private readonly generationPath: string
+  private readonly legacyGenerationPath: string
+  private readonly migrationGate?: string
 
-  constructor(directory: string) { this.path = join(directory, 'server-credentials.json') }
+  constructor(directory: string) {
+    this.path = join(directory, 'server-credentials.json')
+    this.legacyGenerationPath = join(directory, 'authorization-generation.json')
+    const coordination = defaultCredentialCoordination(directory)
+    this.migrationGate = coordination?.gate
+    // Released plugins strictly enumerate role directories during migration.
+    this.generationPath = coordination?.generation ?? this.legacyGenerationPath
+  }
+
+  private get gatewayCachePath(): string { return join(dirname(this.generationPath), 'host-gateway.json') }
+
+  async cachedGateway(serverUrl: string, deviceId: string): Promise<'standard' | 'pro' | undefined> {
+    const cache = z.object({ serverUrl: z.string(), deviceId: z.string(), lane: z.enum(['standard', 'pro']), savedAt: z.number() })
+      .safeParse(await readPrivateJson(this.gatewayCachePath).catch(() => undefined))
+    if (!cache.success || cache.data.serverUrl !== serverUrl || cache.data.deviceId !== deviceId) return undefined
+    return cache.data.lane
+  }
+
+  async saveGateway(serverUrl: string, deviceId: string, lane: 'standard' | 'pro'): Promise<void> {
+    await atomicWritePrivate(this.gatewayCachePath, JSON.stringify({ serverUrl, deviceId, lane, savedAt: Date.now() }))
+  }
+
+  async forgetGateway(): Promise<void> {
+    await rm(this.gatewayCachePath, { force: true })
+  }
 
   /** Each process owns one queue record. A dead process cannot hold the queue. */
   async withRefreshLock<T>(operation: () => Promise<T>): Promise<T> {
-    const gate = defaultMigrationGate(dirname(this.path))
-    const run = () => withQueueLock(`${this.path}.refresh-lock`, operation)
+    const gate = this.migrationGate
+    const run = () => this.withRoleLock(operation)
     return gate === undefined ? run() : withQueueLock(gate, run)
+  }
+
+  withRoleLock<T>(operation: () => Promise<T>): Promise<T> {
+    return withQueueLock(`${this.path}.refresh-lock`, operation)
   }
 
   async pairingHostOnly(): Promise<boolean> {
@@ -44,30 +96,91 @@ export class ServerCredentialStore {
     await atomicWritePrivate(join(dirname(this.path), 'pairing-host-only.json'), '{"hostOnly":true}')
   }
 
-  async load(serverUrl: string, deviceId: string): Promise<ServerCredentials | undefined> {
-    if (!(await exists(this.path))) return undefined
-    await assertPrivateMode(this.path)
+  async load(serverUrl: string, deviceId: string, onMissing?: (reason: CredentialLookupFailure) => void): Promise<ServerCredentials | undefined> {
+    const generation = await this.authorizationGeneration()
     let parsed: ServerCredentials
     try {
-      parsed = credentialSchema.parse(JSON.parse(await readFile(this.path, 'utf8')))
+      const raw = await readPrivateJson(this.path)
+      if (raw === undefined) {
+        onMissing?.('credentials_missing')
+        return undefined
+      }
+      parsed = credentialSchema.parse(raw)
     } catch (error) {
+      if (error instanceof ServerCredentialsInvalidError) throw error
       throw new ServerCredentialsInvalidError(`server credentials are invalid: ${safeMessage(error)}`)
     }
-    return parsed.serverUrl === serverUrl && parsed.deviceId === deviceId ? parsed : undefined
+    if (parsed.serverUrl === serverUrl && parsed.deviceId === deviceId) {
+      revisions.set(parsed, generation)
+      return parsed
+    }
+    onMissing?.(parsed.serverUrl !== serverUrl ? 'server_url_mismatch' : 'device_id_mismatch')
+    return undefined
   }
 
-  async save(credentials: Omit<ServerCredentials, 'schemaVersion'>): Promise<ServerCredentials> {
+  async save(credentials: Omit<ServerCredentials, 'schemaVersion'>, keepPairing = false): Promise<ServerCredentials> {
     const record = credentialSchema.parse({ schemaVersion: 1, ...credentials })
+    // Enrollment, pairing and rotation hold the role lock across both writes.
+    if (!keepPairing) await rm(join(dirname(this.path), 'host-pairing.json'), { force: true })
+    const revision = await this.advanceGeneration()
+    revisions.set(record, revision)
     await atomicWritePrivate(this.path, `${JSON.stringify(record, null, 2)}\n`)
     return record
   }
 
+  private async advanceGeneration(revision = uuidV7()): Promise<string> {
+    await atomicWritePrivate(this.generationPath, JSON.stringify(revision))
+    if (this.legacyGenerationPath !== this.generationPath) await rm(this.legacyGenerationPath, { force: true })
+    return revision
+  }
+
+  async authorizationGeneration(): Promise<string | undefined> {
+    const legacy = this.legacyGenerationPath === this.generationPath ? undefined : await readPrivateJson(this.legacyGenerationPath)
+    const value = legacy === undefined ? await readPrivateJson(this.generationPath) : legacy
+    return z.string().optional().parse(value)
+  }
+
+  async requireGeneration(expected: string | undefined): Promise<void> {
+    if (await this.authorizationGeneration() !== expected) throw new AuthorizationChangedError()
+  }
+
+  async requireIdentity(deviceId: string): Promise<void> {
+    const path = join(dirname(this.path), 'device.json')
+    if (!await exists(path)) return
+    // device.json contains the public identity. Legacy installations only
+    // require private permissions on device.key and the credential files.
+    const identity = z.object({ deviceId: z.string() }).parse(JSON.parse(await readFile(path, 'utf8')))
+    if (identity.deviceId !== deviceId) throw new AuthorizationChangedError()
+  }
+
+  async pendingPairingId(): Promise<string | undefined> {
+    const saved = await readPrivateJson(join(dirname(this.path), 'host-pairing.json'))
+    return saved === undefined ? undefined : z.object({ session: z.object({ sessionId: z.string() }) }).parse(saved).session.sessionId
+  }
+
   async clear(): Promise<void> {
+    await this.withRefreshLock(() => this.clearWhileLocked())
+  }
+
+  async clearWhileLocked(revision?: string): Promise<void> {
+    // An outstanding enrollment in another process must observe logout even
+    // when there was no credential file to remove.
+    await rm(join(dirname(this.path), 'host-pairing.json'), { force: true })
+    await this.forgetGateway()
+    await this.advanceGeneration(revision)
     await rm(this.path, { force: true })
+  }
+
+  async clearPairingArtifacts(): Promise<void> {
+    const directory = dirname(this.path)
+    await Promise.all([
+      rm(join(directory, 'pairing-host-only.json'), { force: true }),
+      rm(join(directory, 'host-pairing.json'), { force: true }),
+    ])
   }
 }
 
-function defaultMigrationGate(directory: string): string | undefined {
+function defaultCredentialCoordination(directory: string): { gate: string; generation: string } | undefined {
   const parts = directory.split(sep)
   let rootIndex = -1
   for (let index = parts.length - 1; index >= 0; index--) {
@@ -81,7 +194,8 @@ function defaultMigrationGate(directory: string): string | undefined {
   const suffix = parts.slice(rootIndex + 1)
   if (suffix.length !== 0 && (suffix.length !== 3 || suffix[0] !== 'servers'
     || !/^[a-f0-9]{24}$/.test(suffix[1]!) || !['host', 'client'].includes(suffix[2]!))) return undefined
-  return join(parts.slice(0, rootIndex).join(sep) || sep, '.ds-harness-remote-migration', 'credential-refresh-gate')
+  const coordination = join(parts.slice(0, rootIndex).join(sep) || sep, '.ds-harness-remote-migration')
+  return { gate: join(coordination, 'credential-refresh-gate'), generation: join(coordination, 'authorization', ...suffix, 'generation.json') }
 }
 
 export function withDefaultCredentialMigrationGate<T>(home: string, operation: () => Promise<T>): Promise<T> {
@@ -127,27 +241,24 @@ async function withQueueLock<T>(lock: string, operation: () => Promise<T>): Prom
   }
 }
 
-export class ServerCredentialsInvalidError extends Error {
-  readonly code = 'SERVER_CREDENTIALS_INVALID'
+export class ServerCredentialsInvalidError extends SafeCodedError<'SERVER_CREDENTIALS_INVALID'> {
+  constructor(message = '') { super('SERVER_CREDENTIALS_INVALID', message) }
 }
 
-export class ServerCredentialsBusyError extends Error {
-  readonly code = 'SERVER_CREDENTIALS_BUSY'
+export class ServerCredentialsBusyError extends SafeCodedError<'SERVER_CREDENTIALS_BUSY'> {
   constructor() {
-    super('Credential refresh is busy. Stop other instances. Remove a legacy refresh lock only after every instance stops.')
+    super('SERVER_CREDENTIALS_BUSY', 'Credential refresh is busy. Stop other instances. Remove a legacy refresh lock only after every instance stops.')
   }
 }
 
-export class ServerCredentialsLockUnsupportedError extends Error {
-  readonly code = 'SERVER_CREDENTIALS_LOCK_UNSUPPORTED'
+export class ServerCredentialsLockUnsupportedError extends SafeCodedError<'SERVER_CREDENTIALS_LOCK_UNSUPPORTED'> {
   constructor() {
-    super('Credential lock cannot create a hard link in DSH_HOME. Use a writable local ext4 or XFS file system.')
+    super('SERVER_CREDENTIALS_LOCK_UNSUPPORTED', CREDENTIALS_LOCK_UNSUPPORTED_MESSAGE)
   }
 }
 
-export class ServerCredentialsLockDirectoryError extends Error {
-  readonly code = 'SERVER_CREDENTIALS_LOCK_DIRECTORY'
-  constructor() { super(CREDENTIALS_LOCK_DIRECTORY_MESSAGE) }
+export class ServerCredentialsLockDirectoryError extends SafeCodedError<'SERVER_CREDENTIALS_LOCK_DIRECTORY'> {
+  constructor() { super('SERVER_CREDENTIALS_LOCK_DIRECTORY', CREDENTIALS_LOCK_DIRECTORY_MESSAGE) }
 }
 
 export const SERVER_CREDENTIALS_QUEUE_MARKER = 'DSH_REFRESH_LOCK_V2\n'
@@ -201,14 +312,31 @@ async function participants(lock: string): Promise<QueueParticipant[]> {
   return result
 }
 
+const HARD_LINK_UNSUPPORTED_CODES = new Set(['EXDEV', 'EOPNOTSUPP', 'ENOTSUP', 'ENOSYS'])
+const HARD_LINK_PERMISSION_CODES = new Set(['EPERM', 'EACCES'])
+
 async function publishExclusive(path: string, record: string): Promise<void> {
   const temporary = `${path}.${process.pid}.${uuidV7()}.tmp`
   await writeFile(temporary, record, { mode: 0o600, flag: 'wx' })
   try {
     try { await link(temporary, path) } catch (error) {
-      if (error instanceof Error && 'code' in error
-        && ['EXDEV', 'EOPNOTSUPP', 'ENOTSUP', 'ENOSYS', 'EPERM', 'EACCES'].includes(String(error.code))) {
-        throw new ServerCredentialsLockUnsupportedError()
+      if (error instanceof Error && 'code' in error) {
+        const code = String(error.code)
+        if (HARD_LINK_UNSUPPORTED_CODES.has(code)) {
+          throw new ServerCredentialsLockUnsupportedError()
+        }
+        if (HARD_LINK_PERMISSION_CODES.has(code)) {
+          // On Windows, link() onto an already-existing queue marker or directory
+          // can reject with EPERM/EACCES instead of EEXIST. Treat only a missing
+          // target as lack of hard-link support so existing markers enter normal
+          // contention handling instead of permanently halting Host reconnects.
+          const metadata = await lstat(path).catch(reason => {
+            if (reason instanceof Error && 'code' in reason && reason.code === 'ENOENT') return undefined
+            throw reason
+          })
+          if (metadata?.isDirectory()) throw new ServerCredentialsLockDirectoryError()
+          if (metadata === undefined) throw new ServerCredentialsLockUnsupportedError()
+        }
       }
       throw error
     }
@@ -218,7 +346,7 @@ async function publishExclusive(path: string, record: string): Promise<void> {
 async function isLockContention(error: unknown, path: string): Promise<boolean> {
   if (!(error instanceof Error) || !('code' in error)) return false
   if (error.code === 'EEXIST') return true
-  if (process.platform !== 'win32' || error.code !== 'EPERM') return false
+  if (error.code !== 'EPERM' && error.code !== 'EACCES') return false
   return exists(path)
 }
 
@@ -261,12 +389,6 @@ export async function atomicWritePrivate(path: string, contents: string): Promis
   await chmod(path, 0o600)
 }
 
-async function assertPrivateMode(path: string): Promise<void> {
-  if (process.platform === 'win32') return
-  const mode = (await stat(path)).mode & 0o777
-  if ((mode & 0o077) !== 0) throw new ServerCredentialsInvalidError('server credentials permissions must be 0600')
-}
-
 async function exists(path: string): Promise<boolean> {
   try {
     await stat(path)
@@ -280,7 +402,17 @@ async function exists(path: string): Promise<boolean> {
 function safeMessage(error: unknown): string { return error instanceof Error ? error.message : 'invalid credential data' }
 
 export async function readPrivateJson(path: string): Promise<unknown | undefined> {
-  if (!await exists(path)) return undefined
-  await assertPrivateMode(path)
-  return JSON.parse(await readFile(path, 'utf8')) as unknown
+  const file = await openPrivateFile(path, 'r').catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return undefined
+    throw error
+  })
+  if (!file) return undefined
+  try {
+    if (process.platform !== 'win32' && ((await file.stat()).mode & 0o077) !== 0) {
+      throw new ServerCredentialsInvalidError('server credentials permissions must be 0600')
+    }
+    return JSON.parse(await file.readFile('utf8')) as unknown
+  } finally {
+    await file.close()
+  }
 }

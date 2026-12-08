@@ -91,10 +91,13 @@ function fail(code: string, message: string): never {
 export class SessionTransferHost {
   private readonly commits = new Map<string, Commit>()
 
-  constructor(private readonly services: () => TransferServices) {}
+  constructor(
+    private readonly services: () => TransferServices,
+    private readonly onSessionImported?: () => void,
+  ) {}
 
   peer(deviceId: string): SessionTransferPeer {
-    return new SessionTransferPeer(this.services, this.commits, deviceId)
+    return new SessionTransferPeer(this.services, this.commits, deviceId, this.onSessionImported)
   }
 }
 
@@ -109,6 +112,7 @@ export class SessionTransferPeer {
     private readonly services: () => TransferServices,
     private readonly commits: Map<string, Commit>,
     private readonly deviceId: string,
+    private readonly onSessionImported?: () => void,
   ) {}
 
   capabilities(): string[] {
@@ -171,8 +175,11 @@ export class SessionTransferPeer {
         for (const sessionId of ids) {
           if (this.closed) fail('SESSION_TRANSFER_CLOSED', 'The connection closed.')
           const snapshot = await this.snapshot(sessionId)
-          if (snapshot.session.origin === 'subagent') {
-            if (selection.kind === 'session') fail('FEATURE_NOT_SUPPORTED', 'Subagent export is unavailable.')
+          if (snapshot.session.origin !== undefined) {
+            if (selection.kind === 'session') {
+              fail('FEATURE_NOT_SUPPORTED', snapshot.session.origin === 'subagent'
+                ? 'Subagent export is unavailable.' : 'Side conversation export is unavailable.')
+            }
             continue
           }
           let throughSeq = snapshot.events.length - 1
@@ -342,12 +349,17 @@ export class SessionTransferPeer {
         seed: events, inheritedEventCount,
         meta: { createdAt: source.createdAt, cwd, isSeeded: inheritedEventCount > 0 },
       }).header
-      if (header.version !== source.version) throw new Error()
+      if (header.id !== sessionId || header.version !== source.version) throw new Error()
     } catch {
       return fail('SESSION_TRANSFER_INVALID_HISTORY', 'Harness rejected the imported history.')
     }
+    let handle: Awaited<ReturnType<TransferPersistence['create']>>
     try {
-      const handle = await persistence.create(header, { inheritedEventCount })
+      handle = await persistence.create(header, { inheritedEventCount })
+    } catch {
+      return fail('SESSION_TRANSFER_WRITE_FAILED', 'The target could not create the session.')
+    }
+    try {
       try {
         await handle.append(events)
         await handle.flush()
@@ -355,8 +367,9 @@ export class SessionTransferPeer {
         await handle.close()
       }
     } catch {
-      return fail('SESSION_TRANSFER_WRITE_FAILED', 'The target could not persist the session.')
+      throw new RpcError('SESSION_TRANSFER_WRITE_FAILED', 'The target could not confirm the session write.', { sessionId })
     }
+    this.notifySessionImported()
     try {
       const workspace = this.workspace(workspaceId)
       if (workspace.path !== cwd) return { sessionId, workspaceAttached: false }
@@ -364,6 +377,16 @@ export class SessionTransferPeer {
       return { sessionId, workspaceAttached: true }
     } catch {
       return { sessionId, workspaceAttached: false }
+    } finally {
+      this.notifySessionImported()
+    }
+  }
+
+  private notifySessionImported(): void {
+    try {
+      this.onSessionImported?.()
+    } catch {
+      // Cache invalidation observers must never disrupt completed imports.
     }
   }
 }

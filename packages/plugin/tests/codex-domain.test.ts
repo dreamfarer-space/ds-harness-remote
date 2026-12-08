@@ -2,7 +2,7 @@ import { runScenarios, scenarioName } from '../../../scripts/test-scenarios.mjs'
 import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, mkdir, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   CODEX_APP_TRANSFER_CHUNK_BYTES,
@@ -51,6 +51,30 @@ describe('CodexRemoteDomain', () => {
     await domain.reconfigure({ enabled: true, binary: 'codex' })
     await expect(peer.call({ method: 'project/list', params: {} })).resolves.toBeDefined()
     await domain.close()
+  })
+
+  it('limits project management to listed project IDs and name-only updates', async () => {
+    const app = new FakeAppServer('/example')
+    const domain = new CodexRemoteDomain({ enabled: true, binary: 'codex' }, logger(), () => app)
+    await domain.start()
+    try {
+      for (const [method, params] of [
+        ['project/update', { projectId: 'allowed-project', name: 'Renamed', roots: [] }],
+        ['project/move', { projectId: 'allowed-project', beforeProjectId: 'unknown' }],
+        ['project/delete', { projectId: 'unknown' }],
+      ] as const) {
+        await expect(domain.call('peer', { method, params })).rejects.toThrow()
+        expect(app.calls.some(call => call.method === method)).toBe(false)
+      }
+      await expect(domain.call('peer', { method: 'project/update', params: { projectId: 'allowed-project', name: 'Renamed' } }))
+        .resolves.toMatchObject({ project: { id: 'allowed-project', name: 'Renamed' } })
+      for (const beforeProjectId of ['outside-project', null]) {
+        await expect(domain.call('peer', { method: 'project/move', params: { projectId: 'allowed-project', beforeProjectId } })).resolves.toEqual({})
+      }
+      await expect(domain.call('peer', { method: 'project/delete', params: { projectId: 'allowed-project' } })).resolves.toEqual({})
+    } finally {
+      await domain.close()
+    }
   })
 
   it('stays unavailable when the optional domain is disabled', async () => {
@@ -251,6 +275,34 @@ describe('CodexRemoteDomain', () => {
                 },
               }),
             ).rejects.toMatchObject({ code: 'CODEX_PATH_NOT_ALLOWED' })
+            const customDshHome = join(base, 'codex-dsh-home')
+            await mkdir(customDshHome, { recursive: true })
+            const prevDshHome = process.env.DSH_HOME
+            process.env.DSH_HOME = customDshHome
+            try {
+              const disallowedPaths = [
+                homedir(),
+                customDshHome,
+                ...(process.platform === 'win32' ? [] : ['/etc']),
+              ]
+              for (const [index, disallowed] of disallowedPaths.entries()) {
+                const callsBefore = app.calls.length
+                await expect(
+                  domain.call('connection-1', {
+                    method: 'project/create',
+                    params: {
+                      name: `Disallowed-${index}`,
+                      roots: [{ path: disallowed }],
+                      idempotencyKey: `018f47f6-5f5a-7b5a-8d74-2e797b4d74a${index}`,
+                    },
+                  }),
+                ).rejects.toMatchObject({ code: 'CODEX_PATH_NOT_ALLOWED' })
+                expect(app.calls).toHaveLength(callsBefore)
+              }
+            } finally {
+              if (prevDshHome === undefined) delete process.env.DSH_HOME
+              else process.env.DSH_HOME = prevDshHome
+            }
             await domain.close()
           },
         },
@@ -670,15 +722,16 @@ describe('CodexRemoteDomain', () => {
             const domain = new CodexRemoteDomain({ enabled: true, binary: 'codex' }, logger(), () => app)
             await domain.start()
 
+            app.goal = { threadId: 'allowed-thread', status: 'active' }
             const tail = await domain.call('connection-1', {
               method: 'dsh/sessionHistory',
               params: { threadId: 'allowed-thread', maxMessages: 1 },
             })
-            expect(tail).toMatchObject({ cursor: 5, hasMore: true })
+            expect(tail).toMatchObject({ cursor: 5, hasMore: true, goalActive: true })
             expect(
               (tail as { records: Array<{ event: { seq: number } }> }).records.map((entry) => entry.event.seq),
             ).toEqual([3, 4, 5])
-            expect(app.calls.at(-1)).toEqual({
+            expect(app.calls.filter(call => call.method !== 'thread/goal/get').at(-1)).toEqual({
               method: 'thread/turns/list',
               params: { threadId: 'allowed-thread', limit: 25, sortDirection: 'asc', itemsView: 'full' },
             })
@@ -728,7 +781,7 @@ describe('CodexRemoteDomain', () => {
 
             expect(history).toMatchObject({ cursor: 5, hasMore: true })
             expect(app.calls.map((call) => call.method)).toContain('thread/turns/list')
-            expect(app.calls.at(-1)).toEqual({
+            expect(app.calls.filter(call => call.method !== 'thread/goal/get').at(-1)).toEqual({
               method: 'thread/read',
               params: { threadId: 'allowed-thread', includeTurns: true },
             })
@@ -1027,9 +1080,11 @@ describe('CodexRemoteDomain', () => {
     await peerTwo.openStream({ streamId: 'stream-2', threadId: 'allowed-thread' })
     await peerOne.call({
       method: 'thread/fork',
-      params: { threadId: 'allowed-thread', permissionPreset: 'workspace-write' },
+      params: { threadId: 'allowed-thread', lastTurnId: 'turn-2', permissionPreset: 'workspace-write' },
     })
     expect(app.calls.find(call => call.method === 'thread/fork')?.params).toMatchObject({
+      lastTurnId: 'turn-2',
+      excludeTurns: true,
       cwd: root,
       approvalPolicy: 'on-request',
       sandbox: 'workspace-write',
@@ -1323,7 +1378,15 @@ describe('CodexRemoteDomain', () => {
       run: async () => {
         const { root } = await directories()
         const app = new FakeAppServer(root)
-        const domain = new CodexRemoteDomain({ enabled: true, binary: 'codex' }, logger(), () => app)
+        const domain = new CodexRemoteDomain(
+          { enabled: true, binary: 'codex' },
+          logger(),
+          () => app,
+          undefined,
+          undefined,
+          undefined,
+          action === 'disconnect' ? 0 : undefined,
+        )
         await domain.start()
         const frames: unknown[] = []
         const peer = domain.createPeer({ connectionId: 'first', peerDeviceId: 'one' }, async (_, data) => { frames.push(data) })!
@@ -2780,7 +2843,7 @@ describe('CodexRemoteDomain', () => {
     }
   })
 
-  it('re-arms the turn silence watchdog when an approval request arrives mid-turn', async () => {
+  it('pauses the turn silence watchdog while an approval is pending and resumes it after settlement', async () => {
     const { root } = await directories()
     const app = new FakeAppServer(root)
     const domain = new CodexRemoteDomain(
@@ -2821,24 +2884,30 @@ describe('CodexRemoteDomain', () => {
         },
       })
       await vi.advanceTimersByTimeAsync(0)
-      expect(frames.some(entry => entry.event === 'codex.app.frame'
+      const approvalEntry = frames.find(entry => entry.event === 'codex.app.frame'
         && isRecord(entry.data)
         && isRecord(entry.data.frame)
-        && entry.data.frame.method === 'item/commandExecution/requestApproval')).toBe(true)
+        && entry.data.frame.method === 'item/commandExecution/requestApproval')
+      expect(approvalEntry).toBeDefined()
 
-      // Total elapsed since turn/start is 120ms (> 100ms), but only 60ms since approval.
-      await vi.advanceTimersByTimeAsync(60)
+      // Watchdog stays paused for the entire approval wait (well past the 100ms silence timeout).
+      await vi.advanceTimersByTimeAsync(250)
       expect(frames.some(entry => entry.event === 'codex.app.frame'
         && isRecord(entry.data)
         && isRecord(entry.data.frame)
         && entry.data.frame.method === 'turn/completed')).toBe(false)
+      expect(app.responses).toEqual([])
       await expect(rival.call({
         method: 'turn/start',
         params: { threadId: 'allowed-thread', input: [{ type: 'text', text: 'Compete' }] },
       })).rejects.toMatchObject({ code: 'CODEX_TURN_OWNED' })
 
-      // Remaining silence past 100ms from the approval request expires the turn.
-      await vi.advanceTimersByTimeAsync(50)
+      // Once the approval settles, the silence watchdog resumes and fires after 100ms of silence.
+      const requestHandle = extractRequestHandle(approvalEntry!.data)
+      await owner.respond({ requestHandle, decision: 'accept' })
+      expect(app.responses).toContainEqual({ id: 55, result: { decision: 'accept' } })
+
+      await vi.advanceTimersByTimeAsync(110)
       const completed = frames.find(entry => entry.event === 'codex.app.frame'
         && isRecord(entry.data)
         && isRecord(entry.data.frame)
@@ -2854,7 +2923,6 @@ describe('CodexRemoteDomain', () => {
           },
         },
       })
-      expect(app.responses).toContainEqual({ id: 55, result: { decision: 'decline' } })
       await expect(rival.call({
         method: 'turn/start',
         params: { threadId: 'allowed-thread', input: [{ type: 'text', text: 'Retry' }] },
@@ -3420,6 +3488,11 @@ class FakeAppServer implements CodexAppServerLike {
 
   async call(method: string, params: unknown): Promise<unknown> {
     this.calls.push({ method, params })
+    if (method === 'project/update') {
+      const { projectId, name } = params as { projectId: string; name: string }
+      return { project: { id: projectId, name, roots: [{ path: this.root }] } }
+    }
+    if (method === 'project/move' || method === 'project/delete') return {}
     if (method === 'thread/goal/get') return { goal: this.goal }
     if (method === 'thread/unsubscribe') {
       queueMicrotask(() => this.emit({ kind: 'notification', method: 'thread/closed', params }))

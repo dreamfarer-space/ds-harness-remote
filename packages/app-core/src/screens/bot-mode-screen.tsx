@@ -23,9 +23,11 @@ import { browseScope } from '../services/browse-memory'
 import { canDeleteBot, objects, resolveBotTargetSessionId, text, type BotRemoteClient } from '../services/bot-catalog'
 import { getConnectionGeneration, requireBotClient, useAppStore } from '../state/store'
 import { useBotTeamStore } from '../state/bot-store'
-import { BlurHeaderFrame, Button, EmptyState, IconButton, TopBar } from '../ui/components'
+import { BlurHeaderFrame, Button, EmptyState, ErrorBanner, IconButton, TopBar } from '../ui/components'
 import { KeyboardInset } from '../ui/keyboard-inset'
+import { resolveTopInset } from '../ui/responsive'
 import { useTheme } from '../ui/theme-context'
+import { useReduceMotion } from '../ui/use-reduce-motion'
 import { useThemedStyles } from '../ui/use-themed-styles'
 import { BotAgentBadge, engineOfModel } from './bot/agent-badge'
 import { BotAvatar, RoomAvatar } from './bot/avatar'
@@ -34,7 +36,32 @@ import { type BotPerform } from './bot/editor'
 import { BotFloatingPopover, type BotPopoverAction } from './bot/popover-menu'
 import { createBotStyles } from './bot/styles'
 import { ExpandedComposer, type ExpandedComposerProps } from './chat/expanded-composer'
-import { BotModalsHost, BotSidebarSection, DsBotInstallCard, useBotTeamLoad } from './bot-sidebar-section'
+import { BotModalsGate, BotSidebarSection, DsBotInstallCard, useBotTeamLoad } from './bot-sidebar-section'
+
+export function runBotConversationEnterMotion(
+  enterAnim: Pick<Animated.Value, 'setValue' | 'stopAnimation'>,
+  startTiming: (onDone: (result: { finished: boolean }) => void) => { stop: () => void },
+  selectedId: string | undefined,
+  reduceMotion: boolean,
+): (() => void) | undefined {
+  enterAnim.stopAnimation()
+  if (!selectedId || reduceMotion) {
+    enterAnim.setValue(1)
+    return undefined
+  }
+  enterAnim.setValue(0)
+  let stoppedByCleanup = false
+  const anim = startTiming(({ finished }) => {
+    if (!finished && !stoppedByCleanup) {
+      enterAnim.setValue(1)
+    }
+  })
+  return () => {
+    stoppedByCleanup = true
+    anim.stop()
+    enterAnim.setValue(1)
+  }
+}
 
 export function BotModeScreen({
   selectedId: propSelectedId,
@@ -64,6 +91,8 @@ export function BotModeScreen({
   const [expandedComposerProps, setExpandedComposerProps] = useState<ExpandedComposerProps | null>(null)
   const device = useAppStore(store => store.selectedDevice)
   const connectionPhase = useAppStore(store => store.connection.phase)
+  const storeError = useAppStore(store => store.error)
+  const clearStoreError = useAppStore(store => store.clearError)
   const hostScope = useAppStore(browseScope)
   const connectionGen = getConnectionGeneration()
 
@@ -183,6 +212,7 @@ export function BotModeScreen({
 
   const [appActive, setAppActive] = useState(AppState.currentState === 'active')
   const active = appActive && screenActive
+  const reduceMotion = useReduceMotion()
   const [rosterSearch, setRosterSearch] = useState('')
   const [chatMoreOpen, setChatMoreOpen] = useState(false)
   const enterAnim = useRef(new Animated.Value(1)).current
@@ -193,15 +223,22 @@ export function BotModeScreen({
   }, [])
 
   useEffect(() => {
-    if (!selectedId) return
-    enterAnim.setValue(0)
-    Animated.timing(enterAnim, {
-      toValue: 1,
-      duration: 210,
-      easing: Easing.out(Easing.cubic),
-      useNativeDriver: true,
-    }).start()
-  }, [selectedId, enterAnim])
+    return runBotConversationEnterMotion(
+      enterAnim,
+      onDone => {
+        const anim = Animated.timing(enterAnim, {
+          toValue: 1,
+          duration: 210,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        })
+        anim.start(onDone)
+        return anim
+      },
+      selectedId,
+      reduceMotion,
+    )
+  }, [selectedId, enterAnim, reduceMotion])
 
   const { clientValue, clientInitError } = useMemo(() => {
     if (connectionPhase !== 'connected') {
@@ -237,8 +274,9 @@ export function BotModeScreen({
   }
 
   const insets = useSafeAreaInsets()
+  const topInset = resolveTopInset(insets.top)
   const navBack = splitView ? undefined : (onOpenDrawer ?? (selectedId ? () => handleSelect(undefined) : onBack))
-  const goalSteps = objects(room?.goal?.steps)
+  const goalSteps = objects(room?.goal?.stages ?? room?.goal?.steps)
   const goalDoneCount = goalSteps.filter(step => text(step.status) === 'done').length
   const goalTitle = text(room?.goal?.title)
   const roomLeadBot = room && state ? state.bots.find(entry => entry.id === room.members[0]) : undefined
@@ -252,7 +290,7 @@ export function BotModeScreen({
       label: s.bots.details,
       onPress: () => setDetailsOpen(true),
     })
-    if (bot) {
+    if (bot && state?.parallelSessionsSupported !== false) {
       headerMoreActions.push({
         key: 'new-session',
         icon: Plus,
@@ -319,7 +357,7 @@ export function BotModeScreen({
   }
 
   const header = selectedId && (bot || room) ? (
-    <View style={[styles.headerBar, { paddingTop: insets.top + 8, minHeight: 54 + insets.top }]}>
+    <View style={[styles.headerBar, { paddingTop: topInset + 8, minHeight: 54 + topInset }]}>
       <View style={styles.headerSide}>
         {navBack !== undefined && (
           <Pressable
@@ -382,14 +420,14 @@ export function BotModeScreen({
       backLabel={onOpenDrawer ? s.chat.openHostSessions : undefined}
       onBack={navBack}
       onTitlePress={onDeviceInfo}
-      action={
+      action={splitView ? undefined : (
         <IconButton
           dense
           label={s.settings.more}
           icon={MoreVertical}
           onPress={onMore}
         />
-      }
+      )}
     />
   )
 
@@ -405,6 +443,13 @@ export function BotModeScreen({
     <KeyboardInset>
       <View style={styles.flex}>
         <BlurHeaderFrame header={header} inset>
+          {screenActive && !splitView && !drawerOpen && storeError !== undefined && (
+            <ErrorBanner
+              message={storeError}
+              onDismiss={clearStoreError}
+              style={styles.storeErrorBanner}
+            />
+          )}
           {selectedId === undefined ? (
             <BotSidebarSection
               searchQuery={rosterSearch}
@@ -479,9 +524,12 @@ export function BotModeScreen({
           anchor="top-right"
         />
         {conversationReady && expandedComposerProps !== null && (
-          <ExpandedComposer {...expandedComposerProps} />
+          <ExpandedComposer
+            key={`${selectedId}:${session.sessionId}`}
+            {...expandedComposerProps}
+          />
         )}
-        {!drawerOpen && <BotModalsHost />}
+        <BotModalsGate visible={!drawerOpen} />
       </View>
     </KeyboardInset>
   )

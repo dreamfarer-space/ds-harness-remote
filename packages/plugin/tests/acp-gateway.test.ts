@@ -1,10 +1,20 @@
+import { RemoteSessionTools, type RemoteToolConnection } from '../src/remote-session-tools.js'
+import { acpCwdWorkspaceId } from '../src/acp/virtual-catalog.js'
+import type { ConnectedRemote } from '../src/client-runtime-contract.js'
 import { AGENT_ACP_TRANSFER_CHUNK_BYTES, createEvent, encodeMessage, MAX_SECURE_MESSAGE_BYTES, SecureMessageCodec } from '@dsh-remote/protocol'
 import { runScenarios } from '../../../scripts/test-scenarios.mjs'
 import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
-import { realpath } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { homedir, tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
+import { ACP_HISTORY_LOAD_TIMEOUT_MS } from '../src/acp/history-events.js'
+import { PiAcpClient } from '../src/acp/adapters/pi-process.js'
 import { AcpRemoteGateway } from '../src/acp/gateway.js'
+import { sliceAcpHistoryEvents } from '../src/acp/history-pagination.js'
+import { AcpWorkspaceStore } from '../src/acp/workspace-store.js'
 import { AntigravityAcpError } from '../src/acp/adapters/antigravity-process.js'
 import { CursorAcpError, type CursorAcpInbound, type CursorAcpLike } from '../src/acp/adapters/cursor-process.js'
 import { OpencodeAcpError } from '../src/acp/adapters/opencode-process.js'
@@ -35,6 +45,95 @@ function readyAcp(): CursorAcpLike {
 }
 
 describe('AcpRemoteGateway', () => {
+  it('routes ACP session tools across temporary peers with workspace checks and one dispatch per operation', async () => {
+    const cwd = await realpath(process.cwd())
+    const backend = 'claude'
+    let finish!: () => void
+    const turn = new Promise<void>(resolve => { finish = resolve })
+    const history = [{ seq: 1, type: 'user/message', data: {} }, { seq: 2, type: 'assistant/message', data: {} }]
+    const adapter = { ...readyAcp(), history: async () => history }
+    let inbound!: (message: CursorAcpInbound) => void
+    adapter.onInbound = listener => { inbound = listener; return () => undefined }
+    adapter.call = vi.fn(async method => {
+      if (method === 'session/list') return { sessions: [{ sessionId: 'saved', cwd }] }
+      if (method === 'session/new' || method === 'session/load') return { sessionId: 'new' }
+      if (method === 'session/prompt') { await turn; return { stopReason: 'cancelled' } }
+      if (method === 'session/cancel') finish()
+      return {}
+    })
+    const gateway = new AcpRemoteGateway({ enabled: true, backends: [{ id: backend, enabled: true, command: 'fixture', args: [] }] },
+      silentLogger(), () => adapter)
+    await gateway.start()
+    let connections = 0
+    let supported = true
+    let loseSendReply = false
+    const connect: RemoteToolConnection = async (_host, signal, query) => {
+      const connectionId = String(++connections)
+      const peer = gateway.createPeer({ connectionId, peerDeviceId: 'device' } as never, async () => undefined)!
+      const rpc = async (method: string, params: unknown) => {
+        switch (method) {
+          case 'agent.acp.call': {
+            const result = await peer.call(params)
+            if (loseSendReply && (params as { method: string }).method === 'session/prompt') throw new Error('Lost response')
+            return result
+          }
+          case 'agent.acp.transfer.open': return peer.openTransfer(params)
+          case 'agent.acp.transfer.chunk': return peer.appendTransfer(params)
+          case 'agent.acp.transfer.commit': return peer.commitTransfer(params)
+          case 'agent.acp.transfer.close': return peer.closeTransfer(params)
+          default: throw new Error('Unexpected method')
+        }
+      }
+      try { return await query({ client: { rpc }, features: { claude: true, acpSessionTools: supported } } as unknown as ConnectedRemote, signal) }
+      finally { await peer.closeAll() }
+    }
+    const tools = new RemoteSessionTools(connect)
+    const signal = new AbortController().signal
+    const workspace = { hostId: 'host', backend, workspaceId: acpCwdWorkspaceId(cwd, backend) }
+    const session = { ...workspace, sessionId: 'claude:new' }
+    try {
+      expect(await tools.run('remote_list_sessions', workspace, signal)).toMatchObject({ sessions: [{ sessionId: 'claude:saved' }] })
+      const create = { ...workspace, operationId: 'create_session_0001' }
+      supported = false
+      await expect(tools.run('remote_create_session', create, signal)).rejects.toThrow()
+      supported = true
+      expect(await tools.run('remote_create_session', create, signal)).toMatchObject({ ...session, status: 'accepted' })
+      // The adapter has not listed the empty session. The Host knows its creation cwd.
+      const send = { ...session, operationId: 'send_message_0001', message: 'test' }
+      for (const method of ['dsh/sessionStatus', 'session/prompt', 'session/cancel', 'dsh/sessionHistory']) {
+        const params = { backend, sessionId: 'new', workspacePath: cwd + '/other',
+          ...(method === 'session/prompt' ? { prompt: [{ type: 'text', text: 'test' }] } : {}) }
+        await expect(gateway.call('other', { method, params })).rejects.toMatchObject({ code: 'ACP_WORKSPACE_UNAVAILABLE' })
+      }
+      const results = await Promise.all([tools.run('remote_send_message', send, signal), tools.run('remote_send_message', send, signal)])
+      expect(results[0]).toMatchObject({ status: 'accepted' })
+      expect(results[1]).toEqual(results[0])
+      expect(vi.mocked(adapter.call).mock.calls.filter(([method]) => method === 'session/prompt')).toHaveLength(1)
+      const beforeWait = connections
+      const wait = { targets: [session, { ...workspace, sessionId: 'claude:saved' }], timeoutMs: 0 }
+      expect(await tools.run('remote_wait_sessions', wait, signal)).toMatchObject({ sessions: [{ status: 'running' }, { status: 'idle' }] })
+      expect(connections).toBe(beforeWait + 1)
+      inbound({ kind: 'request', id: 17, method: 'session/request_permission', params: {
+        sessionId: 'new', options: [{ kind: 'allow_once', optionId: 'allow' }, { kind: 'reject_once', optionId: 'deny' }],
+      } })
+      await vi.waitFor(async () => {
+        expect(await tools.run('remote_wait_sessions', { targets: [session], timeoutMs: 0 }, signal))
+          .toMatchObject({ sessions: [{ status: 'needs_user_input' }] })
+      })
+      expect(adapter.respond).not.toHaveBeenCalled()
+      expect(await tools.run('remote_interrupt_session', { ...session, operationId: 'interrupt_message_01' }, signal)).toMatchObject({ status: 'accepted' })
+      const page = await tools.run('remote_read_session', { ...session, maxMessages: 1 }, signal) as { nextCursor: unknown }
+      expect(page).toMatchObject({ records: [{ seq: 2 }], status: 'idle', hasMore: true })
+      expect(await tools.run('remote_read_session', { ...session, cursor: page.nextCursor }, signal)).toMatchObject({ records: [{ seq: 1 }], hasMore: false })
+      loseSendReply = true
+      const uncertain = { ...send, operationId: 'send_message_0002' }
+      for (let attempt = 0; attempt < 2; attempt++) {
+        expect(await tools.run('remote_send_message', uncertain, signal)).toMatchObject({ status: 'unknown' })
+      }
+      expect(vi.mocked(adapter.call).mock.calls.filter(([method]) => method === 'session/prompt')).toHaveLength(2)
+    } finally { finish(); await gateway.close() }
+  })
+
   it.each(['cursor', 'antigravity'] as const)('resolves %s upload roots only for a live peer, matching backend and session owner', async backend => {
     const cwd = await realpath(process.cwd())
     const adapter = readyAcp()
@@ -128,7 +227,7 @@ describe('AcpRemoteGateway', () => {
       await expect(gateway.call('owner', prompt)).rejects.toMatchObject({ code: 'PROMPT_IN_PROGRESS' })
       finishNew({ stopReason: 'end_turn' })
       await vi.waitFor(() => expect(publish).toHaveBeenCalledWith('agent.acp.frame', expect.objectContaining({
-        frame: { method: 'session/update', params: { sessionId: 'saved', update: { sessionUpdate: 'prompt_completed', stopReason: 'end_turn' } } },
+        frame: { method: 'session/update', params: { sessionId: 'saved', update: { sessionUpdate: 'prompt_completed', stopReason: 'end_turn', turnId: expect.any(String) } } },
       })))
     } finally { finishOld?.({}); finishNew?.({}); await gateway.close() }
   })
@@ -197,7 +296,7 @@ describe('AcpRemoteGateway', () => {
       try {
         await gateway.call('owner', { method: 'session/new', params: { backend, cwd } })
         await expect(gateway.call('owner', { method: 'dsh/sessionModels', params: { backend, sessionId: 'owned' } })).resolves.toMatchObject({ current: { provider: backend } })
-        if (backend === 'claude') expect(acp.call).toHaveBeenCalledWith('session/load', { sessionId: 'owned', cwd, mcpServers: [] })
+        if (backend === 'claude') expect(acp.call).toHaveBeenCalledWith('session/load', { sessionId: 'owned', cwd, mcpServers: [] }, ACP_HISTORY_LOAD_TIMEOUT_MS)
         const selection = { method: 'dsh/selectModel', params: { backend, sessionId: 'owned', model: 'b' } }
         await expect(gateway.call('other', selection)).rejects.toThrow()
         await expect(gateway.call('owner', { ...selection, params: { ...selection.params, backend: backend === 'cursor' ? 'claude' : 'cursor' } })).rejects.toThrow()
@@ -261,7 +360,7 @@ describe('AcpRemoteGateway', () => {
   })
 
   it('rejects orphan, mismatched and malformed upstream approvals without broadcasting or trusting upstream handles', async () => {
-    const fixture = await approvalFixture()
+    const fixture = await approvalFixture('cursor', 0)
     try {
       for (const params of [
         { sessionId: 'orphan', options: fixture.options },
@@ -389,7 +488,7 @@ describe('AcpRemoteGateway', () => {
     try {
       await expect(gateway.call('one', { method: 'dsh/sessionList', params: { backend: 'pi', path: cwd } })).resolves.toMatchObject({ items: [{ conversationId: 'pi-saved' }] })
       await gateway.call('one', { method: 'session/load', params: { backend: 'pi', sessionId: 'pi-saved' } })
-      expect(acp.call).toHaveBeenLastCalledWith('session/load', expect.objectContaining({ cwd, mcpServers: [] }))
+      expect(acp.call).toHaveBeenLastCalledWith('session/load', expect.objectContaining({ cwd, mcpServers: [] }), ACP_HISTORY_LOAD_TIMEOUT_MS)
       await expect(gateway.call('two', { method: 'session/load', params: { backend: 'pi', sessionId: 'pi-saved' } })).rejects.toMatchObject({ code: 'CURSOR_SESSION_OWNED' })
       let finish!: (value: unknown) => void
       vi.mocked(acp.call).mockImplementation(async method => method === 'session/prompt' ? new Promise(resolve => { finish = resolve }) : method === 'session/list' ? { sessions: [] } : {})
@@ -445,9 +544,12 @@ describe('AcpRemoteGateway', () => {
       await expect(gateway.call('invalid-requester', { method: 'dsh/sessionHistory', params: { backend: 'claude', sessionId: 'claude:saved' } })).rejects.toMatchObject({ code: 'ACP_WORKSPACE_UNAVAILABLE' })
       // Fresh Host has no in-memory cwd; load must obtain authority from session/list.
       await gateway.call('owner', { method: 'session/load', params: { backend: 'claude', sessionId: 'saved' } })
-      expect(acp.call).toHaveBeenLastCalledWith('session/load', { backend: 'claude', sessionId: 'saved', cwd, mcpServers: [] })
+      expect(acp.call).toHaveBeenLastCalledWith('session/load', { backend: 'claude', sessionId: 'saved', cwd, mcpServers: [] }, ACP_HISTORY_LOAD_TIMEOUT_MS)
       await expect(gateway.call('owner', { method: 'dsh/workspaceList', params: { backend: 'claude' } })).resolves.toEqual([{ path: cwd, title: expect.any(String) }])
       await expect(gateway.call('owner', { method: 'dsh/sessionList', params: { backend: 'claude', path: cwd } })).resolves.toMatchObject({ items: [{ conversationId: 'saved', cwd }] })
+      await gateway.call('owner', { method: 'dsh/sessionRename', params: { backend: 'claude', sessionId: 'saved', title: 'Planning' } })
+      await expect(gateway.call('reader', { method: 'dsh/sessionList', params: { backend: 'claude', path: cwd } }))
+        .resolves.toMatchObject({ items: [{ conversationId: 'saved', title: 'Planning' }] })
       for (const params of [
         { backend: 'claude', sessionId: 'missing' },
         { backend: 'claude', sessionId: 'relative' },
@@ -462,7 +564,7 @@ describe('AcpRemoteGateway', () => {
       await expect(gateway.call('other', { method: 'dsh/sessionHistory', params: { backend: 'claude', sessionId: 'claude:saved' } })).resolves.toEqual({ events: await history(), running: false })
       await gateway.call('owner', { method: 'session/prompt', params: { backend: 'claude', sessionId: 'saved', prompt: [{ type: 'text', text: 'hello' }] } })
       await expect(gateway.call('owner', { method: 'dsh/sessionHistory', params: { backend: 'claude', sessionId: 'claude:saved' } })).resolves.toEqual({ events: await history(), running: true })
-      expect(history).toHaveBeenCalledWith('saved', cwd)
+      expect(history).toHaveBeenCalledWith('saved', cwd, expect.any(AbortSignal))
       gateway.dropPeer('owner')
       await expect(gateway.call('other', { method: 'session/load', params: { backend: 'claude', sessionId: 'saved' } })).rejects.toMatchObject({ code: 'PROMPT_IN_PROGRESS' })
       finish({ stopReason: 'end_turn' })
@@ -485,7 +587,7 @@ describe('AcpRemoteGateway', () => {
       const prompt = { method: 'session/prompt', params: { backend, sessionId: 'saved', prompt: [{ type: 'text', text: 'hello' }] } }
       try {
         await expect(gateway.call('reader', read)).resolves.toEqual({ events, running: false })
-        expect(history).toHaveBeenCalledWith('saved', cwd)
+        expect(history).toHaveBeenCalledWith('saved', cwd, expect.any(AbortSignal))
         expect(vi.mocked(acp.call).mock.calls.map(([method]) => method)).toEqual(['session/list'])
         // Reading first must not reserve ownership and prevent a different peer loading.
         await expect(gateway.call('owner', { method: 'session/load', params: { backend, sessionId: 'saved' } })).resolves.toBeDefined()
@@ -559,7 +661,7 @@ describe('AcpRemoteGateway', () => {
               if (transition === 'replace') {
                 await expect(gateway.call('next-owner', { method: 'dsh/sessionHistory', params: { backend, sessionId: `${backend}:saved` } })).resolves.toEqual({ events: [], running: false })
                 expect(next.call).toHaveBeenCalledWith('session/list', {})
-                expect(next.history).toHaveBeenCalledWith('saved', nextCwd)
+                expect(next.history).toHaveBeenCalledWith('saved', nextCwd, expect.any(AbortSignal))
               } else expect(next.history).not.toHaveBeenCalled()
             } finally {
               release()
@@ -841,43 +943,162 @@ describe('AcpRemoteGateway', () => {
     }
   })
 
-  it('allows image prompts on a Hermes-owned session and reports image prompt capabilities', async () => {
-    const acp = readyAcp()
-    acp.call = vi.fn(async (method) => {
-      if (method === 'session/new') return { sessionId: 'hermes-image-session' }
-      if (method === 'session/load') return { sessionId: 'hermes-image-session' }
-      if (method === 'session/prompt') return { stopReason: 'end_turn' }
-      return {}
-    })
+  it.each(['antigravity', 'kimi', 'pi', 'cursor', 'opencode', 'claude', 'hermes'])('cancels abandoned %s history transfers while preserving other waiters and the reader slot', async backend => {
+    const cwd = await realpath(process.cwd())
+    const ids = ['shared', 'skipped', 'reopened']
+    const activeReads: Array<{ sessionId: string; signal?: AbortSignal; finish: (events: unknown[]) => void }> = []
+    const history = vi.fn((sessionId: string, _cwd: string, signal?: AbortSignal) => new Promise<unknown[]>(resolve => {
+      activeReads.push({ sessionId, signal, finish: resolve })
+    }))
+    const adapter = Object.assign(readyAcp(), { history })
+    adapter.call = vi.fn(async method => method === 'session/list'
+      ? { sessions: ids.map(sessionId => ({ sessionId, cwd })) }
+      : {})
     const gateway = new AcpRemoteGateway(
-      { enabled: true, backends: [{ id: 'hermes', enabled: true, command: 'hermes', args: ['acp'] }] },
+      { enabled: true, backends: [{ id: backend, enabled: true, command: 'fixture', args: [] }] },
       silentLogger(),
-      () => acp,
+      () => adapter,
     )
     await gateway.start()
+    const first = gateway.createPeer({ connectionId: 'first', peerDeviceId: 'one' }, async () => undefined)!
+    const second = gateway.createPeer({ connectionId: 'second', peerDeviceId: 'two' }, async () => undefined)!
+    const startRead = (peer: typeof first, sessionId: string) => {
+      const transferId = randomUUID()
+      const request = Buffer.from(JSON.stringify({ method: 'dsh/sessionHistory', params: { backend, sessionId } }))
+      const open = { transferId, totalBytes: request.byteLength, totalChunks: 1 }
+      peer.openTransfer(open)
+      peer.appendTransfer({ transferId, index: 0, data: request.toString('base64') })
+      const result = peer.commitTransfer({ transferId }).catch((error: unknown) => error)
+      return { open, result, close: () => peer.closeTransfer({ transferId }) }
+    }
+    // Synchronize at reader admission, after async catalog authority validation.
+    const waitersFor = (sessionId: string) => (gateway as unknown as {
+      pendingHistoryReads: Map<string, { waiters: Set<unknown> }>
+    }).pendingHistoryReads.get(`${backend}:${sessionId}`)?.waiters.size
     try {
-      const initResult = await gateway.call('owner', {
-        method: 'initialize',
-        params: { protocolVersion: 1, backend: 'hermes' },
-      })
-      expect(initResult).toMatchObject({
-        backend: 'hermes',
-        capabilities: {
-          promptTypes: ['text', 'image'],
-        },
-      })
+      const initiating = startRead(first, 'shared')
+      await vi.waitFor(() => expect(activeReads.map(read => read.sessionId)).toEqual(['shared']))
+      const other = startRead(second, 'shared')
+      await vi.waitFor(() => expect(waitersFor('shared')).toBe(2))
+      expect(() => first.openTransfer(initiating.open)).toThrow(expect.objectContaining({ code: 'REQUEST_CONFLICT' }))
+      expect(second.closeTransfer({ transferId: initiating.open.transferId }).closed).toBe(false)
+      expect(initiating.close().closed).toBe(true)
+      expect(await initiating.result).toMatchObject({ code: 'ACP_HISTORY_CANCELLED' })
+      expect(activeReads[0]?.signal?.aborted).toBe(false)
 
-      await gateway.call('owner', { method: 'session/new', params: { cwd: process.cwd(), backend: 'hermes' } })
-      const prompt = [
-        { type: 'text', text: 'describe this image' },
-        { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=' },
-      ]
-      const promptResult = await gateway.call('owner', {
-        method: 'session/prompt',
-        params: { sessionId: 'hermes-image-session', backend: 'hermes', prompt },
-      })
-      expect(promptResult).toMatchObject({ accepted: true, stopReason: 'in_progress' })
-    } finally { await gateway.close() }
+      const skipped = startRead(first, 'skipped')
+      await vi.waitFor(() => expect(waitersFor('skipped')).toBe(1))
+      expect(skipped.close().closed).toBe(true)
+      expect(await skipped.result).toMatchObject({ code: 'ACP_HISTORY_CANCELLED' })
+      activeReads[0]!.finish([])
+      expect(await other.result).toMatchObject({ kind: 'inline', response: { events: [] } })
+
+      const abandoned = startRead(first, 'reopened')
+      await vi.waitFor(() => expect(activeReads.map(read => read.sessionId)).toEqual(['shared', 'reopened']))
+      expect(abandoned.close().closed).toBe(true)
+      expect(await abandoned.result).toMatchObject({ code: 'ACP_HISTORY_CANCELLED' })
+      expect(activeReads[1]?.signal?.aborted).toBe(true)
+      const next = startRead(second, 'reopened')
+      await vi.waitFor(() => expect(waitersFor('reopened')).toBe(1))
+      expect(history).toHaveBeenCalledTimes(2)
+      activeReads[1]!.finish([{ old: true }])
+      await vi.waitFor(() => expect(activeReads).toHaveLength(3))
+      expect(activeReads[2]?.signal?.aborted).toBe(false)
+      activeReads[2]!.finish([{ fresh: true }])
+      expect(await next.result).toMatchObject({ kind: 'inline', response: { events: [{ fresh: true }] } })
+      expect(() => first.readTransfer({ transferId: abandoned.open.transferId, index: 0 })).toThrow()
+    } finally {
+      await first.closeAll()
+      await second.closeAll()
+      for (const read of activeReads) read.finish([])
+      await gateway.close()
+    }
+  })
+
+  it('releases cancelled transfer slots even while catalog lookup is blocked', async () => {
+    const cwd = await realpath(process.cwd())
+    type Catalog = { sessions: Array<{ sessionId: string; cwd: string }> }
+    let finishCatalog!: (catalog: Catalog) => void
+    const catalog = new Promise<Catalog>(resolve => { finishCatalog = resolve })
+    const history = vi.fn(async () => [])
+    const adapter = Object.assign(readyAcp(), { history })
+    adapter.call = vi.fn(async method => method === 'session/list' ? catalog : {})
+    const gateway = new AcpRemoteGateway(
+      { enabled: true, backends: [{ id: 'antigravity', enabled: true, command: 'fixture', args: [] }] },
+      silentLogger(),
+      () => adapter,
+    )
+    await gateway.start()
+    const peer = gateway.createPeer({ connectionId: 'reader', peerDeviceId: 'device' }, async () => undefined)!
+    const startRead = (sessionId: string) => {
+      const transferId = randomUUID()
+      const request = Buffer.from(JSON.stringify({ method: 'dsh/sessionHistory', params: { backend: 'antigravity', sessionId } }))
+      peer.openTransfer({ transferId, totalBytes: request.byteLength, totalChunks: 1 })
+      peer.appendTransfer({ transferId, index: 0, data: request.toString('base64') })
+      const result = peer.commitTransfer({ transferId }).catch((error: unknown) => error)
+      return { result, close: () => peer.closeTransfer({ transferId }) }
+    }
+    try {
+      const first = startRead('first')
+      const second = startRead('second')
+      await vi.waitFor(() => expect(adapter.call).toHaveBeenCalledWith('session/list', expect.anything()))
+      expect(first.close().closed).toBe(true)
+      expect(second.close().closed).toBe(true)
+      expect(await first.result).toMatchObject({ code: 'ACP_HISTORY_CANCELLED' })
+      expect(await second.result).toMatchObject({ code: 'ACP_HISTORY_CANCELLED' })
+      const latest = startRead('latest')
+      finishCatalog({ sessions: ['first', 'second', 'latest'].map(sessionId => ({ sessionId, cwd })) })
+      expect(await latest.result).toMatchObject({ kind: 'inline', response: { events: [] } })
+      expect(history.mock.calls).toEqual([['latest', cwd, expect.any(AbortSignal)]])
+    } finally {
+      finishCatalog({ sessions: [] })
+      await peer.closeAll()
+      await gateway.close()
+    }
+  })
+
+  it('allows image prompts on Hermes and Kimi sessions and reports image prompt capabilities', async () => {
+    await runScenarios((['hermes', 'kimi'] as const).map(backend => ({
+      name: backend,
+      run: async () => {
+        const acp = readyAcp()
+        acp.call = vi.fn(async (method) => {
+          if (method === 'session/new') return { sessionId: `${backend}-image-session` }
+          if (method === 'session/load') return { sessionId: `${backend}-image-session` }
+          if (method === 'session/prompt') return { stopReason: 'end_turn' }
+          return {}
+        })
+        const gateway = new AcpRemoteGateway(
+          { enabled: true, backends: [{ id: backend, enabled: true, command: backend, args: ['acp'] }] },
+          silentLogger(),
+          () => acp,
+        )
+        await gateway.start()
+        try {
+          const initResult = await gateway.call('owner', {
+            method: 'initialize',
+            params: { protocolVersion: 1, backend },
+          })
+          expect(initResult).toMatchObject({
+            backend,
+            capabilities: {
+              promptTypes: ['text', 'image'],
+            },
+          })
+
+          await gateway.call('owner', { method: 'session/new', params: { cwd: process.cwd(), backend } })
+          const prompt = [
+            { type: 'text', text: 'describe this image' },
+            { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=' },
+          ]
+          const promptResult = await gateway.call('owner', {
+            method: 'session/prompt',
+            params: { sessionId: `${backend}-image-session`, backend, prompt },
+          })
+          expect(promptResult).toMatchObject({ accepted: true, stopReason: 'in_progress' })
+        } finally { await gateway.close() }
+      },
+    })))
   })
 
   it('answers initialize on the gateway without forwarding to Cursor', async () => {
@@ -1008,7 +1229,7 @@ describe('AcpRemoteGateway', () => {
             method: 'session/prompt',
             params: { sessionId: 'sess-1', prompt: [{ type: 'text', text: 'hi' }] },
           })
-          expect(accepted).toEqual({ accepted: true, stopReason: 'in_progress' })
+          expect(accepted).toEqual({ accepted: true, stopReason: 'in_progress', turnId: expect.any(String) })
           expect(acp.call).toHaveBeenCalledWith('session/prompt', expect.anything())
 
           inbound?.({
@@ -1358,6 +1579,47 @@ describe('AcpRemoteGateway', () => {
     expect(init.availableBackends).toEqual(['antigravity'])
   })
 
+  it('reports the AGY adapter failure code instead of CURSOR_UNAVAILABLE', async () => {
+    const acp = readyAcp()
+    acp.start = vi.fn(async () => { throw new AntigravityAcpError('ANTIGRAVITY_BINARY_UNAVAILABLE', 'Failed to start the Antigravity CLI.') })
+    acp.isReady = () => false
+    const gateway = new AcpRemoteGateway(
+      { enabled: true, backends: [{ id: 'antigravity', enabled: true, command: 'agy', args: [] }] },
+      silentLogger(),
+      () => acp,
+    )
+    await gateway.start()
+    const diag = gateway.diagnostics().antigravity
+    expect(diag?.state).toBe('unavailable')
+    expect(diag?.errorCode).toBe('ANTIGRAVITY_BINARY_UNAVAILABLE')
+    expect(gateway.status().error).toBe('ANTIGRAVITY_BINARY_UNAVAILABLE')
+    expect(gateway.status().available).toBe(false)
+  })
+
+  it('publishes the AGY adapter failure code on the prompt_failed frame, not CURSOR_UNAVAILABLE', async () => {
+    const acp = readyAcp()
+    acp.call = vi.fn(async (method: string) => {
+      if (method === 'session/prompt') throw new AntigravityAcpError('ANTIGRAVITY_TURN_FAILED', 'Execution error')
+      return method === 'session/new' ? { sessionId: 'agy-session' } : {}
+    })
+    const frames: Array<[string, any]> = []
+    const gateway = new AcpRemoteGateway(
+      { enabled: true, backends: [{ id: 'antigravity', enabled: true, command: 'agy', args: [] }] },
+      silentLogger(),
+      () => acp,
+    )
+    await gateway.start()
+    const peer = gateway.createPeer({ connectionId: 'owner', peerDeviceId: 'device' } as never, async (event, data) => { frames.push([event, data]) })!
+    try {
+      await gateway.call('owner', { method: 'session/new', params: { backend: 'antigravity', cwd: process.cwd() } })
+      await peer.openStream({ streamId: 'agy-stream', sessionId: 'antigravity:agy-session' })
+      await gateway.call('owner', { method: 'session/prompt', params: { backend: 'antigravity', sessionId: 'agy-session', prompt: [{ type: 'text', text: 'hi' }] } })
+      await vi.waitFor(() => expect(JSON.stringify(frames)).toContain('prompt_failed'))
+      const failed = frames.find(([, data]) => JSON.stringify(data).includes('prompt_failed'))!
+      expect((failed[1] as any).frame.params.update.code).toBe('ANTIGRAVITY_TURN_FAILED')
+    } finally { await gateway.close() }
+  })
+
   it('transitions gateway state to unavailable when backend restart attempts are exhausted', async () => {
     await runScenarios([
       {
@@ -1603,7 +1865,7 @@ describe('AcpRemoteGateway', () => {
         method: 'dsh/sessionHistory',
         params: { sessionId: 'claude:saved' },
       })).resolves.toEqual({ events: historyEvents, running: false })
-      expect(claudeHistory).toHaveBeenCalledWith('saved', cwd)
+      expect(claudeHistory).toHaveBeenCalledWith('saved', cwd, expect.any(AbortSignal))
       expect(cursor.call).not.toHaveBeenCalled()
 
       // Prefix conflicting with an already-bound backend must still fail closed.
@@ -1826,10 +2088,113 @@ describe('AcpRemoteGateway', () => {
     }
   })
 
-  it('serves cached read-only models/modes from history without loading the live session and reports running authority', async () => {
+  it('reloads evicted Pi sessions through the gateway before prompting', async () => {
+    const cwd = await realpath(process.cwd())
+    const ids = Array.from({ length: 31 }, (_, index) => `saved-${index}`)
+    const prompted: Array<{ sessionId: string; mode: string }> = []
+    const adapter = new PiAcpClient('pi-acp', undefined, {}, () => {
+      const child = readyAcp()
+      let mode = 'auto'
+      child.call = vi.fn(async (method, params) => {
+        if (method === 'session/list') return { sessions: ids.map(sessionId => ({ sessionId, cwd })) }
+        const { sessionId, modeId } = params as { sessionId: string; modeId?: string }
+        if (method === 'session/load') return {
+          sessionId, modes: { currentModeId: mode, availableModes: [{ id: 'auto', name: 'Auto' }, { id: 'default', name: 'Default' }] },
+        }
+        if (method === 'session/set_mode' && modeId) mode = modeId
+        if (method === 'session/prompt') prompted.push({ sessionId, mode })
+        return { stopReason: 'end_turn' }
+      })
+      return child
+    })
+    const gateway = new AcpRemoteGateway(
+      { enabled: true, backends: [{ id: 'pi', enabled: true, command: 'pi-acp', args: [] }] },
+      silentLogger(),
+      () => adapter,
+    )
+    await gateway.start()
+    try {
+      for (const sessionId of ids) {
+        await gateway.call('owner', { method: 'session/load', params: { backend: 'pi', sessionId } })
+      }
+      expect(adapter.isSessionLoaded(ids[0])).toBe(false)
+      await expect(gateway.call('owner', {
+        method: 'dsh/selectPermission',
+        params: { backend: 'pi', sessionId: ids[0], preset: 'workspace-write' },
+      })).resolves.toEqual({ preset: 'workspace-write' })
+      expect(adapter.isSessionLoaded(ids[0])).toBe(true)
+      // Make the newly configured session idle and oldest again. The next
+      // process starts in Auto and must receive the stored downgrade before prompting.
+      for (const sessionId of ids.slice(1)) {
+        await gateway.call('owner', { method: 'session/load', params: { backend: 'pi', sessionId } })
+      }
+      expect(adapter.isSessionLoaded(ids[0])).toBe(false)
+      // An explicit load can warm the session before the prompt. The stored
+      // permission must still be restored to the new process.
+      await gateway.call('owner', { method: 'session/load', params: { backend: 'pi', sessionId: ids[0] } })
+      for (const sessionId of [ids[30], ids[0]]) {
+        await expect(gateway.call('owner', {
+          method: 'session/prompt',
+          params: { backend: 'pi', sessionId, prompt: [{ type: 'text', text: 'hello' }] },
+        })).resolves.toMatchObject({ accepted: true })
+      }
+      await vi.waitFor(() => expect(prompted).toEqual([{ sessionId: ids[30], mode: 'auto' }, { sessionId: ids[0], mode: 'default' }]))
+      await vi.waitFor(() => expect(gateway.hasTurnInFlight(ids[0])).toBe(false))
+      await gateway.call('owner', {
+        method: 'session/set_mode', params: { backend: 'pi', sessionId: ids[0], modeId: 'auto' },
+      })
+      await gateway.call('owner', {
+        method: 'session/prompt', params: { backend: 'pi', sessionId: ids[0], prompt: [{ type: 'text', text: 'hello again' }] },
+      })
+      await vi.waitFor(() => expect(prompted.at(2)).toEqual({ sessionId: ids[0], mode: 'auto' }))
+    } finally { await gateway.close() }
+  })
+
+  it('drops metadata from a history read invalidated by a concurrent model change', async () => {
+    const cwd = await realpath(process.cwd())
+    let meta: { models: { current: { model: string } } } | undefined
+    let finishHistory!: () => void
+    const history = vi.fn(async () => {
+      await new Promise<void>(resolve => { finishHistory = resolve })
+      meta = { models: { current: { model: 'before' } } }
+      return []
+    })
+    const adapter = Object.assign(readyAcp(), {
+      history,
+      lastHistoryMetadata: () => meta,
+      invalidateHistoryMetadata: () => { meta = undefined },
+    })
+    adapter.call = vi.fn(async method => {
+      if (method === 'session/list') return { sessions: [{ sessionId: 'saved', cwd }] }
+      return { sessionId: 'saved' }
+    })
+    const gateway = new AcpRemoteGateway(
+      { enabled: true, backends: [{ id: 'claude', enabled: true, command: 'claude-agent-acp', args: [] }] },
+      silentLogger(),
+      () => adapter,
+    )
+    await gateway.start()
+    try {
+      const details = gateway.call('owner', {
+        method: 'dsh/sessionHistory', params: { backend: 'claude', sessionId: 'saved', maxMessages: 60 },
+      })
+      await vi.waitFor(() => expect(history).toHaveBeenCalledOnce())
+      await gateway.call('owner', {
+        method: 'dsh/selectModel', params: { backend: 'claude', sessionId: 'saved', model: 'after' },
+      })
+      finishHistory()
+      await expect(details).resolves.not.toHaveProperty('models')
+      expect(adapter.lastHistoryMetadata()).toBeUndefined()
+    } finally {
+      finishHistory?.()
+      await gateway.close()
+    }
+  })
+
+  it('serves cached read-only models, modes and commands from history without loading the live session and reports running authority', async () => {
     const cwd = await realpath(process.cwd())
     let loaded = false
-    let cachedMeta: { models?: unknown; modes?: { currentModeId?: string; availableModes: Array<{ id: string; name: string }> }; commands?: unknown[] } | undefined
+    let cachedMeta: { models?: unknown; modes?: { currentModeId?: string; availableModes: Array<{ id: string; name: string }> }; commands?: Array<{ name: string }> } | undefined
     const cachedModels = {
       providers: [{ id: 'antigravity', name: 'Antigravity', models: [{ id: 'gemini-3-pro', name: 'Gemini 3 Pro' }] }],
       selected: { provider: 'antigravity', model: 'gemini-3-pro' },
@@ -1838,8 +2203,9 @@ describe('AcpRemoteGateway', () => {
       currentModeId: 'agent',
       availableModes: [{ id: 'agent', name: 'Agent' }],
     }
+    const cachedCommands = [{ name: 'review' }]
     const history = vi.fn(async () => {
-      cachedMeta = { models: cachedModels, modes: cachedModes }
+      cachedMeta = { models: cachedModels, modes: cachedModes, commands: cachedCommands }
       return []
     })
     let resolvePrompt!: (value: unknown) => void
@@ -1865,11 +2231,12 @@ describe('AcpRemoteGateway', () => {
     try {
       const historyResult = await gateway.call('owner', {
         method: 'dsh/sessionHistory',
-        params: { backend: 'antigravity', sessionId: 'antigravity:saved-agy' },
-      }) as { events: unknown[]; running?: boolean; modes?: unknown }
-      expect(historyResult).toMatchObject({ events: [], running: false, modes: cachedModes })
+        params: { backend: 'antigravity', sessionId: 'antigravity:saved-agy', maxMessages: 60 },
+      })
+      expect(historyResult).toMatchObject({ events: [], running: false, modes: cachedModes, models: cachedModels, commands: cachedCommands })
 
-      // Read-only model & mode queries after history must reuse cached metadata without triggering live session/load.
+      // Exercise the paged cache after the adapter's bounded metadata has been dropped.
+      cachedMeta = undefined
       await expect(gateway.call('owner', {
         method: 'dsh/sessionModels',
         params: { backend: 'antigravity', sessionId: 'saved-agy' },
@@ -1878,14 +2245,18 @@ describe('AcpRemoteGateway', () => {
         method: 'dsh/sessionModes',
         params: { backend: 'antigravity', sessionId: 'saved-agy' },
       })).resolves.toEqual(cachedModes)
-      expect(acp.call).not.toHaveBeenCalledWith('session/load', expect.anything())
+      await expect(gateway.call('owner', {
+        method: 'dsh/sessionCommands',
+        params: { backend: 'antigravity', sessionId: 'saved-agy' },
+      })).resolves.toEqual({ commands: cachedCommands })
+      expect(vi.mocked(acp.call).mock.calls.some(([method]) => method === 'session/load')).toBe(false)
 
       // Mutating calls still load the live session and invalidate cached metadata.
       await expect(gateway.call('owner', {
         method: 'dsh/selectModel',
         params: { backend: 'antigravity', sessionId: 'saved-agy', model: 'gemini-3-pro' },
       })).resolves.toBeDefined()
-      expect(acp.call).toHaveBeenCalledWith('session/load', { sessionId: 'saved-agy', cwd, mcpServers: [] })
+      expect(acp.call).toHaveBeenCalledWith('session/load', { sessionId: 'saved-agy', cwd, mcpServers: [] }, ACP_HISTORY_LOAD_TIMEOUT_MS)
 
       // Active prompt makes dsh/sessionHistory report running: true until the turn settles.
       await gateway.call('owner', {
@@ -2002,14 +2373,458 @@ describe('AcpRemoteGateway', () => {
       },
     })))
   })
+
+  it('normalizes file:// and Windows URI catalog cwds across workspaceList, sessionList, session/load, and history', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-acp-cwd-'))
+    try {
+      const dirA = join(root, 'vue fabric 中文')
+      const dirB = join(root, 'other-proj')
+      await mkdir(dirA, { recursive: true })
+      await mkdir(dirB, { recursive: true })
+      const projA = await realpath(dirA)
+      const projB = await realpath(dirB)
+      const fileUriA = pathToFileURL(projA).href
+
+      const history = vi.fn(async () => [{ method: 'session/update', params: { sessionId: 's-uri' } }])
+      const acp = Object.assign(readyAcp(), { history })
+      acp.call = vi.fn(async (method: string, params: any) => {
+        if (method === 'session/list') {
+          return {
+            sessions: [
+              { sessionId: 's-uri', cwd: fileUriA, title: 'URI Session', updatedAt: '2026-11-25T10:00:00Z' },
+              { sessionId: 's-remote-rejected', cwd: 'file://remote/share/bad' },
+            ],
+            nextCursor: null,
+          }
+        }
+        if (method === 'session/load') return { sessionId: params.sessionId }
+        return {}
+      })
+
+      const gw1 = new AcpRemoteGateway(
+        { enabled: true, backends: [{ id: 'antigravity', enabled: true, command: 'agy', args: ['acp'] }] },
+        silentLogger(),
+        () => acp,
+      )
+      await gw1.start()
+      try {
+        expect(await gw1.call('c1', { method: 'dsh/workspaceList', params: { backend: 'antigravity' } })).toEqual([
+          { path: projA, title: 'vue fabric 中文' },
+        ])
+        await expect(gw1.call('c1', { method: 'dsh/sessionList', params: { backend: 'antigravity', path: projA } })).resolves.toMatchObject({
+          items: [{ conversationId: 's-uri', title: 'URI Session', cwd: projA }],
+        })
+        await gw1.call('c1', { method: 'session/load', params: { backend: 'antigravity', sessionId: 's-uri' } })
+        expect(acp.call).toHaveBeenLastCalledWith('session/load', { backend: 'antigravity', sessionId: 's-uri', cwd: projA, mcpServers: [] }, ACP_HISTORY_LOAD_TIMEOUT_MS)
+        await expect(gw1.call('c1', { method: 'dsh/sessionHistory', params: { backend: 'antigravity', sessionId: 'antigravity:s-uri' } })).resolves.toMatchObject({
+          events: [{ method: 'session/update', params: { sessionId: 's-uri' } }],
+        })
+        expect(history).toHaveBeenCalledWith('s-uri', projA, expect.any(AbortSignal))
+      } finally {
+        await gw1.close()
+      }
+
+      if (process.platform === 'win32') {
+        const toVscodeWinPathname = (p: string) =>
+          `/${p[0]!.toLowerCase()}%3A/${p.slice(3).split('\\').map(seg => encodeURIComponent(seg)).join('/')}`
+        const winEncodedA = toVscodeWinPathname(projA)
+        const winEncodedB = toVscodeWinPathname(projB)
+        const listCalls: Array<unknown> = []
+        const agyWin = Object.assign(readyAcp(), { history: vi.fn(async () => []) })
+        agyWin.call = vi.fn(async (method: string, params: any) => {
+          if (method === 'session/list') {
+            listCalls.push(params)
+            if (params?.cwd) return { sessions: [], nextCursor: null }
+            return {
+              sessions: [
+                { sessionId: 's-win-a', cwd: winEncodedA, title: 'Win A', updatedAt: '2026-11-25T10:00:00Z' },
+                { sessionId: 's-win-b', cwd: winEncodedB, title: 'Win B', updatedAt: '2026-11-25T09:00:00Z' },
+              ],
+              nextCursor: null,
+            }
+          }
+          if (method === 'session/load') return { sessionId: params.sessionId }
+          return {}
+        })
+        const gwWin = new AcpRemoteGateway(
+          { enabled: true, backends: [{ id: 'antigravity', enabled: true, command: 'agy', args: ['acp'] }] },
+          silentLogger(),
+          () => agyWin,
+        )
+        await gwWin.start()
+        try {
+          const workspaces = await gwWin.call('c2', { method: 'dsh/workspaceList', params: { backend: 'antigravity' } }) as Array<{ path: string }>
+          expect(workspaces.map(w => w.path).sort()).toEqual([projA, projB].sort())
+          listCalls.length = 0
+          const listed = await gwWin.call('c2', { method: 'dsh/sessionList', params: { backend: 'antigravity', path: projA } }) as { items: Array<{ conversationId: string; cwd: string }> }
+          expect(listCalls).toEqual([{ cwd: projA }, {}])
+          expect(listed.items).toEqual([expect.objectContaining({ conversationId: 's-win-a', cwd: projA })])
+          await gwWin.call('c2', { method: 'session/load', params: { backend: 'antigravity', sessionId: 's-win-a' } })
+          expect(agyWin.call).toHaveBeenLastCalledWith('session/load', { backend: 'antigravity', sessionId: 's-win-a', cwd: projA, mcpServers: [] }, ACP_HISTORY_LOAD_TIMEOUT_MS)
+        } finally {
+          await gwWin.close()
+        }
+      }
+
+      const claudeListCalls: Array<unknown> = []
+      const claude = Object.assign(readyAcp(), { history: vi.fn(async () => []) })
+      claude.call = vi.fn(async (method: string, params: any) => {
+        if (method === 'session/list') {
+          claudeListCalls.push(params)
+          return { sessions: [], nextCursor: null }
+        }
+        return {}
+      })
+      const gwClaude = new AcpRemoteGateway(
+        { enabled: true, backends: [{ id: 'claude', enabled: true, command: 'claude-agent-acp', args: [] }] },
+        silentLogger(),
+        () => claude,
+      )
+      await gwClaude.start()
+      try {
+        await expect(gwClaude.call('c3', { method: 'dsh/sessionList', params: { backend: 'claude', path: projA } })).resolves.toEqual({ items: [] })
+        expect(claudeListCalls).toEqual([{ cwd: projA }])
+      } finally {
+        await gwClaude.close()
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('does not fall back to process.cwd() when workspace catalog is empty and guards workspace paths', async () => {
+    const storeDir = await mkdtemp(join(tmpdir(), 'dsh-acp-empty-agy-'))
+    const legacyAgyStoreDir = await mkdtemp(join(tmpdir(), 'dsh-acp-legacy-agy-'))
+    const isolatedCwd = await realpath(await mkdtemp(join(tmpdir(), 'dsh-acp-isolated-cwd-')))
+    const prevDshHome = process.env.DSH_HOME
+    const cwdSpy = vi.spyOn(process, 'cwd').mockReturnValue(isolatedCwd)
+    let gateway: AcpRemoteGateway | undefined
+    let legacyGateway: AcpRemoteGateway | undefined
+    try {
+      const customDshHome = join(storeDir, 'dsh-home')
+      await mkdir(join(customDshHome, 'skills'), { recursive: true })
+      process.env.DSH_HOME = customDshHome
+      const homeDir = await realpath(homedir())
+      const agy = Object.assign(readyAcp(), { history: vi.fn(async () => []) })
+      agy.call = vi.fn(async method => method === 'session/list' ? { sessions: [], nextCursor: null } : {})
+      const cursor = Object.assign(readyAcp(), { history: vi.fn(async () => []) })
+      cursor.call = vi.fn(async method => method === 'session/list' ? { sessions: [], nextCursor: null } : {})
+      const opencode = Object.assign(readyAcp(), { history: vi.fn(async () => []) })
+      opencode.call = vi.fn(async method => method === 'session/list' ? { sessions: [], nextCursor: null } : {})
+      gateway = new AcpRemoteGateway(
+        {
+          enabled: true,
+          backends: [
+            { id: 'antigravity', enabled: true, command: 'agy', args: ['acp'] },
+            { id: 'cursor', enabled: true, command: 'cursor', args: ['acp'] },
+            { id: 'opencode', enabled: true, command: 'opencode', args: ['acp'] },
+          ],
+        },
+        silentLogger(),
+        (_bin, _logger, backend) => backend.id === 'cursor' ? cursor : backend.id === 'opencode' ? opencode : agy,
+        undefined,
+        undefined,
+        undefined,
+        AcpWorkspaceStore.inDirectory(storeDir),
+      )
+      const legacyAgy = readyAcp()
+      legacyGateway = new AcpRemoteGateway(
+        { enabled: true, backends: [{ id: 'antigravity', enabled: true, command: 'agy', args: ['--stream-json'] }] },
+        silentLogger(),
+        () => legacyAgy,
+        undefined,
+        undefined,
+        undefined,
+        AcpWorkspaceStore.inDirectory(legacyAgyStoreDir),
+      )
+      await gateway.start()
+      await legacyGateway.start()
+
+      for (const backend of ['antigravity', 'cursor', 'opencode'] as const) {
+        const workspaces = await gateway.call('owner', { method: 'dsh/workspaceList', params: { backend } }) as Array<{ path: string }>
+        expect(workspaces.some(w => w.path === isolatedCwd)).toBe(false)
+      }
+      const legacyWorkspaces = await legacyGateway.call('owner', { method: 'dsh/workspaceList', params: { backend: 'antigravity' } }) as Array<{ path: string }>
+      expect(legacyWorkspaces.some(w => w.path === isolatedCwd)).toBe(false)
+
+      const disallowedDirs = [homeDir, customDshHome, join(customDshHome, 'skills'), '/', ...(process.platform === 'win32' ? [] : ['/etc'])]
+      for (const path of disallowedDirs) {
+        await expect(gateway.call('owner', { method: 'dsh/workspaceCreate', params: { backend: 'cursor', path } }))
+          .rejects.toMatchObject({ code: 'CURSOR_PATH_NOT_ALLOWED' })
+        await expect(gateway.call('owner', { method: 'session/new', params: { backend: 'cursor', cwd: path } }))
+          .rejects.toMatchObject({ code: 'CURSOR_PATH_NOT_ALLOWED' })
+        await expect(gateway.call('owner', { method: 'dsh/workspaceRename', params: { backend: 'cursor', path, title: 'disallowed' } }))
+          .rejects.toMatchObject({ code: 'CURSOR_PATH_NOT_ALLOWED' })
+        await expect(gateway.call('owner', { method: 'dsh/workspaceReorder', params: { backend: 'cursor', paths: [path] } }))
+          .rejects.toMatchObject({ code: 'CURSOR_PATH_NOT_ALLOWED' })
+      }
+
+      await expect(gateway.call('owner', { method: 'dsh/directoryList', params: { path: '~' } }))
+        .resolves.toMatchObject({ path: homeDir })
+      await expect(gateway.call('owner', { method: 'dsh/directoryList', params: { path: homeDir } }))
+        .resolves.toMatchObject({ path: homeDir })
+
+      // Legacy persisted home workspace remains listable and deletable with tombstone.
+      const legacyStoreDir = await mkdtemp(join(tmpdir(), 'dsh-acp-legacy-home-'))
+      try {
+        await AcpWorkspaceStore.inDirectory(legacyStoreDir).upsertWorkspace('cursor', homeDir, 'legacy-home')
+        const migratedGateway = new AcpRemoteGateway(
+          { enabled: true, backends: [{ id: 'cursor', enabled: true, command: 'cursor', args: ['acp'] }] },
+          silentLogger(),
+          () => cursor,
+          undefined,
+          undefined,
+          undefined,
+          AcpWorkspaceStore.inDirectory(legacyStoreDir),
+        )
+        await migratedGateway.start()
+        try {
+          const legacyListed = await migratedGateway.call('owner', { method: 'dsh/workspaceList', params: { backend: 'cursor' } }) as Array<{ path: string }>
+          expect(legacyListed.some(w => w.path === homeDir)).toBe(true)
+          await migratedGateway.call('owner', { method: 'dsh/workspaceDelete', params: { backend: 'cursor', path: homeDir } })
+          const afterDelete = await migratedGateway.call('owner', { method: 'dsh/workspaceList', params: { backend: 'cursor' } }) as Array<{ path: string }>
+          expect(afterDelete.some(w => w.path === homeDir)).toBe(false)
+          await expect(migratedGateway.call('owner', { method: 'dsh/workspaceRename', params: { backend: 'cursor', path: homeDir, title: 'resurrected' } }))
+            .rejects.toMatchObject({ code: 'CURSOR_PATH_NOT_ALLOWED' })
+          await expect(migratedGateway.call('owner', { method: 'dsh/workspaceReorder', params: { backend: 'cursor', paths: [homeDir] } }))
+            .rejects.toMatchObject({ code: 'CURSOR_PATH_NOT_ALLOWED' })
+        } finally {
+          await migratedGateway.close()
+        }
+      } finally {
+        await rm(legacyStoreDir, { recursive: true, force: true })
+      }
+    } finally {
+      cwdSpy.mockRestore()
+      if (prevDshHome === undefined) delete process.env.DSH_HOME
+      else process.env.DSH_HOME = prevDshHome
+      await gateway?.close()
+      await legacyGateway?.close()
+      await rm(storeDir, { recursive: true, force: true })
+      await rm(legacyAgyStoreDir, { recursive: true, force: true })
+      await rm(isolatedCwd, { recursive: true, force: true })
+    }
+  })
+
+  it('slices ACP history pages across interleaved tool pairs and leading turn markers', () => {
+    const events = [
+      { type: 'event', event: { type: 'turn/start', seq: 0, time: 1, data: { turn: 0 } } },
+      { type: 'event', event: { type: 'step/start', seq: 1, time: 1, data: { turn: 0, step: 0 } } },
+      { type: 'event', event: { type: 'user/message', seq: 2, time: 1, data: { text: 'u0' } } },
+      { type: 'event', event: { type: 'assistant/message', seq: 3, time: 1, data: { text: 'a0' } } },
+      { type: 'event', event: { type: 'turn/end', seq: 4, time: 1, data: { turn: 0 } } },
+      { type: 'event', event: { type: 'turn/start', seq: 5, time: 2, data: { turn: 1 } } },
+      { type: 'event', event: { type: 'step/start', seq: 6, time: 2, data: { turn: 1, step: 0 } } },
+      { type: 'event', event: { type: 'tool/call', seq: 7, time: 2, data: { callId: 'c1' } } },
+      { type: 'event', event: { type: 'tool/call', seq: 8, time: 2, data: { callId: 'c2' } } },
+      { type: 'event', event: { type: 'tool/result', seq: 9, time: 2, data: { callId: 'c2' } } },
+      { type: 'event', event: { type: 'tool/result', seq: 10, time: 2, data: { callId: 'c1' } } },
+      { type: 'event', event: { type: 'turn/end', seq: 11, time: 2, data: { turn: 1 } } },
+    ]
+    const page1 = sliceAcpHistoryEvents(events, undefined, 1)
+    expect(page1.hasMore).toBe(true)
+    expect(page1.oldestSeq).toBe(5)
+    expect(page1.events.map(e => (e as { event: { seq: number } }).event.seq)).toEqual([5, 6, 7, 8, 9, 10, 11])
+
+    const page2 = sliceAcpHistoryEvents(events, page1.oldestSeq, 2)
+    expect(page2.hasMore).toBe(false)
+    expect(page2.oldestSeq).toBe(0)
+    expect(page2.events.map(e => (e as { event: { seq: number } }).event.seq)).toEqual([0, 1, 2, 3, 4])
+
+    expect(sliceAcpHistoryEvents(events, 0, 2)).toEqual({ events: [], hasMore: false })
+  })
+
+  it('does not extend a page for results without an earlier call', () => {
+    const events = [
+      { type: 'user/message', seq: 0 },
+      { type: 'user/message', seq: 1 },
+      { type: 'tool/result', seq: 2, data: { callId: 'missing' } },
+      { type: 'user/message', seq: 3 },
+      { type: 'tool/call', seq: 4, data: { callId: 'missing' } },
+      { type: 'tool/result', seq: 5, data: { callId: 'orphan' } },
+    ]
+    expect(sliceAcpHistoryEvents(events, undefined, 2)).toEqual({ events: events.slice(3), hasMore: true, oldestSeq: 3 })
+    expect(sliceAcpHistoryEvents(events, 3, 1)).toEqual({ events: events.slice(1, 3), hasMore: true, oldestSeq: 1 })
+  })
+
+  it('prewarms ACP history on native sessionList/sessionHistory and caches older paginated reads until invalidated', async () => {
+    const storeDir = await mkdtemp(join(tmpdir(), 'dsh-acp-page-cache-'))
+    const prewarmHistory = vi.fn()
+    const historyEvents = [
+      { type: 'event', event: { type: 'user/message', seq: 0, time: 1, data: { text: 'u1' } } },
+      { type: 'event', event: { type: 'assistant/message', seq: 1, time: 2, data: { text: 'a1' } } },
+      { type: 'event', event: { type: 'user/message', seq: 2, time: 3, data: { text: 'u2' } } },
+      { type: 'event', event: { type: 'assistant/message', seq: 3, time: 4, data: { text: 'a2' } } },
+    ]
+    const historySpy = vi.fn(async () => historyEvents)
+    const agy = Object.assign(readyAcp(), { prewarmHistory, history: historySpy })
+    agy.call = vi.fn(async method => method === 'session/list'
+      ? { sessions: [{ sessionId: 'ses-page', cwd: process.cwd(), title: 'Paged', updatedAt: '2026-01-01T00:00:00Z' }], nextCursor: null }
+      : {})
+    const gateway = new AcpRemoteGateway(
+      { enabled: true, backends: [{ id: 'antigravity', enabled: true, command: 'agy', args: ['acp'] }] },
+      silentLogger(),
+      () => agy,
+      undefined,
+      undefined,
+      undefined,
+      AcpWorkspaceStore.inDirectory(storeDir),
+    )
+    await gateway.start()
+    try {
+      await gateway.call('owner', { method: 'dsh/workspaceList', params: { backend: 'antigravity' } })
+      expect(prewarmHistory).not.toHaveBeenCalled()
+
+      await gateway.call('owner', { method: 'dsh/sessionList', params: { backend: 'antigravity', path: process.cwd(), prewarm: false } })
+      expect(prewarmHistory).not.toHaveBeenCalled()
+
+      await gateway.call('owner', { method: 'dsh/sessionList', params: { backend: 'antigravity', path: process.cwd() } })
+      expect(prewarmHistory).toHaveBeenCalledTimes(1)
+
+      const page1 = await gateway.call('owner', {
+        method: 'dsh/sessionHistory',
+        params: { backend: 'antigravity', sessionId: 'ses-page', maxMessages: 2 },
+      }) as { events: unknown[]; hasMore: boolean; oldestSeq?: number }
+      expect(page1.events).toHaveLength(2)
+      expect(page1.hasMore).toBe(true)
+      expect(page1.oldestSeq).toBe(2)
+      expect(historySpy).toHaveBeenCalledTimes(1)
+      expect(prewarmHistory).toHaveBeenCalledTimes(2)
+
+      const page2 = await gateway.call('owner', {
+        method: 'dsh/sessionHistory',
+        params: { backend: 'antigravity', sessionId: 'ses-page', beforeSeq: page1.oldestSeq, maxMessages: 2 },
+      }) as { events: unknown[]; hasMore: boolean; oldestSeq?: number }
+      expect(page2.events).toHaveLength(2)
+      expect(page2.hasMore).toBe(false)
+      expect(page2.oldestSeq).toBe(0)
+      expect(historySpy).toHaveBeenCalledTimes(1)
+
+      ;(gateway as unknown as { invalidateSessionHistory: (id: string) => void }).invalidateSessionHistory('ses-page')
+      await gateway.call('owner', {
+        method: 'dsh/sessionHistory',
+        params: { backend: 'antigravity', sessionId: 'ses-page', beforeSeq: 2, maxMessages: 2 },
+      })
+      expect(historySpy).toHaveBeenCalledTimes(2)
+    } finally {
+      await gateway.close()
+      await rm(storeDir, { recursive: true, force: true })
+    }
+  })
+
+  it('pushes down dsh/sessionHistory pagination for legacy stream-json antigravity and native claude/antigravity multi-page walks', async () => {
+    const tempHome = await mkdtemp(join(tmpdir(), 'dsh-acp-legacy-agy-home-'))
+    const storeDir = await mkdtemp(join(tmpdir(), 'dsh-acp-legacy-agy-store-'))
+    const prevHome = process.env.HOME
+    const prevUserProfile = process.env.USERPROFILE
+    process.env.HOME = tempHome
+    process.env.USERPROFILE = tempHome
+    const legacyDir = join(tempHome, '.gemini', 'antigravity-cli', 'brain', 'legacy-paged', '.system_generated', 'logs')
+    await mkdir(legacyDir, { recursive: true })
+    await writeFile(join(legacyDir, 'transcript.jsonl'), [
+      JSON.stringify({ type: 'USER_INPUT', step_index: 1, created_at: '2026-10-07T00:00:00Z', content: 'u1' }),
+      JSON.stringify({ type: 'PLANNER_RESPONSE', step_index: 2, created_at: '2026-10-07T00:00:01Z', content: 'a1' }),
+      JSON.stringify({ type: 'USER_INPUT', step_index: 3, created_at: '2026-10-07T00:00:02Z', content: 'u2' }),
+      JSON.stringify({ type: 'PLANNER_RESPONSE', step_index: 4, created_at: '2026-10-07T00:00:03Z', content: 'a2' }),
+    ].join('\n') + '\n')
+
+    const legacyAgy = readyAcp()
+    const legacyGateway = new AcpRemoteGateway(
+      { enabled: true, backends: [{ id: 'antigravity', enabled: true, command: 'agy', args: ['--input-format', 'stream-json'] }] },
+      silentLogger(),
+      () => legacyAgy,
+      undefined,
+      undefined,
+      undefined,
+      AcpWorkspaceStore.inDirectory(storeDir),
+    )
+
+    const claudeEvents = [
+      { type: 'event', event: { type: 'turn/start', seq: 0, time: 0, data: { turn: 1 } } },
+      { type: 'event', event: { type: 'user/message', seq: 1, time: 0, data: { content: [{ type: 'text', text: 'q1' }] } } },
+      { type: 'event', event: { type: 'assistant/message', seq: 2, time: 0, data: { message: { content: [{ type: 'text', text: 'r1' }] } } } },
+      { type: 'event', event: { type: 'turn/end', seq: 3, time: 0, data: { turn: 1 } } },
+      { type: 'event', event: { type: 'turn/start', seq: 4, time: 0, data: { turn: 2 } } },
+      { type: 'event', event: { type: 'user/message', seq: 5, time: 0, data: { content: [{ type: 'text', text: 'q2' }] } } },
+      { type: 'event', event: { type: 'assistant/message', seq: 6, time: 0, data: { message: { content: [{ type: 'text', text: 'r2' }] } } } },
+      { type: 'event', event: { type: 'turn/end', seq: 7, time: 0, data: { turn: 2 } } },
+    ]
+    const claudeHistorySpy = vi.fn(async () => claudeEvents)
+    const claude = Object.assign(readyAcp(), { history: claudeHistorySpy })
+    claude.call = vi.fn(async method => method === 'session/list'
+      ? { sessions: [{ sessionId: 'claude-paged', cwd: process.cwd(), title: 'Claude Paged', updatedAt: '2026-01-01T00:00:00Z' }], nextCursor: null }
+      : {})
+    const claudeGateway = new AcpRemoteGateway(
+      { enabled: true, backends: [{ id: 'claude', enabled: true, command: 'claude-agent-acp', args: [] }] },
+      silentLogger(),
+      () => claude,
+      undefined,
+      undefined,
+      undefined,
+      AcpWorkspaceStore.inDirectory(storeDir),
+    )
+
+    try {
+      await legacyGateway.start()
+      const legacyPage1 = await legacyGateway.call('owner', {
+        method: 'dsh/sessionHistory',
+        params: { backend: 'antigravity', sessionId: 'acp:legacy-paged', maxMessages: 2 },
+      }) as { events: Array<{ event: { seq: number; type: string } }>; hasMore: boolean; oldestSeq?: number }
+      expect(legacyPage1.hasMore).toBe(true)
+      expect(legacyPage1.oldestSeq).toBeDefined()
+      expect(legacyPage1.events.some(e => e.event.type === 'user/message')).toBe(true)
+
+      const legacyPage2 = await legacyGateway.call('owner', {
+        method: 'dsh/sessionHistory',
+        params: { backend: 'antigravity', sessionId: 'acp:legacy-paged', beforeSeq: legacyPage1.oldestSeq, maxMessages: 2 },
+      }) as { events: Array<{ event: { seq: number; type: string } }>; hasMore: boolean; oldestSeq?: number }
+      expect(legacyPage2.hasMore).toBe(false)
+      expect(legacyPage2.oldestSeq!).toBeLessThan(legacyPage1.oldestSeq!)
+      expect(legacyPage2.events.every(e => e.event.seq < legacyPage1.oldestSeq!)).toBe(true)
+
+      await claudeGateway.start()
+      const claudePage1 = await claudeGateway.call('owner', {
+        method: 'dsh/sessionHistory',
+        params: { backend: 'claude', sessionId: 'claude:claude-paged', maxMessages: 2 },
+      }) as { events: Array<{ event: { seq: number } }>; hasMore: boolean; oldestSeq?: number }
+      expect(claudePage1.hasMore).toBe(true)
+      expect(claudePage1.oldestSeq).toBe(4)
+
+      const claudePage2 = await claudeGateway.call('owner', {
+        method: 'dsh/sessionHistory',
+        params: { backend: 'claude', sessionId: 'claude:claude-paged', beforeSeq: claudePage1.oldestSeq, maxMessages: 2 },
+      }) as { events: Array<{ event: { seq: number } }>; hasMore: boolean; oldestSeq?: number }
+      expect(claudePage2.hasMore).toBe(false)
+      expect(claudePage2.oldestSeq).toBe(0)
+      expect(claudeHistorySpy).toHaveBeenCalledTimes(1)
+    } finally {
+      if (prevHome === undefined) delete process.env.HOME
+      else process.env.HOME = prevHome
+      if (prevUserProfile === undefined) delete process.env.USERPROFILE
+      else process.env.USERPROFILE = prevUserProfile
+      await legacyGateway.close()
+      await claudeGateway.close()
+      await rm(tempHome, { recursive: true, force: true })
+      await rm(storeDir, { recursive: true, force: true })
+    }
+  })
 })
 
-async function approvalFixture(backend = 'cursor') {
+async function approvalFixture(backend = 'cursor', detachedApprovalGraceSec?: number) {
   const acp = readyAcp()
   let inbound!: (message: CursorAcpInbound) => void
   acp.onInbound = listener => { inbound = listener; return () => undefined }
   acp.call = vi.fn(async () => ({ sessionId: 'session' }))
-  const gateway = new AcpRemoteGateway({ enabled: true, backends: [{ id: backend, enabled: true, command: 'agent', args: [] }] }, silentLogger(), () => acp)
+  const gateway = new AcpRemoteGateway(
+    { enabled: true, backends: [{ id: backend, enabled: true, command: 'agent', args: [] }] },
+    silentLogger(),
+    () => acp,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    detachedApprovalGraceSec,
+  )
   await gateway.start()
   const publish = vi.fn(async () => undefined), observer = vi.fn(async () => undefined)
   const peer = gateway.createPeer({ connectionId: 'owner', peerDeviceId: 'device' } as never, publish)!

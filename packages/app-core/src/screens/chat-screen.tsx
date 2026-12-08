@@ -1,5 +1,6 @@
+import { useAttentionStore } from '../state/attention-store'
 import * as Haptics from 'expo-haptics'
-import { ArrowDown, ArrowLeft, FileText, Film, Menu, MessageSquare, MoreHorizontal, RefreshCw, X } from 'lucide-react-native'
+import { ArrowDown, ArrowLeft, ArrowRightLeft, FileText, Film, Menu, MessageSquare, MoreHorizontal, RefreshCw, X } from 'lucide-react-native'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode, type RefObject } from 'react'
 import {
   AccessibilityInfo,
@@ -19,12 +20,16 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View
 } from 'react-native'
 import { Alert } from '../ui/alert'
 import { shouldConfirmSwipeRightOpen, shouldStartSwipeRightToOpen } from '../lib/gesture-swipe-rules'
+import { formatHandoffPayload, type PendingHandoffDraft } from '../lib/handoff-context'
 import { isSubagentSession } from '../lib/session-kind'
-import { applyChangeQuoteDraft } from '../lib/unified-diff'
+import { applyChangeQuoteDraft, type DiffReviewComment } from '../lib/unified-diff'
+import type { WorkspaceGitTurnSummary } from '@dsh-remote/protocol'
+import { fetchWorkspaceGitTurns } from '../services/workspace-git'
 import { isAcpManagedBackend, workspaceStableKey } from '../lib/workspace-key'
 import { strings } from '../locales/i18n'
 import { sessionPermissions } from '../services/session-permissions'
@@ -45,10 +50,11 @@ import type {
   WorkspaceView
 } from '../types'
 import { AnimatedEllipsis } from '../ui/animated-ellipsis'
+import { BlurTargetView } from 'expo-blur'
 import { ChatImageProvider } from '../ui/chat-image'
-import { BlurHeaderFrame, IconButton, TopBar } from '../ui/components'
+import { BlurHeaderFrame, GlassBackdrop, HeaderBlurSuppressor, IconButton, TopBar } from '../ui/components'
 import { KeyboardInset } from '../ui/keyboard-inset'
-import { decodeSessionMentionUri, markdownFilePath, MarkdownLinkProvider, openSafeExternalUrl } from '../ui/markdown'
+import { decodeSessionMentionUri, markdownFilePath, MarkdownLinkProvider, openSafeExternalUrl, parseMarkdownBlocks } from '../ui/markdown'
 import { NavigationFocusProvider, useNavigationFocused } from '../ui/mention-popover'
 import { OfficialMenuIcons } from '../ui/official-menu-icons'
 import { useResponsiveLayout } from '../ui/responsive'
@@ -62,6 +68,7 @@ import { AutomationTasksModal } from './automation-tasks-modal'
 import { ChatErrorBoundary } from './chat-error-boundary'
 import {
   formatDurationMs,
+  formatUploadLimit,
   formatFileBytes,
   formatUploadedFilesPrompt,
   formatUploadedFilesReferencePrompt,
@@ -75,10 +82,19 @@ import {
 import { ChatTrajectory } from './chat-trajectory'
 import { ChatActionMenu } from './chat/action-menu'
 import { shouldLoadAgentPresets } from './chat/agent-presets-gate'
+import {
+  buildChatSearchIndex,
+  clampSearchIndex,
+  normalizeSearchQuery,
+  resolveInitialSearchIndex,
+  resolveNextSearchIndex,
+  type SearchHighlightState,
+} from './chat/chat-search'
 import { createModalActionQueue } from './chat/modal-action-queue'
 import { BACKEND_CHAT_TEXT_KEYS, ChatComposer } from './chat/composer'
 import { applyQuickPromptDraft, composerEditable, submitIntent } from './chat/composer-gate'
 import { ExpandedComposer } from './chat/expanded-composer'
+import { ChatHeaderMenuPopover, type HeaderPopoverView } from './chat/header-menu-popover'
 import {
   ChatImages,
   ChatItemView,
@@ -87,6 +103,7 @@ import {
   MarkdownChunkRow,
   QueueDock,
   ReplyStatusBanner,
+  TurnDiffProvider,
   WelcomeMessage
 } from './chat/messages'
 import type { DisplayChatSection } from './chat/transcript-chunks'
@@ -101,10 +118,14 @@ import {
   PromptsManager,
   PromptsPicker,
   ToolAccessPicker,
-  WorkspacePicker,
 } from './chat/pickers'
 import { sessionTitle } from './chat/presentation'
+import { ChatSearchBar } from './chat/search-bar'
 import { SessionActivityDock } from './chat/session-activity'
+import { HandoffOriginBadge } from './chat/handoff-badge'
+import { HandoffDraftPreviewModal, HandoffModal } from './chat/handoff-modal'
+import { resolveSessionHandoffBadge } from './session-title'
+import { harnessDisplayName } from '../lib/handoff-preview'
 import { SessionInfo } from './chat/session-info'
 import { createStyles } from './chat/styles'
 import { formatUploadedChatFiles } from './chat/submitted-files'
@@ -129,6 +150,8 @@ const EMPTY_QUOTES: string[] = []
 const EMPTY_IMAGES: PromptImage[] = []
 const EMPTY_CHAT_ITEMS: ChatItem[] = []
 const EMPTY_UI_ARTIFACTS: UiArtifact[] = []
+const EMPTY_REVIEW_COMMENTS: DiffReviewComment[] = []
+const EMPTY_TURN_DIFFS: WorkspaceGitTurnSummary[] = []
 
 /** Hard cap mirroring the largest backend prompt budget (ACP/CodeX 256 KiB). */
 const LONG_DRAFT_MAX = 256_000
@@ -265,6 +288,7 @@ export function ChatScreen({
   onOpenWorkspaces,
   onOpenDeviceInfo,
   onOpenHostSwitcher,
+  onOpenAttentionInbox,
   onOpenSettings,
   onOpenAbout,
   botMode = false,
@@ -281,6 +305,7 @@ export function ChatScreen({
   onOpenWorkspaces?: (focusWorkspaceKey?: string) => void
   onOpenDeviceInfo?: () => void
   onOpenHostSwitcher?: () => void
+  onOpenAttentionInbox?: () => void
   onOpenSettings?: () => void
   onOpenAbout?: () => void
   botMode?: boolean
@@ -290,7 +315,7 @@ export function ChatScreen({
   onSelectBot?: (id?: string) => void
 }) {
   const styles = useThemedStyles(createStyles)
-  const { splitNav } = useResponsiveLayout()
+  const { splitNav, width } = useResponsiveLayout()
   const hostId = useAppStore(state => state.selectedDevice?.deviceId)
   const pluginsAvailable = useAppStore(state => state.connection.phase === 'connected')
 
@@ -301,6 +326,7 @@ export function ChatScreen({
   const [drawerSwipeUnlocked, setDrawerSwipeUnlocked] = useState(false)
   const [pluginsOpen, setPluginsOpen] = useState(false)
   const [automationTasksOpen, setAutomationTasksOpen] = useState(false)
+  const [handoffTarget, setHandoffTarget] = useState<{ session: RemoteSession; workspace?: WorkspaceView } | undefined>(undefined)
 
   const drawerBackRef = useRef<(() => boolean) | undefined>(undefined)
   const drawerCloseRef = useRef<((options?: { withHaptic?: boolean; force?: boolean }) => void) | undefined>(undefined)
@@ -345,6 +371,7 @@ export function ChatScreen({
     setDrawerSwipeUnlocked(false)
     setDrawerEntrance('immediate')
     setSessionsOpen(true)
+    setHandoffTarget(undefined)
   }, [hostId])
 
   // Explicit navigation must also reveal an already selected conversation.
@@ -406,10 +433,6 @@ export function ChatScreen({
   const handleDrawerOpenWorkspaces = useCallback(() => {
     Keyboard.dismiss()
     onOpenWorkspacesRef.current?.()
-  }, [])
-  const handleDrawerBack = useCallback(() => {
-    Keyboard.dismiss()
-    setSessionsOpen(false)
   }, [])
   const handleInlineDrawerClose = useCallback(() => {
     Keyboard.dismiss()
@@ -512,6 +535,16 @@ export function ChatScreen({
 
   const closePluginsModal = useCallback(() => setPluginsOpen(false), [])
   const closeAutomationTasksModal = useCallback(() => setAutomationTasksOpen(false), [])
+  const handleOpenHandoff = useCallback((target: RemoteSession, workspace?: WorkspaceView) => {
+    Keyboard.dismiss()
+    setHandoffTarget({ session: target, workspace })
+  }, [])
+  const closeHandoffModal = useCallback(() => setHandoffTarget(undefined), [])
+  const handleHandoffCompleted = useCallback(() => {
+    markConversationChosen()
+    if (!splitNavRef.current) setSessionsOpen(false)
+    onBotModeChangeRef.current?.(false)
+  }, [markConversationChosen])
   const handleAutomationOpenSession = useCallback(async (targetSession: RemoteSession) => {
     markConversationChosen()
     const opened = await useAppStore.getState().openSession(targetSession)
@@ -542,30 +575,42 @@ export function ChatScreen({
   const hasNewSession = onNewSession !== undefined
   const hasBotModeChange = onBotModeChange !== undefined
 
+  const openAttentionInbox = useCallback(() => {
+    Keyboard.dismiss()
+    if (onOpenAttentionInbox) onOpenAttentionInbox()
+    else useAttentionStore.getState().setInboxOpen(true)
+  }, [onOpenAttentionInbox])
+
+  // Frosted drawer backdrop records the live chat layout (conversation plus
+  // composer) so the overlay drawer can blur it instead of only dimming.
+  const drawerGlassTarget = useRef<View>(null)
+
   const renderDrawer = (inlineMode: boolean) => (
     <HostSessionsDrawer
       key={inlineMode ? 'inline-navigation' : 'navigation-drawer'}
       inline={inlineMode}
+      backdropBlurTarget={inlineMode ? undefined : drawerGlassTarget}
       open={inlineMode ? true : sessionsOpen}
+      errorBannerVisible={active}
       entrance={inlineMode ? 'immediate' : drawerEntrance}
       backRef={inlineMode ? undefined : drawerBackRef}
       closeRef={inlineMode ? undefined : drawerCloseRef}
       onUnlockDismissible={inlineMode ? undefined : markConversationChosen}
       botMode={botMode}
       onBotModeChange={hasBotModeChange ? stableOnBotModeChange : undefined}
-      dismissible={inlineMode || drawerSwipeUnlocked}
       onSelectBot={handleDrawerSelectBot}
+      dismissible={inlineMode || drawerSwipeUnlocked}
       onOpenDeviceInfo={handleDrawerOpenDeviceInfo}
       onOpenWorkspaces={handleDrawerOpenWorkspaces}
-      onBack={inlineMode ? undefined : handleDrawerBack}
-      backLabel={strings.chat.backToChat}
       onClose={inlineMode ? handleInlineDrawerClose : handleOverlayDrawerClose}
       onOpenAutomationTasks={handleDrawerOpenAutomationTasks}
       onOpenPlugins={pluginsAvailable ? handleDrawerOpenPlugins : undefined}
       onOpenHostSwitcher={hasOpenHostSwitcher ? handleDrawerOpenHostSwitcher : undefined}
       onOpenAbout={hasOpenAbout ? stableOnOpenAbout : undefined}
+      onOpenAttentionInbox={openAttentionInbox}
       onOpenSettings={handleDrawerOpenSettings}
       onSelect={handleDrawerSelect}
+      onHandoffSession={handleOpenHandoff}
     />
   )
 
@@ -574,6 +619,10 @@ export function ChatScreen({
       <View style={styles.flex}>
         <NavigationFocusProvider value={active && (!sessionsOpen || splitNav)}>
           <KeyboardInset>
+            <BlurTargetView ref={drawerGlassTarget} collapsable={false} style={styles.chatGlassFrame}>
+            {/* While the overlay drawer records this subtree, every header inside it
+                (conversation, empty state, bot mode, …) suspends its own BlurView. */}
+            <HeaderBlurSuppressor active={!splitNav && sessionsOpen}>
             <View
               key="chat-layout"
               collapsable={false}
@@ -582,7 +631,7 @@ export function ChatScreen({
               accessibilityElementsHidden={sessionsOpen && !splitNav}
               importantForAccessibility={sessionsOpen && !splitNav ? 'no-hide-descendants' : 'auto'}
             >
-              {splitNav && <View style={styles.splitSidebar}>{renderDrawer(true)}</View>}
+              {splitNav && <View style={[styles.splitSidebar, width >= 1000 && styles.splitSidebarWide]}>{renderDrawer(true)}</View>}
               {botMode ? (
                 <BotChatImageProvider hostId={hostId} connected={pluginsAvailable}>
                   <BotModeBackHandler
@@ -612,6 +661,7 @@ export function ChatScreen({
                   active={active}
                   suppressAutoSelect={suppressAutoSelect}
                   splitNav={splitNav}
+                  sessionsOpen={sessionsOpen}
                   drawerOpenRef={drawerOpenRef}
                   drawerBackRef={drawerBackRef}
                   cancelScrollRef={cancelScrollRef}
@@ -621,6 +671,7 @@ export function ChatScreen({
                   lastAgentSessionByScopeRef={lastAgentSessionByScopeRef}
                   onOpenLink={openLink}
                   onOpenSessionsDrawer={openSessionsDrawer}
+                  onOpenHandoff={handleOpenHandoff}
                   onBack={stableOnBack}
                   onNewSession={hasNewSession ? stableOnNewSession : undefined}
                   onOpenWorkspaces={hasOpenWorkspaces ? stableOnOpenWorkspaces : undefined}
@@ -628,6 +679,8 @@ export function ChatScreen({
                 />
               )}
             </View>
+            </HeaderBlurSuppressor>
+            </BlurTargetView>
           </KeyboardInset>
         </NavigationFocusProvider>
         {!splitNav && renderDrawer(false)}
@@ -640,6 +693,15 @@ export function ChatScreen({
             onNewTask={handleAutomationNewTask}
           />
         )}
+        {handoffTarget !== undefined && (
+          <HandoffModal
+            visible={handoffTarget !== undefined}
+            sourceSession={handoffTarget?.session}
+            sourceWorkspace={handoffTarget?.workspace}
+            onClose={closeHandoffModal}
+            onCompleted={handleHandoffCompleted}
+          />
+        )}
       </View>
     </MarkdownLinkProvider>
   )
@@ -649,6 +711,7 @@ interface ChatConversationPaneProps {
   active: boolean
   suppressAutoSelect: boolean
   splitNav: boolean
+  sessionsOpen: boolean
   drawerOpenRef: RefObject<boolean>
   drawerBackRef: RefObject<(() => boolean) | undefined>
   cancelScrollRef: MutableRefObject<(() => void) | undefined>
@@ -658,6 +721,7 @@ interface ChatConversationPaneProps {
   lastAgentSessionByScopeRef: MutableRefObject<Record<string, RemoteSession | undefined>>
   onOpenLink: (href: string) => void
   onOpenSessionsDrawer: () => void
+  onOpenHandoff: (session: RemoteSession, workspace?: WorkspaceView) => void
   onBack: () => void
   onNewSession?: () => void
   onOpenWorkspaces?: (focusWorkspaceKey?: string) => void
@@ -668,6 +732,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
   active,
   suppressAutoSelect,
   splitNav,
+  sessionsOpen,
   drawerOpenRef,
   drawerBackRef,
   cancelScrollRef,
@@ -677,6 +742,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
   lastAgentSessionByScopeRef,
   onOpenLink,
   onOpenSessionsDrawer,
+  onOpenHandoff,
   onBack,
   onNewSession,
   onOpenWorkspaces,
@@ -685,6 +751,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
   const reduceMotion = useReduceMotion()
   const session = useAppStore(state => state.selectedSession)
   const archivedSessionIds = useAppStore(state => state.archivedSessionIds)
+  const pinnedSessionIds = useAppStore(state => state.pinnedSessionIds)
   // Legacy Hosts keep the 8s poll; event-capable Hosts use `$events` + `session/control`.
   // Keep this mounted in chat so subagent/running updates still arrive when list screens unmount.
   useLiveSessionStatus(session !== undefined && (session.backend ?? 'harness') === 'harness')
@@ -695,11 +762,15 @@ const ChatConversationPane = memo(function ChatConversationPane({
   const clearError = useAppStore(state => state.clearError)
   const busy = useAppStore(state => state.busyAction)
   const codexReadySessionId = useAppStore(state => state.codexReadySessionId)
+  const acpReadOnly = useAppStore(state => state.acpReadOnlySessionId !== undefined
+    && state.acpReadOnlySessionId === state.selectedSession?.sessionId)
   const connection = useAppStore(state => state.connection)
   const hostWorkspaceGit = useAppStore(state => state.hostWorkspaceGit)
+  const hostWorkspaceGitTurns = useAppStore(state => state.hostWorkspaceGitTurns)
   const imageGeneration = chatImageConnectionGeneration()
   const imageLoader = useMemo(() => session === undefined || connection.phase !== 'connected'
     ? undefined : sessionChatImageLoader(session), [session?.sessionId, session?.backend, hostId, imageGeneration, connection.phase])
+  const historyTurnIncomplete = useAppStore(state => state.historyTurnIncomplete)
   const historyHasMore = useAppStore(state => state.historyHasMore)
   const historyLoadingOlder = useAppStore(state => state.historyLoadingOlder)
   const sessionModels = useAppStore(state => state.sessionModels)
@@ -720,11 +791,15 @@ const ChatConversationPane = memo(function ChatConversationPane({
   const createSession = useAppStore(state => state.createSession)
   const archiveSession = useAppStore(state => state.archiveSession)
   const unarchiveSession = useAppStore(state => state.unarchiveSession)
+  const pinSession = useAppStore(state => state.pinSession)
+  const unpinSession = useAppStore(state => state.unpinSession)
   const workspaces = useAppStore(state => state.workspaces)
   const sessions = useAppStore(state => state.sessions)
   const agentPresetOptions = useAppStore(state => state.agentPresetOptions)
   const agentPresetLoading = useAppStore(state => state.agentPresetLoading)
   const agentPresetSelecting = useAppStore(state => state.agentPresetSelecting)
+  const agentTeamToggling = useAppStore(state => state.agentTeamToggling)
+  const setAgentTeamEnabled = useAppStore(state => state.setAgentTeamEnabled)
   const quickPromptActionMode = useAppStore(state => state.quickPromptActionMode)
   const setQuickPromptActionMode = useAppStore(state => state.setQuickPromptActionMode)
   const previewImageUri = useAppStore(state => state.previewImageUri)
@@ -771,6 +846,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
     return () => animation.stop()
   }, [trajectory, trajectoryMotion, reduceMotion])
 
+  const [pendingHandoffPreviewOpen, setPendingHandoffPreviewOpen] = useState(false)
   const [sessionInfoOpen, setSessionInfoOpen] = useState(false)
 
   // Web-style blue marks: `/` commands and `@` references render in accent blue.
@@ -784,6 +860,27 @@ const ChatConversationPane = memo(function ChatConversationPane({
     const previous = useBrowseMemory.getState().entries[memoryKey]?.quotes ?? EMPTY_QUOTES
     updateBrowseEntry(memoryScope, session?.sessionId ?? '', {quotes: typeof value === 'function' ? value(previous) : value})
   }, [memoryKey, memoryScope, session?.sessionId])
+  const pendingHandoff = useBrowseMemory(state => state.entries[memoryKey]?.handoff)
+  const storedHandoffOrigin = useBrowseMemory(state =>
+    session === undefined ? undefined : state.handoffOrigins[memoryScope]?.[session.sessionId],
+  )
+  const effectiveStoredOrigin = useMemo(
+    () => storedHandoffOrigin ?? (pendingHandoff === undefined ? undefined : {
+      sourceBackend: pendingHandoff.meta.sourceBackend,
+      targetBackend: pendingHandoff.meta.targetBackend,
+      sourceSessionId: pendingHandoff.meta.sourceSessionId,
+      ...(pendingHandoff.meta.sourceTitle !== undefined ? { sourceTitle: pendingHandoff.meta.sourceTitle } : {}),
+      preset: pendingHandoff.meta.preset,
+      createdAt: pendingHandoff.meta.createdAt,
+    }),
+    [storedHandoffOrigin, pendingHandoff],
+  )
+  const setPendingHandoff = (value?: PendingHandoffDraft) => {
+    updateBrowseEntry(memoryScope, session?.sessionId ?? '', { handoff: value })
+  }
+  useEffect(() => {
+    if (pendingHandoff === undefined) setPendingHandoffPreviewOpen(false)
+  }, [pendingHandoff, session?.sessionId, hostId])
   const [modelPickerOpen, setModelPickerOpen] = useState(false)
   const [permissionPickerOpen, setPermissionPickerOpen] = useState(false)
   const mentionInput = useChatMentions({
@@ -857,13 +954,26 @@ const ChatConversationPane = memo(function ChatConversationPane({
   useEffect(() => () => plusMenuActions.cancel(), [plusMenuActions])
   const sessionInfoActions = useRef(createModalActionQueue(Platform.OS === 'ios')).current
   useEffect(() => () => sessionInfoActions.cancel(), [sessionInfoActions])
+  const headerPopoverActions = useRef(createModalActionQueue(Platform.OS === 'ios')).current
+  useEffect(() => () => headerPopoverActions.cancel(), [headerPopoverActions])
   const fileViewerActions = useRef(createModalActionQueue(Platform.OS === 'ios')).current
   useEffect(() => () => fileViewerActions.cancel(), [fileViewerActions])
+  const [recentSendKey, setRecentSendKey] = useState<string>()
+  const sendGraceTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(() => {
+    setRecentSendKey(undefined)
+    return () => clearTimeout(sendGraceTimer.current)
+  }, [memoryKey])
   const quoteFocusTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const searchFocusTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   useEffect(() => () => {
     if (quoteFocusTimerRef.current !== undefined) {
       clearTimeout(quoteFocusTimerRef.current)
       quoteFocusTimerRef.current = undefined
+    }
+    if (searchFocusTimerRef.current !== undefined) {
+      clearTimeout(searchFocusTimerRef.current)
+      searchFocusTimerRef.current = undefined
     }
   }, [])
   const [sheetAnchor, setSheetAnchor] = useState<Rect>()
@@ -871,10 +981,19 @@ const ChatConversationPane = memo(function ChatConversationPane({
   const [referenceChatOpen, setReferenceChatOpen] = useState(false)
   const [stagedReferences, setStagedReferences] = useState<ReferenceChatCandidate[]>([])
   const [modePickerOpen, setModePickerOpen] = useState(false)
-  const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false)
+  const [headerPopoverView, setHeaderPopoverView] = useState<HeaderPopoverView | null>(null)
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [searchQuery, setSearchQuery] = useState('')
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('')
+  const [activeMatchIndex, setActiveMatchIndex] = useState(-1)
+  const searchInputRef = useRef<TextInput>(null)
+  const prevSearchQueryRef = useRef('')
   const [toolPickerOpen, setToolPickerOpen] = useState(false)
   const [toolsMode, setToolsMode] = useState<SessionToolsMode>()
   const [filesInitialPath, setFilesInitialPath] = useState<string>()
+  const [changesInitialTurnId, setChangesInitialTurnId] = useState<string>()
+  const [reviewCommentsBySession, setReviewCommentsBySession] = useState<Record<string, DiffReviewComment[]>>({})
+  const [turnDiffsBySession, setTurnDiffsBySession] = useState<Record<string, WorkspaceGitTurnSummary[]>>({})
   const [previewFilePath, setPreviewFilePath] = useState<string>()
   const { promptsPickerOpen, setPromptsPickerOpen, customPrompts, promptEditing,
     setPromptEditing, promptsManagerOpen, setPromptsManagerOpen, promptsLoading, savePromptEdit, deletePrompt } = useChatPrompts(connection.phase)
@@ -904,7 +1023,15 @@ const ChatConversationPane = memo(function ChatConversationPane({
     setToolsMode(undefined)
     setPreviewFilePath(undefined)
     setFilesInitialPath(undefined)
+    setChangesInitialTurnId(undefined)
   }, [session?.sessionId, connection.phase])
+  const lastTurnDiffHostRef = useRef(hostId)
+  useEffect(() => {
+    if (hostId === lastTurnDiffHostRef.current) return
+    lastTurnDiffHostRef.current = hostId
+    setReviewCommentsBySession({})
+    setTurnDiffsBySession({})
+  }, [hostId])
   useEffect(() => { setComposerExpanded(false) }, [session?.sessionId])
   // Fetch mode options only when a non-Codex session is active.
   // ACP sessions already receive modes from dsh/sessionHistory during openSession,
@@ -928,19 +1055,131 @@ const ChatConversationPane = memo(function ChatConversationPane({
   const creatingSessionRef = useRef(false)
   const lastNewSessionTimeRef = useRef(0)
   const { visibleMessages, chunkedSections, turnUsageByTurn, uiBySection, visibleUiIds, queueItems, childSessions, teamState } = useChatTranscript({ session, sessions, messages, hostId })
+  const searchActive = searchOpen && !trajectory
   const panelOpen = composerExpanded || plusMenuOpen || modelPickerOpen || modePickerOpen || permissionPickerOpen
-    || workspacePickerOpen || toolPickerOpen || toolsMode !== undefined || previewFilePath !== undefined || trajectory || mentionType !== null
+    || headerPopoverView !== null || toolPickerOpen || toolsMode !== undefined || previewFilePath !== undefined || trajectory || mentionType !== null
     || promptsPickerOpen || promptsManagerOpen || promptEditing !== null || sessionInfoOpen
-  const { listRef, displaySections, maintainVisibleContentPosition, viewability, awayFromLatest, newContent, jumpToLatest, beginSendScroll,
+    || pendingHandoffPreviewOpen
+
+  useEffect(() => {
+    setHeaderPopoverView(null)
+    setSearchOpen(false)
+    setSearchQuery('')
+    setDebouncedSearchQuery('')
+    setActiveMatchIndex(-1)
+  }, [session?.sessionId, hostId])
+
+  useEffect(() => {
+    if (trajectory) {
+      setSearchOpen(false)
+      setSearchQuery('')
+      setDebouncedSearchQuery('')
+      setActiveMatchIndex(-1)
+    }
+  }, [trajectory])
+
+  useEffect(() => {
+    if (!searchOpen) {
+      setDebouncedSearchQuery('')
+      return
+    }
+    if (searchQuery.trim().length === 0) {
+      setDebouncedSearchQuery('')
+      return
+    }
+    const timer = setTimeout(() => {
+      setDebouncedSearchQuery(searchQuery)
+    }, 120)
+    return () => clearTimeout(timer)
+  }, [searchOpen, searchQuery])
+
+  const { listRef, displaySections, maintainVisibleContentPosition, viewability, awayFromLatest, newContent, jumpToLatest, scrollToSectionKey, onScrollToIndexFailed, beginSendScroll,
     onListLayout, onListContentSizeChange, onListScroll, onListDragEnd, onListMomentumEnd,
     onScrollBeginDrag, onMomentumScrollBegin } = useChatScroll({
     session, messages, visibleMessages, visibleSections: chunkedSections, memoryScope, memoryKey,
-    panelOpen, historyLoadingOlder, busy, setTrajectory,
+    panelOpen, searchActive, historyLoadingOlder, busy, setTrajectory,
     drawerOpenRef, cancelScrollRef, onDrawerClosedRef,
   })
 
+  const normalizedSearchQuery = searchActive ? normalizeSearchQuery(debouncedSearchQuery) : ''
+  const searchIndex = useMemo(
+    () => (normalizedSearchQuery.length === 0 ? undefined : buildChatSearchIndex(chunkedSections, normalizedSearchQuery, parseMarkdownBlocks)),
+    [chunkedSections, normalizedSearchQuery],
+  )
+  const searchMatchCount = searchIndex?.matches.length ?? 0
+  const handoffBadge = useMemo(
+    () => (session === undefined ? undefined : resolveSessionHandoffBadge(session, effectiveStoredOrigin, visibleMessages)),
+    [session, effectiveStoredOrigin, visibleMessages],
+  )
+  const chatSessionTitle = useMemo(
+    () => (session === undefined ? strings.sessions.newSession : sessionTitle(session, handoffBadge?.origin, visibleMessages)),
+    [session, handoffBadge?.origin, visibleMessages],
+  )
+  const handoffSourceLabel = handoffBadge === undefined
+    ? undefined
+    : handoffBadge.sourceBackend !== undefined
+      ? harnessDisplayName(handoffBadge.sourceBackend)
+      : ''
+
+  useEffect(() => {
+    if (!searchActive || searchIndex === undefined) {
+      prevSearchQueryRef.current = normalizedSearchQuery
+      setActiveMatchIndex(-1)
+      return
+    }
+    if (prevSearchQueryRef.current !== normalizedSearchQuery) {
+      prevSearchQueryRef.current = normalizedSearchQuery
+      const initialIdx = resolveInitialSearchIndex(searchIndex.matches.length)
+      setActiveMatchIndex(initialIdx)
+      const initialMatch = initialIdx >= 0 ? searchIndex.matches[initialIdx] : undefined
+      if (initialMatch !== undefined) {
+        scrollToSectionKey(initialMatch.sectionKey)
+      }
+      return
+    }
+    setActiveMatchIndex(prev => clampSearchIndex(prev, searchIndex.matches.length))
+  }, [searchActive, normalizedSearchQuery, searchIndex, scrollToSectionKey])
+
+  const activeMatch = searchIndex !== undefined && activeMatchIndex >= 0 && activeMatchIndex < searchIndex.matches.length
+    ? searchIndex.matches[activeMatchIndex]
+    : undefined
+
+  const openSearchInChat = () => {
+    if (trajectory || visibleMessages.length === 0) return
+    setSearchOpen(true)
+    if (searchFocusTimerRef.current !== undefined) clearTimeout(searchFocusTimerRef.current)
+    searchFocusTimerRef.current = setTimeout(() => {
+      searchFocusTimerRef.current = undefined
+      searchInputRef.current?.focus()
+    }, Platform.OS === 'ios' ? 60 : 40)
+  }
+
+  const closeSearchInChat = () => {
+    if (searchFocusTimerRef.current !== undefined) {
+      clearTimeout(searchFocusTimerRef.current)
+      searchFocusTimerRef.current = undefined
+    }
+    Keyboard.dismiss()
+    setSearchOpen(false)
+    setSearchQuery('')
+    setDebouncedSearchQuery('')
+    setActiveMatchIndex(-1)
+  }
+
+  const stepSearch = (direction: 'prev' | 'next') => {
+    if (searchIndex === undefined || searchIndex.matches.length === 0) return
+    const nextIdx = resolveNextSearchIndex(activeMatchIndex, searchIndex.matches.length, direction)
+    setActiveMatchIndex(nextIdx)
+    const target = nextIdx >= 0 ? searchIndex.matches[nextIdx] : undefined
+    if (target !== undefined) scrollToSectionKey(target.sectionKey)
+  }
+
   const { colors } = useTheme()
   const styles = useThemedStyles(createStyles)
+  // Blur target recording the live conversation list; consumed by the
+  // mention backdrop's frosted scrim. All consumers keep it a sibling; it
+  // must never contain a BlurView itself.
+  const conversationGlassTarget = useRef<View>(null)
   // Landscape phones are short: keep the composer compact when the IME is up
   // and let the list use a readable centred column on wide windows.
   const { landscape, compactHeight, height, contentMaxWidth } = useResponsiveLayout()
@@ -956,6 +1195,13 @@ const ChatConversationPane = memo(function ChatConversationPane({
   // Artifact changes must invalidate FlatList cells even when their section is
   // reused (a later turn can patch a card owned by an earlier turn).
   const renderChatItem = useCallback(({ item }: { item: DisplayChatSection }) => {
+    const sectionHighlight: SearchHighlightState | undefined = searchIndex !== undefined
+      && (searchIndex.countBySectionKey.get(item.key) ?? 0) > 0
+      ? {
+          query: searchIndex.query,
+          activeLocalIndex: activeMatch?.sectionKey === item.key ? activeMatch.localIndex : null,
+        }
+      : undefined
     if (item.kind === 'markdown-chunk') {
       const uiEntry = uiBySection.get(item.sourceKey)
       return (
@@ -965,6 +1211,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
           updatedArtifacts={uiEntry?.pointers ?? EMPTY_UI_ARTIFACTS}
           availableUiIds={visibleUiIds}
           turnUsage={item.turn !== undefined ? turnUsageByTurn.get(item.turn) : undefined}
+          searchHighlight={sectionHighlight}
         />
       )
     }
@@ -972,11 +1219,13 @@ const ChatConversationPane = memo(function ChatConversationPane({
       return (
         <ChatProcessGroup
           items={item.items}
+          turn={item.turn}
           artifacts={EMPTY_UI_ARTIFACTS}
           updatedArtifacts={EMPTY_UI_ARTIFACTS}
           availableUiIds={visibleUiIds}
           isTurnRunning={false}
           hiddenResponseItemId={item.hiddenResponseItemId}
+          searchHighlight={sectionHighlight}
           onApproval={respondApproval}
           onQuestion={respondQuestion}
         />
@@ -986,18 +1235,20 @@ const ChatConversationPane = memo(function ChatConversationPane({
       return (
         <ChatProcessGroup
           items={item.items}
+          turn={item.turn}
           artifacts={uiBySection.get(item.key)?.cards ?? EMPTY_UI_ARTIFACTS}
           updatedArtifacts={uiBySection.get(item.key)?.pointers ?? EMPTY_UI_ARTIFACTS}
           availableUiIds={visibleUiIds}
           isTurnRunning={item.key === lastDisplaySectionKey && (session?.running === true || stopping)}
           turnUsage={turnUsageByTurn.get(item.turn)}
+          searchHighlight={sectionHighlight}
           onApproval={respondApproval}
           onQuestion={respondQuestion}
         />
       )
     }
-    return <ChatItemView item={item.item} compact={false} onApproval={respondApproval} onQuestion={respondQuestion} />
-  }, [lastDisplaySectionKey, respondApproval, respondQuestion, session?.running, stopping, turnUsageByTurn, uiBySection, visibleUiIds])
+    return <ChatItemView item={item.item} compact={false} searchHighlight={sectionHighlight} onApproval={respondApproval} onQuestion={respondQuestion} />
+  }, [activeMatch, lastDisplaySectionKey, respondApproval, respondQuestion, searchIndex, session?.running, stopping, turnUsageByTurn, uiBySection, visibleUiIds])
 
   // Keep chat's back action at the top of the Android responder stack. The
   // navigator also handles back globally, but a freshly mounted FlatList can
@@ -1027,19 +1278,27 @@ const ChatConversationPane = memo(function ChatConversationPane({
   const onBackRef = useRef(backFromChat)
   onBackRef.current = backFromChat
   useChatBackHandler(composerInputRef, () => onBackRef.current(), [
+    { open: pendingHandoffPreviewOpen, close: () => setPendingHandoffPreviewOpen(false) },
     { open: composerExpanded, close: () => setComposerExpanded(false) },
     { open: plusMenuOpen, close: () => { Keyboard.dismiss(); setPlusMenuOpen(false) } },
     { open: referenceChatOpen, close: () => setReferenceChatOpen(false) },
     { open: modelPickerOpen, close: () => setModelPickerOpen(false) },
     { open: modePickerOpen, close: () => setModePickerOpen(false) },
     { open: permissionPickerOpen, close: () => setPermissionPickerOpen(false) },
-    { open: workspacePickerOpen, close: () => setWorkspacePickerOpen(false) },
+    {
+      open: headerPopoverView !== null,
+      close: () => {
+        if (headerPopoverView === 'workspace-from-menu') setHeaderPopoverView('menu')
+        else setHeaderPopoverView(null)
+      },
+    },
+    { open: searchOpen, close: closeSearchInChat },
     { open: toolPickerOpen, close: () => setToolPickerOpen(false) },
     { open: promptEditing !== null, close: () => { setPromptEditing(null); setPromptsManagerOpen(true) } },
     { open: promptsManagerOpen, close: () => { setPromptsManagerOpen(false); setPromptsPickerOpen(true) } },
     { open: promptsPickerOpen, close: () => setPromptsPickerOpen(false) },
     { open: previewFilePath !== undefined, close: () => setPreviewFilePath(undefined) },
-    { open: toolsMode !== undefined, close: () => { setToolsMode(undefined); setFilesInitialPath(undefined) } },
+    { open: toolsMode !== undefined, close: () => { setToolsMode(undefined); setFilesInitialPath(undefined); setChangesInitialTurnId(undefined) } },
     { open: trajectory, close: () => setTrajectory(false) },
   ], active, () => (!splitNav && drawerOpenRef.current ? (drawerBackRef.current?.() ?? false) : false))
 
@@ -1065,6 +1324,52 @@ const ChatConversationPane = memo(function ChatConversationPane({
 
   const hasActiveChatItem = visibleMessages.some(isActiveChatItem)
   const replyActive = connected && (busy === 'send-message' || busy === 'stop-session' || (session?.running ?? false) || hasActiveChatItem)
+
+  const turnsFetchControllerRef = useRef<AbortController | undefined>(undefined)
+  const prevTurnDiffTriggerRef = useRef<{
+    sessionId?: string
+    connected: boolean
+    hostWorkspaceGitTurns: boolean
+    replyActive: boolean
+  }>({ connected: false, hostWorkspaceGitTurns: false, replyActive: false })
+
+  useEffect(() => () => {
+    turnsFetchControllerRef.current?.abort()
+  }, [])
+
+  useEffect(() => {
+    const activeSessionId = session?.sessionId
+    const prev = prevTurnDiffTriggerRef.current
+    prevTurnDiffTriggerRef.current = {
+      sessionId: activeSessionId,
+      connected,
+      hostWorkspaceGitTurns,
+      replyActive,
+    }
+    if (!connected || !hostWorkspaceGitTurns || activeSessionId === undefined) {
+      turnsFetchControllerRef.current?.abort()
+      return
+    }
+    const shouldFetch = prev.sessionId !== activeSessionId
+      || !prev.connected
+      || !prev.hostWorkspaceGitTurns
+      || (prev.sessionId === activeSessionId && prev.replyActive && !replyActive)
+    if (!shouldFetch) return
+
+    turnsFetchControllerRef.current?.abort()
+    const controller = new AbortController()
+    turnsFetchControllerRef.current = controller
+    const targetSessionId = activeSessionId
+    void fetchWorkspaceGitTurns(targetSessionId, controller.signal)
+      .then(result => {
+        if (controller.signal.aborted) return
+        setTurnDiffsBySession(current => ({
+          ...current,
+          [targetSessionId]: result.isGitRepo ? result.turns : [],
+        }))
+      })
+      .catch(() => undefined)
+  }, [session?.sessionId, connected, hostWorkspaceGitTurns, replyActive])
 
   useEffect(() => {
     if (session !== undefined && !isKnownBotSessionId(session.sessionId, botTeamState, memoryScope)) {
@@ -1100,39 +1405,187 @@ const ChatConversationPane = memo(function ChatConversationPane({
     }
   }, [suppressAutoSelect, session, connected, busy, sessions, archivedSessionIds, openSession, botTeamState, memoryScope])
 
+  const storeErrorBanner = active && !splitNav && !sessionsOpen && storeError !== undefined ? (
+    <Pressable
+      style={styles.errorBanner}
+      accessibilityRole="alert"
+      accessibilityLabel={storeError}
+      onPress={clearError}
+    >
+      <View style={styles.errorDot} />
+      <Text style={styles.errorBannerText} numberOfLines={2}>
+        {storeError}
+      </Text>
+      <X size={14} color={colors.danger} />
+    </Pressable>
+  ) : null
+
+  const currentSessionId = session?.sessionId
+  const sendReady = session !== undefined && connected && !acpReadOnly && !busy?.startsWith('session:')
+    && (session.backend !== 'codex' || codexReadySessionId === session.sessionId)
+  const currentSessionReviewComments = currentSessionId !== undefined
+    ? (reviewCommentsBySession[currentSessionId] ?? EMPTY_REVIEW_COMMENTS)
+    : EMPTY_REVIEW_COMMENTS
+  const currentSessionTurnDiffs = currentSessionId !== undefined
+    ? (turnDiffsBySession[currentSessionId] ?? EMPTY_TURN_DIFFS)
+    : EMPTY_TURN_DIFFS
+
+  const openTurnDiff = useCallback((turnId?: string) => {
+    if (!connected || !hostWorkspaceGit) return
+    Keyboard.dismiss()
+    setMentionType(null)
+    setFilesInitialPath(undefined)
+    setChangesInitialTurnId(turnId)
+    setToolsMode('changes')
+  }, [connected, hostWorkspaceGit, setMentionType])
+
+  const addReviewComment = useCallback((draft: Omit<DiffReviewComment, 'id' | 'createdAt'>) => {
+    if (currentSessionId === undefined) return
+    const nextComment: DiffReviewComment = {
+      ...draft,
+      id: `review:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`,
+      createdAt: Date.now(),
+    }
+    setReviewCommentsBySession(current => ({
+      ...current,
+      [currentSessionId]: [...(current[currentSessionId] ?? EMPTY_REVIEW_COMMENTS), nextComment],
+    }))
+  }, [currentSessionId])
+
+  const updateReviewComment = useCallback((id: string, body: string) => {
+    if (currentSessionId === undefined) return
+    setReviewCommentsBySession(current => {
+      const existing = current[currentSessionId]
+      if (existing === undefined) return current
+      return {
+        ...current,
+        [currentSessionId]: existing.map(item => (item.id === id ? { ...item, body } : item)),
+      }
+    })
+  }, [currentSessionId])
+
+  const deleteReviewComment = useCallback((id: string) => {
+    if (currentSessionId === undefined) return
+    setReviewCommentsBySession(current => {
+      const existing = current[currentSessionId]
+      if (existing === undefined) return current
+      const filtered = existing.filter(item => item.id !== id)
+      if (filtered.length === 0) {
+        const next = { ...current }
+        delete next[currentSessionId]
+        return next
+      }
+      return { ...current, [currentSessionId]: filtered }
+    })
+  }, [currentSessionId])
+
+  const clearReviewComments = useCallback(() => {
+    if (currentSessionId === undefined) return
+    setReviewCommentsBySession(current => {
+      if (current[currentSessionId] === undefined) return current
+      const next = { ...current }
+      delete next[currentSessionId]
+      return next
+    })
+  }, [currentSessionId])
+
+  const insertReviewPromptToComposer = useCallback((prompt: string) => {
+    const trimmed = prompt.trim()
+    if (trimmed.length === 0) return
+    const current = draftRef.current
+    const nextDraft = current.trim().length === 0 ? trimmed : `${current.trimEnd()}\n\n${trimmed}`
+    applyDraft(nextDraft)
+    mentionInput.setCursor(nextDraft.length)
+    setMentionType(null)
+    const generation = sessionGenerationRef.current
+    setToolsMode(undefined)
+    setChangesInitialTurnId(undefined)
+    if (quoteFocusTimerRef.current !== undefined) clearTimeout(quoteFocusTimerRef.current)
+    quoteFocusTimerRef.current = setTimeout(() => {
+      quoteFocusTimerRef.current = undefined
+      if (sessionGenerationRef.current === generation) {
+        composerInputRef.current?.focus()
+      }
+    }, Platform.OS === 'ios' ? 280 : 80)
+  }, [applyDraft, composerInputRef, draftRef, mentionInput, setMentionType])
+
+  const submitReviewComments = useCallback(async (prompt: string): Promise<boolean> => {
+    if (currentSessionId === undefined) return false
+    const trimmed = prompt.trim()
+    if (trimmed.length === 0) return false
+    if (!connected) {
+      Alert.alert(strings.messageActions.failed, strings.chat.offlineNotice)
+      return false
+    }
+    if (acpReadOnly || !sendReady) {
+      Alert.alert(strings.messageActions.failed, strings.messageActions.unavailable)
+      return false
+    }
+    if (trimmed.length > LONG_DRAFT_MAX) {
+      Alert.alert(strings.chat.draftTooLongTitle, strings.chat.draftTooLong(LONG_DRAFT_MAX))
+      return false
+    }
+    const restoreScroll = beginSendScroll()
+    const outcome = await sendMessage(trimmed)
+    if (outcome === 'sent' || outcome === 'kept') {
+      setReviewCommentsBySession(current => {
+        if (current[currentSessionId] === undefined) return current
+        const next = { ...current }
+        delete next[currentSessionId]
+        return next
+      })
+      setToolsMode(undefined)
+      setChangesInitialTurnId(undefined)
+      if (outcome === 'sent') {
+        const result = useAppStore.getState().commandResult
+        if (result?.sessionId === currentSessionId && useAppStore.getState().selectedSession?.sessionId === currentSessionId) {
+          Alert.alert(strings.mention.commandSection, result.text)
+          useAppStore.setState({ commandResult: undefined })
+        }
+      }
+      return true
+    }
+    restoreScroll()
+    Alert.alert(strings.messageActions.failed, useAppStore.getState().error ?? strings.messageActions.unavailable)
+    return false
+  }, [acpReadOnly, beginSendScroll, connected, currentSessionId, sendMessage, sendReady])
+
   const sessionIsBot = session !== undefined && isKnownBotSessionId(session.sessionId, botTeamState, memoryScope)
   if (session === undefined || sessionIsBot) {
     const emptyHeader = (
-      <TopBar
-        title={strings.chat.newChat}
-        titleLines={1}
-        titleAlign="between"
-        onBack={splitNav ? undefined : onOpenSessionsDrawer}
-        backIcon={Menu}
-        backLabel={strings.chat.openHostSessions}
-        action={
-          <>
-            <IconButton
-              label={strings.chat.newChat}
-              icon={OfficialMenuIcons.newChat}
-              dense
-              onPress={() => void createSession(workspaces[0]?.workspaceId)}
-              disabled={!connected || busy !== undefined}
-            />
-            {!connected && (
+      <>
+        <TopBar
+          title={strings.chat.newChat}
+          titleLines={1}
+          titleAlign="between"
+          onBack={splitNav ? undefined : onOpenSessionsDrawer}
+          backIcon={Menu}
+          backLabel={strings.chat.openHostSessions}
+          action={
+            <>
               <IconButton
-                label={strings.chat.reconnect}
-                icon={RefreshCw}
+                label={strings.chat.newChat}
+                icon={OfficialMenuIcons.newChat}
                 dense
-                onPress={() => {
-                  if (onOpenHostSwitcher) onOpenHostSwitcher()
-                  else void reconnect()
-                }}
+                onPress={() => void createSession(workspaces[0]?.workspaceId)}
+                disabled={!connected || busy !== undefined}
               />
-            )}
-          </>
-        }
-      />
+              {!connected && (
+                <IconButton
+                  label={strings.chat.reconnect}
+                  icon={RefreshCw}
+                  dense
+                  onPress={() => {
+                    if (onOpenHostSwitcher) onOpenHostSwitcher()
+                    else void reconnect()
+                  }}
+                />
+              )}
+            </>
+          }
+        />
+        {storeErrorBanner}
+      </>
     )
     return (
       <ChatImageProvider value={imageLoader}>
@@ -1169,12 +1622,13 @@ const ChatConversationPane = memo(function ChatConversationPane({
     const submittedQuotes = quotes
     const submittedImages = images
     const submittedFiles = stagedFiles
+    const submittedHandoff = pendingHandoff
     // Everything below this gate clears the composer, so an offline tap has to
     // stop here: the draft stays, no optimistic row is created and the manual
     // send after reconnection is the only submission path.
     const intent = submitIntent({
       connected, sendReady, permissionSelecting, uploading: uploadingRef.current,
-      hasContent: text.length > 0 || submittedQuotes.length > 0 || images.length > 0 || stagedFiles.length > 0,
+      hasContent: text.length > 0 || submittedQuotes.length > 0 || images.length > 0 || stagedFiles.length > 0 || submittedHandoff !== undefined,
     })
     if (intent !== 'submit') return
     let promptWithQuotes = text
@@ -1182,13 +1636,13 @@ const ChatConversationPane = memo(function ChatConversationPane({
       const formattedQuotes = submittedQuotes.map(formatQuoteText).join('\n\n')
       promptWithQuotes = text.length > 0 ? `${formattedQuotes}\n\n${text}` : formattedQuotes
     }
-    let promptText = promptWithQuotes
+    let userPromptBody = promptWithQuotes
     let uploadedFiles: ChatFile[] = []
     const targetSessionId = session.sessionId
     const sendSessionGen = sessionGenerationRef.current
     if (submittedFiles.length > 0) {
-      const transportModeAtStart = useAppStore.getState().connection.stats.mode
-      const maxBytesAtStart = workspaceUploadMaxBytes(transportModeAtStart)
+      const { mode: transportModeAtStart, memberRelayUpload } = useAppStore.getState().connection.stats
+      const maxBytesAtStart = workspaceUploadMaxBytes(transportModeAtStart, memberRelayUpload)
       const oversizedFile = submittedFiles.find(
         file => !(typeof file.remotePath === 'string' && file.remotePath.trim().length > 0)
           && typeof file.content !== 'string'
@@ -1199,7 +1653,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
           strings.messageActions.failed,
           strings.chat.fileTooLargeForTransport(
             oversizedFile.name,
-            formatFileBytes(maxBytesAtStart),
+            formatUploadLimit(maxBytesAtStart),
             isDirectTransportMode(transportModeAtStart),
           ),
         )
@@ -1242,7 +1696,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
           return
         }
         uploadedFiles = formatUploadedChatFiles(uploaded)
-        promptText = formatUploadedFilesReferencePrompt(promptWithQuotes, uploaded)
+        userPromptBody = formatUploadedFilesReferencePrompt(promptWithQuotes, uploaded)
       } catch (uploadError) {
         // Aborted uploads already restored (or discarded) their composer state;
         // do not surface a cancellation as a failure.
@@ -1250,15 +1704,15 @@ const ChatConversationPane = memo(function ChatConversationPane({
         const code = (uploadError as { code?: string })?.code
         const activeFile = failingFile ?? submittedFiles[0]
         const activeName = activeFile?.name ?? ''
-        const transportMode = useAppStore.getState().connection.stats.mode
-        const maxTransportBytes = workspaceUploadMaxBytes(transportMode)
+        const { mode: transportMode, memberRelayUpload } = useAppStore.getState().connection.stats
+        const maxTransportBytes = workspaceUploadMaxBytes(transportMode, memberRelayUpload)
         let errorMsg: string
         if (code === 'FEATURE_NOT_SUPPORTED' || code === 'UPLOAD_WORKSPACE_UNAVAILABLE') {
           errorMsg = strings.chat.uploadUnavailable
         } else if (code === 'UPLOAD_LIMIT' && (activeFile?.size ?? 0) > maxTransportBytes) {
           errorMsg = strings.chat.fileTooLargeForTransport(
             activeName,
-            formatFileBytes(maxTransportBytes),
+            formatUploadLimit(maxTransportBytes),
             isDirectTransportMode(transportMode),
           )
         } else {
@@ -1275,15 +1729,23 @@ const ChatConversationPane = memo(function ChatConversationPane({
         }
       }
     }
+    const promptText = submittedHandoff !== undefined
+      ? formatHandoffPayload(submittedHandoff, userPromptBody)
+      : userPromptBody
     if (promptText.length > LONG_DRAFT_MAX) {
       Alert.alert(strings.chat.draftTooLongTitle, strings.chat.draftTooLong(LONG_DRAFT_MAX))
       return
     }
+    clearTimeout(sendGraceTimer.current)
+    setRecentSendKey(memoryKey)
+    sendGraceTimer.current = setTimeout(() => setRecentSendKey(undefined), 1_500)
     applyDraft('')
     setQuotes([])
     setImages([])
     setStagedFiles([])
     setStagedReferences([])
+    setPendingHandoff(undefined)
+    setPendingHandoffPreviewOpen(false)
     setMentionType(null)
     resetSelection()
     const restoreScrollAfterRejectedSend = beginSendScroll()
@@ -1298,6 +1760,9 @@ const ChatConversationPane = memo(function ChatConversationPane({
         setQuotes(previous => previous.length === 0 ? submittedQuotes : [...submittedQuotes, ...previous])
         setImages(previous => previous.length === 0 ? submittedImages : [...submittedImages, ...previous])
         setStagedReferences(previous => previous.length === 0 ? submittedReferences : [...submittedReferences, ...previous])
+        if (submittedHandoff !== undefined && useBrowseMemory.getState().entries[memoryKey]?.handoff === undefined) {
+          setPendingHandoff(submittedHandoff)
+        }
         setStagedFiles(current => {
           const seen = new Set<string>()
           const restored: StagedFile[] = []
@@ -1412,9 +1877,8 @@ const ChatConversationPane = memo(function ChatConversationPane({
       : agentPresetName(currentPresetRow)
 
   const connectionRetrying = reconnectingSession || connection.phase === 'connecting' || connection.phase === 'reconnecting'
-  const sendReady = connected && !busy?.startsWith('session:')
-    && (session.backend !== 'codex' || codexReadySessionId === session.sessionId)
-  const hasComposerContent = draft.trim().length > 0 || quotes.length > 0 || images.length > 0 || stagedFiles.length > 0 || stagedReferences.length > 0
+  const hasComposerContent = draft.trim().length > 0 || quotes.length > 0 || images.length > 0 || stagedFiles.length > 0 || stagedReferences.length > 0 || pendingHandoff !== undefined
+  const sendGraceActive = recentSendKey === memoryKey && !hasComposerContent
   const commandRunning = busy === 'command'
   const stopOrCancel = () => {
     if (!commandRunning) { void stopSession(); return }
@@ -1426,7 +1890,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
   // text field itself only blocks on composer-local states so an offline draft
   // can be typed, edited and kept for the manual send after reconnection.
   const inputEditable = composerEditable({ permissionSelecting, uploading: uploadingFiles })
-  const composerDisabled = !connected || permissionSelecting || uploadingFiles
+  const composerDisabled = !connected || acpReadOnly || permissionSelecting || uploadingFiles
   const sendDisabled = !sendReady || permissionSelecting || !hasComposerContent || uploadingFiles
   const projectedPermissions = sessionPermissions(session)
   const permissions = projectedPermissions === undefined ? undefined : { ...projectedPermissions, options: permissionOptions ?? projectedPermissions.options }
@@ -1457,6 +1921,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
   const pickToolMode = (mode: SessionToolsMode) => {
     setToolPickerOpen(false)
     setFilesInitialPath(undefined)
+    setChangesInitialTurnId(undefined)
     setToolsMode(mode)
   }
 
@@ -1471,6 +1936,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
     setMentionType(null)
     const generation = sessionGenerationRef.current
     setToolsMode(undefined)
+    setChangesInitialTurnId(undefined)
     if (quoteFocusTimerRef.current !== undefined) clearTimeout(quoteFocusTimerRef.current)
     quoteFocusTimerRef.current = setTimeout(() => {
       quoteFocusTimerRef.current = undefined
@@ -1529,9 +1995,13 @@ const ChatConversationPane = memo(function ChatConversationPane({
       Alert.alert(strings.chat.toolPromptSendFailed, strings.chat.offlineNotice)
       return
     }
+    const restoreScroll = beginSendScroll()
     const outcome = await sendMessage(prompt.text)
     if (outcome === 'sent') AccessibilityInfo.announceForAccessibility(strings.chat.toolPromptSent(prompt.title))
-    else if (outcome === 'rejected') Alert.alert(strings.chat.toolPromptSendFailed, strings.chat.toolPromptSendFailed)
+    else if (outcome === 'rejected') {
+      restoreScroll()
+      Alert.alert(strings.chat.toolPromptSendFailed, strings.chat.toolPromptSendFailed)
+    }
   }
 
   const moveSessionToWorkspace = async (workspace: WorkspaceView) => {
@@ -1567,7 +2037,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
   }
 
   const pickWorkspace = (workspace: WorkspaceView) => {
-    setWorkspacePickerOpen(false)
+    setHeaderPopoverView(null)
     if (!connected) {
       Alert.alert(strings.chat.moveFailedTitle, strings.chat.offlineNotice)
       return
@@ -1577,9 +2047,10 @@ const ChatConversationPane = memo(function ChatConversationPane({
       void moveSessionToWorkspace(workspace)
       return
     }
+    const workspaceLabel = workspace.title?.trim() || workspace.path
     Alert.alert(
       strings.chat.moveStartedTitle,
-      strings.chat.moveStartedBody(workspace.title),
+      strings.chat.moveStartedBody(workspaceLabel),
       [
         { text: strings.common.cancel, style: 'cancel' },
         { text: strings.chat.moveStartedConfirm, onPress: () => void moveSessionToWorkspace(workspace) },
@@ -1603,9 +2074,41 @@ const ChatConversationPane = memo(function ChatConversationPane({
   }
 
   const sessionBackend = session.backend ?? 'harness'
+  const canPinCurrentSession = !isSubagentSession(session)
+    && (sessionBackend === 'harness' || isAcpManagedBackend(sessionBackend))
+  const sessionPinned = canPinCurrentSession && pinnedSessionIds.includes(session.sessionId)
   const canArchiveSession = !isSubagentSession(session)
     && (sessionBackend === 'harness' || sessionBackend === 'codex' || sessionBackend === 'opencode')
   const sessionArchived = sessionBackend === 'harness' && archivedSessionIds.includes(session.sessionId)
+
+  const runAfterHeaderPopover = (action: () => void) => {
+    const generation = sessionGenerationRef.current
+    headerPopoverActions.run(
+      () => setHeaderPopoverView(null),
+      () => {
+        if (sessionGenerationRef.current === generation) action()
+      },
+    )
+  }
+
+  const togglePinCurrentSession = () => {
+    if (!connected || busy !== undefined) return
+    const targetId = session.sessionId
+    const targetBackend = session.backend
+    if (sessionPinned) {
+      void unpinSession(targetId, targetBackend).then(ok => {
+        if (!ok && useAppStore.getState().error === undefined) {
+          Alert.alert(strings.sessions.unpinSession, strings.sessions.unpinFailed)
+        }
+      })
+      return
+    }
+    void pinSession(targetId, targetBackend).then(ok => {
+      if (!ok && useAppStore.getState().error === undefined) {
+        Alert.alert(strings.sessions.pinSession, strings.sessions.pinFailed)
+      }
+    })
+  }
 
   const toggleArchiveCurrentSession = () => {
     if (!connected || busy !== undefined) return
@@ -1644,9 +2147,44 @@ const ChatConversationPane = memo(function ChatConversationPane({
     )
   }
 
-  const hasComposerTray = images.length > 0 || stagedFiles.length > 0 || uploadingFiles || stagedReferences.length > 0
+  const canHandoffCurrentSession = connected && !isSubagentSession(session) && (messages.length > 0 || !session.blank)
+  const agentTeamAvailable = connected && sessionBackend === 'harness' && !isSubagentSession(session)
+  const agentTeamEnabled = teamState?.enabled === true
+  const hasComposerTray = images.length > 0 || stagedFiles.length > 0 || uploadingFiles || stagedReferences.length > 0 || pendingHandoff !== undefined
   const composerHeaderSlot = hasComposerTray ? (
     <>
+      {pendingHandoff !== undefined && (
+        <View style={styles.handoffDraftRow}>
+          <View style={styles.handoffDraftChip}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={strings.handoff.pendingChipTitle(
+                harnessDisplayName(pendingHandoff.meta.sourceBackend),
+                harnessDisplayName(pendingHandoff.meta.targetBackend),
+              )}
+              onPress={() => setPendingHandoffPreviewOpen(true)}
+              style={styles.handoffDraftChipTrigger}
+            >
+              <ArrowRightLeft size={14} color={colors.primary} />
+              <Text numberOfLines={1} style={styles.handoffDraftChipText}>
+                {strings.handoff.pendingChipTitle(
+                  harnessDisplayName(pendingHandoff.meta.sourceBackend),
+                  harnessDisplayName(pendingHandoff.meta.targetBackend),
+                )}
+              </Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={strings.handoff.removePendingHandoff}
+              hitSlop={8}
+              onPress={() => setPendingHandoff(undefined)}
+              style={styles.handoffDraftChipRemove}
+            >
+              <X size={13} color={colors.primary} />
+            </Pressable>
+          </View>
+        </View>
+      )}
       {images.length > 0 && (
         <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="always" contentContainerStyle={styles.imageTray}>
           {images.map((image, index) => (
@@ -1725,47 +2263,68 @@ const ChatConversationPane = memo(function ChatConversationPane({
   ) : undefined
 
   const header = <>
-      <TopBar
-        title={sessionTitle(session)}
-        subtitle={sessionModels !== undefined ? (currentModelLabel || strings.chat.selectModel) : undefined}
-        subtitleLabel={strings.chat.selectModel}
-        subtitleAccessory={modelSelecting
-          ? <View style={{ width: 13, height: 13, alignItems: 'center', justifyContent: 'center' }}><ActivityIndicator size="small" color={colors.muted} style={{ transform: [{ scale: 0.65 }] }} /></View>
-          : undefined}
-        onSubtitlePress={sessionModels !== undefined ? () => { Keyboard.dismiss(); setMentionType(null); setModelPickerOpen(true) } : undefined}
-        titleLines={1}
-        titleAlign="between"
-        onBack={trajectory ? handleBack : (splitNav ? undefined : onOpenSessionsDrawer)}
-        backIcon={trajectory ? ArrowLeft : Menu}
-        backLabel={trajectory ? strings.common.back : strings.chat.openHostSessions}
-        action={<>
-          {trajectory
-            ? (
-              <IconButton
-                label={strings.trajectory.close}
-                icon={MessageSquare}
-                dense
-                tint={colors.primary}
-                onPress={() => { Keyboard.dismiss(); setMentionType(null); setTrajectory(false) }}
-              />
-            )
-            : (
-              <IconButton
-                label={strings.chat.newChat}
-                icon={OfficialMenuIcons.newChat}
-                dense
-                onPress={() => void startNewSession()}
-                disabled={(sessionBlank && !hasComposerContent) || newSessionPending || busy !== undefined}
-              />
-            )}
-          <IconButton
-            label={strings.sessions.moreActions}
-            icon={MoreHorizontal}
-            dense
-            onPress={() => { Keyboard.dismiss(); setMentionType(null); setSessionInfoOpen(true) }}
-          />
-        </>}
-      />
+      {searchActive ? (
+        <ChatSearchBar
+          inputRef={searchInputRef}
+          query={searchQuery}
+          hasActiveQuery={normalizedSearchQuery.length > 0}
+          matchCount={searchMatchCount}
+          activeIndex={clampSearchIndex(activeMatchIndex, searchMatchCount)}
+          onChangeQuery={setSearchQuery}
+          onPrev={() => stepSearch('prev')}
+          onNext={() => stepSearch('next')}
+          onSubmit={() => Keyboard.dismiss()}
+          onClose={closeSearchInChat}
+        />
+      ) : (
+        <TopBar
+          title={chatSessionTitle}
+          titleAccessory={handoffSourceLabel !== undefined
+            ? <HandoffOriginBadge sourceLabel={handoffSourceLabel} compact />
+            : undefined}
+          onTitlePress={handoffBadge !== undefined
+            ? () => { Keyboard.dismiss(); setMentionType(null); setSessionInfoOpen(true) }
+            : undefined}
+          subtitle={sessionModels !== undefined ? (currentModelLabel || strings.chat.selectModel) : undefined}
+          subtitleLabel={strings.chat.selectModel}
+          subtitleAccessory={modelSelecting
+            ? <View style={{ width: 13, height: 13, alignItems: 'center', justifyContent: 'center' }}><ActivityIndicator size="small" color={colors.muted} style={{ transform: [{ scale: 0.65 }] }} /></View>
+            : undefined}
+          onSubtitlePress={sessionModels !== undefined ? () => { Keyboard.dismiss(); setMentionType(null); setModelPickerOpen(true) } : undefined}
+          titleLines={1}
+          titleAlign="between"
+          onBack={trajectory ? handleBack : (splitNav ? undefined : onOpenSessionsDrawer)}
+          backIcon={trajectory ? ArrowLeft : Menu}
+          backLabel={trajectory ? strings.common.back : strings.chat.openHostSessions}
+          action={<>
+            {trajectory
+              ? (
+                <IconButton
+                  label={strings.trajectory.close}
+                  icon={MessageSquare}
+                  dense
+                  tint={colors.primary}
+                  onPress={() => { Keyboard.dismiss(); setMentionType(null); setTrajectory(false) }}
+                />
+              )
+              : (
+                <IconButton
+                  label={strings.chat.newChat}
+                  icon={OfficialMenuIcons.newChat}
+                  dense
+                  onPress={() => void startNewSession()}
+                  disabled={(sessionBlank && !hasComposerContent) || newSessionPending || busy !== undefined}
+                />
+              )}
+            <IconButton
+              label={strings.sessions.moreActions}
+              icon={MoreHorizontal}
+              dense
+              onPress={() => { Keyboard.dismiss(); setMentionType(null); setHeaderPopoverView('menu') }}
+            />
+          </>}
+        />
+      )}
       {!connected && (
         <Pressable style={styles.connectionBanner} accessibilityRole="button"
           accessibilityLabel={connectionRetrying ? strings.chat.reconnecting : strings.chat.offline}
@@ -1778,20 +2337,13 @@ const ChatConversationPane = memo(function ChatConversationPane({
           </Text>
         </Pressable>
       )}
-      {storeError !== undefined && (
-        <Pressable
-          style={styles.errorBanner}
-          accessibilityRole="alert"
-          accessibilityLabel={storeError}
-          onPress={clearError}
-        >
+      {acpReadOnly && (
+        <View style={styles.errorBanner} accessibilityRole="alert">
           <View style={styles.errorDot} />
-          <Text style={styles.errorBannerText} numberOfLines={2}>
-            {storeError}
-          </Text>
-          <X size={14} color={colors.danger} />
-        </Pressable>
+          <Text style={styles.errorBannerText}>{strings.errors.CURSOR_SESSION_OWNED}</Text>
+        </View>
       )}
+      {storeErrorBanner}
       {memoryError !== undefined && (
         <View style={styles.errorBanner} accessibilityRole="alert">
           <View style={styles.errorDot} />
@@ -1805,9 +2357,12 @@ const ChatConversationPane = memo(function ChatConversationPane({
   return (
     <ChatImageProvider value={imageLoader}>
       <MarkdownLinkProvider onLinkPress={onOpenLink} onFilePress={openWorkspaceFile} canStatFiles={connected}>
+      <TurnDiffProvider turns={currentSessionTurnDiffs} onOpenTurnDiff={hostWorkspaceGit && hostWorkspaceGitTurns && connected ? openTurnDiff : undefined}>
       <View style={styles.splitMain} {...swipeRightTouchProps}>
         {/* Messages scroll beneath the frosted header; the trajectory view keeps its own fixed search bar below it. */}
         <BlurHeaderFrame header={header} inset={trajectory}>{headerHeight => <ChatErrorBoundary resetKey={session.sessionId}><Animated.View style={[{ flex: 1 }, { opacity: trajectoryMotion, transform: [{ translateY: trajectoryMotion.interpolate({ inputRange: [0, 1], outputRange: [resolveMotion('fullscreen', reduceMotion).translate, 0] }) }] }]}>{trajectory ? <ChatTrajectory key={session.sessionId} items={messages} renderImages={images => <ChatImages images={images} />} hasMore={historyHasMore} loading={historyLoadingOlder} loadOlder={() => void loadOlderHistory()} renderItem={item => <ChatItemView item={item} compact={false} busyAction={busy} onApproval={respondApproval} onQuestion={respondQuestion} />} /> : <>
+        <BlurTargetView ref={conversationGlassTarget} collapsable={false} style={{ flex: 1 }}>
+        <>
         {showSyncBanner && (
           <View pointerEvents="none" style={[styles.syncBanner, { position: 'absolute', top: headerHeight, left: 0, right: 0, zIndex: 5 }]} accessibilityRole="summary">
             <ActivityIndicator size="small" color={colors.primary} style={{ transform: [{ scale: 0.7 }] }} />
@@ -1834,9 +2389,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
           onContentSizeChange={onListContentSizeChange}
           onScroll={onListScroll}
           onViewableItemsChanged={viewability}
-          onScrollToIndexFailed={info => {
-            listRef.current?.scrollToOffset({offset: Math.max(0, info.averageItemLength * info.index), animated: false})
-          }}
+          onScrollToIndexFailed={onScrollToIndexFailed}
           maintainVisibleContentPosition={maintainVisibleContentPosition}
           scrollEventThrottle={16}
           onScrollBeginDrag={onScrollBeginDrag}
@@ -1855,21 +2408,26 @@ const ChatConversationPane = memo(function ChatConversationPane({
             />
           ) : undefined}
           ListHeaderComponent={historyHasMore ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={strings.chat.older}
-              disabled={historyLoadingOlder}
-              onPress={() => void loadOlderHistory()}
-              style={styles.olderButton}
-            >
-              {historyLoadingOlder
-                ? <ActivityIndicator size="small" color={colors.primary} />
-                : <Text style={styles.olderText}>{strings.chat.older}</Text>}
-            </Pressable>
+            <View>
+              {historyLoadingOlder ? (
+                <ActivityIndicator accessibilityLabel={strings.chat.loadingHistory} size="small" color={colors.primary} />
+              ) : <>
+                {historyTurnIncomplete && (
+                  <Pressable accessibilityRole="button" onPress={() => void loadOlderHistory('turn')} style={styles.olderButton}>
+                    <Text style={styles.olderText}>{strings.chat.completeTurn}</Text>
+                  </Pressable>
+                )}
+                <Pressable accessibilityRole="button" onPress={() => void loadOlderHistory()} style={styles.olderButton}>
+                  <Text style={styles.olderText}>{historyTurnIncomplete ? strings.chat.olderPage : strings.chat.older}</Text>
+                </Pressable>
+              </>}
+            </View>
           ) : undefined}
         />
+        </>
+        </BlurTargetView>
         {/* Floats over the last row only while an older turn owns the viewport. */}
-        {awayFromLatest && (
+        {awayFromLatest && !trajectory && (
           <View pointerEvents="box-none" style={styles.latestTurnLayer}>
             <View pointerEvents="box-none" style={[readableColumn, styles.latestTurnColumn]}>
               <Pressable
@@ -1879,6 +2437,10 @@ const ChatConversationPane = memo(function ChatConversationPane({
                 hitSlop={6}
                 style={({ pressed }) => [styles.latestTurnButton, pressed && styles.latestTurnButtonPressed]}
               >
+                {/* Frosted scrim only: the list scrolls beneath this chip, so
+                    a real BlurView here would record on every scroll frame
+                    on top of the header's own recording. */}
+                <View style={styles.latestTurnGlass} collapsable={false} pointerEvents="none" />
                 <ArrowDown size={20} color={colors.primary} strokeWidth={2.4} />
               </Pressable>
             </View>
@@ -1889,53 +2451,65 @@ const ChatConversationPane = memo(function ChatConversationPane({
 
       {mentionType !== null && (
         <Pressable
-          style={styles.mentionBackdrop}
+          style={[styles.mentionBackdrop, styles.mentionBackdropGlass]}
           onPress={() => { closeMention(); Keyboard.dismiss() }}
           accessibilityRole="button"
           accessibilityLabel={strings.common.close}
-        />
+        >
+          {/* The conversation BlurTargetView is unmounted in trajectory mode, so there is
+              nothing to sample; render the scrim alone instead of a target-less BlurView. */}
+          <GlassBackdrop blurTarget={trajectory ? undefined : conversationGlassTarget} />
+        </Pressable>
       )}
-      <View ref={composerAnchorRef} collapsable={false} style={styles.composerWrap}>
-        <View style={[styles.composerInner, readableColumn]}>
-        {connected && (session.backend === undefined || session.backend === 'harness' || Boolean(session.projections?.values?.todos) || Boolean(session.projections?.values?.goal) || childSessions.length > 0 || (teamState !== undefined && teamState.members.length > 0)) && (
-          <SessionActivityDock
-            session={session}
-            connectionGeneration={chatImageConnectionGeneration()}
-            childSessions={childSessions}
-            teamState={teamState}
-            sessions={sessions}
-            onOpenSession={targetSession => void openSession(targetSession)}
-          />
-        )}
-        {queueItems.length > 0 && <QueueDock items={queueItems} />}
-        <ComposerFocusGate disabled={composerExpanded}>
-          <ChatComposer
-            backend={session.backend} draft={draft} input={mentionInput}
-            quotes={quotes} onRemoveQuote={index => setQuotes(current => current.filter((_, i) => i !== index))}
-            headerSlot={composerHeaderSlot}
-            replyActive={replyActive} stopping={stopping} commandRunning={commandRunning}
-            hasComposerContent={hasComposerContent} connected={connected} editable={inputEditable}
-            composerDisabled={composerDisabled} sendDisabled={sendDisabled}
-            compactComposer={compactComposer} composerInputMaxHeight={composerInputMaxHeight}
-            onOpenExpand={() => setComposerExpanded(true)}
-            onOpenActions={openPlusMenu}
-            onOpenPrompts={openPromptsPicker}
-            onSubmit={() => void submit()} onStop={stopOrCancel}
-          />
-        </ComposerFocusGate>
+      {!searchActive && (
+        <View ref={composerAnchorRef} collapsable={false} style={styles.composerWrap}>
+          <View style={[styles.composerInner, readableColumn]}>
+          {connected && (session.backend === undefined || session.backend === 'harness' || Boolean(session.projections?.values?.todos) || Boolean(session.projections?.values?.goal) || childSessions.length > 0 || (teamState !== undefined && teamState.members.length > 0)) && (
+            <SessionActivityDock
+              session={session}
+              connectionGeneration={chatImageConnectionGeneration()}
+              childSessions={childSessions}
+              teamState={teamState}
+              sessions={sessions}
+              onOpenSession={targetSession => void openSession(targetSession)}
+            />
+          )}
+          {queueItems.length > 0 && <QueueDock items={queueItems} />}
+          <ComposerFocusGate disabled={composerExpanded}>
+            <ChatComposer
+              // Remounting on session/expand changes resets the display
+              // mirror from the current draft, so text typed in the expanded
+              // editor is never mistaken for this composer's own echo.
+              key={`${memoryKey}:${composerExpanded ? 'expanded' : 'inline'}`}
+              backend={session.backend} draft={draft} input={mentionInput}
+              quotes={quotes} onRemoveQuote={index => setQuotes(current => current.filter((_, i) => i !== index))}
+              headerSlot={composerHeaderSlot}
+              replyActive={replyActive && !acpReadOnly} stopping={stopping} commandRunning={commandRunning}
+              hasComposerContent={hasComposerContent} connected={connected} editable={inputEditable}
+              composerDisabled={composerDisabled} sendDisabled={sendDisabled} sending={sendGraceActive}
+              compactComposer={compactComposer} composerInputMaxHeight={composerInputMaxHeight}
+              onOpenExpand={() => setComposerExpanded(true)}
+              onOpenActions={openPlusMenu}
+              onOpenPrompts={openPromptsPicker}
+              onSubmit={() => void submit()} onStop={stopOrCancel}
+            />
+          </ComposerFocusGate>
+          </View>
         </View>
-      </View>
+      )}
       <ExpandedComposer
+        key={memoryKey}
         visible={composerExpanded}
         onClose={() => setComposerExpanded(false)}
         backend={session.backend}
         draft={draft}
         quotes={quotes}
         onRemoveQuote={index => setQuotes(current => current.filter((_, i) => i !== index))}
-        hasAttachments={images.length > 0 || stagedFiles.length > 0 || stagedReferences.length > 0}
+        hasAttachments={images.length > 0 || stagedFiles.length > 0 || stagedReferences.length > 0 || pendingHandoff !== undefined}
         input={mentionInput}
-        replyActive={replyActive}
+        replyActive={replyActive && !acpReadOnly}
         stopping={stopping}
+        sending={sendGraceActive}
         sendDisabled={sendDisabled}
         onSubmit={() => void submit()}
         onStop={stopOrCancel}
@@ -1957,8 +2531,12 @@ const ChatConversationPane = memo(function ChatConversationPane({
             permissionDisabled={permissionSelecting || (replyActive && !hasComposerContent)}
             permissionLabel={permissions === undefined ? undefined : permissionDisplayName(permissions.currentValue, currentPermission?.name)}
             onReferenceChat={(session.backend ?? 'harness') === 'harness' ? () => setReferenceChatOpen(true) : undefined}
-            onOpenWorkspace={() => setWorkspacePickerOpen(true)} onOpenMode={() => setModePickerOpen(true)}
+            onOpenWorkspace={() => setHeaderPopoverView('workspace-standalone')} onOpenMode={() => setModePickerOpen(true)}
             onOpenTools={() => setToolPickerOpen(true)} onOpenPermissions={() => setPermissionPickerOpen(true)}
+            agentTeamAvailable={agentTeamAvailable}
+            agentTeamEnabled={agentTeamEnabled}
+            agentTeamToggling={agentTeamToggling}
+            onToggleAgentTeam={enabled => { void setAgentTeamEnabled(enabled) }}
           />
         )}
       />
@@ -1996,9 +2574,18 @@ const ChatConversationPane = memo(function ChatConversationPane({
           mode={toolsMode}
           sessionId={session.sessionId}
           initialPath={toolsMode === 'files' ? filesInitialPath : undefined}
+          initialTurnId={toolsMode === 'changes' ? changesInitialTurnId : undefined}
+          turnsSupported={hostWorkspaceGitTurns}
           changesSupported={hostWorkspaceGit}
-          onClose={() => { setToolsMode(undefined); setFilesInitialPath(undefined) }}
+          onClose={() => { setToolsMode(undefined); setFilesInitialPath(undefined); setChangesInitialTurnId(undefined) }}
           onQuoteToComposer={quoteChangeToComposer}
+          onInsertToComposer={insertReviewPromptToComposer}
+          reviewComments={currentSessionReviewComments}
+          onAddReviewComment={addReviewComment}
+          onUpdateReviewComment={updateReviewComment}
+          onDeleteReviewComment={deleteReviewComment}
+          onClearReviewComments={clearReviewComments}
+          onSubmitReviewComments={submitReviewComments}
         />
       )}
       <FileViewerModal
@@ -2031,6 +2618,40 @@ const ChatConversationPane = memo(function ChatConversationPane({
           <ModePicker visible={modePickerOpen} options={agentPresetOptions} current={currentAgentPresetId} loading={agentPresetLoading} selecting={agentPresetSelecting} onClose={() => setModePickerOpen(false)} onPick={pickMode} />
         )}
       />
+      <ChatHeaderMenuPopover
+        view={headerPopoverView}
+        onChangeView={setHeaderPopoverView}
+        onDismiss={headerPopoverActions.onDismiss}
+        runAfterClose={runAfterHeaderPopover}
+        sessionTitle={chatSessionTitle}
+        sessionId={session.sessionId}
+        workspaces={workspaces}
+        sessionBackend={session.backend}
+        busy={busy}
+        connected={connected}
+        canSearch={!trajectory && visibleMessages.length > 0}
+        canPin={canPinCurrentSession}
+        isPinned={sessionPinned}
+        trajectory={trajectory}
+        canHandoff={canHandoffCurrentSession}
+        canArchive={canArchiveSession}
+        archived={sessionArchived}
+        onSearchInChat={openSearchInChat}
+        onTogglePin={togglePinCurrentSession}
+        onToggleTrajectory={() => {
+          Keyboard.dismiss()
+          setMentionType(null)
+          setTrajectory(value => !value)
+        }}
+        onHandoff={() => onOpenHandoff(session, currentWorkspace)}
+        onOpenSessionInfo={() => setSessionInfoOpen(true)}
+        onToggleArchive={toggleArchiveCurrentSession}
+        onPickWorkspace={pickWorkspace}
+        onManageWorkspaces={() => {
+          if (onOpenWorkspaces !== undefined) onOpenWorkspaces(currentWorkspace === undefined ? undefined : workspaceStableKey(currentWorkspace, hostPlatform))
+          else onOpenSessionsDrawer()
+        }}
+      />
       <LazySheetHost
         visible={sessionInfoOpen}
         render={() => (
@@ -2038,9 +2659,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
             visible={sessionInfoOpen}
             session={session}
             workspace={currentWorkspace}
-            trajectory={trajectory}
-            archived={sessionArchived}
-            archiveDisabled={!connected || busy !== undefined}
+            handoffOrigin={handoffBadge?.origin}
             onClose={closeSessionInfo}
             onDismiss={sessionInfoActions.onDismiss}
             runAfterClose={runAfterSessionInfo}
@@ -2048,19 +2667,8 @@ const ChatConversationPane = memo(function ChatConversationPane({
               if (onOpenWorkspaces !== undefined) onOpenWorkspaces(currentWorkspace === undefined ? undefined : workspaceStableKey(currentWorkspace, hostPlatform))
               else onOpenSessionsDrawer()
             }}
-            onToggleTrajectory={() => {
-              Keyboard.dismiss()
-              setMentionType(null)
-              setTrajectory(value => !value)
-            }}
-            onToggleArchive={canArchiveSession ? toggleArchiveCurrentSession : undefined}
+            onOpenSession={target => { void openSession(target) }}
           />
-        )}
-      />
-      <LazySheetHost
-        visible={workspacePickerOpen}
-        render={() => (
-          <WorkspacePicker visible={workspacePickerOpen} workspaces={workspaces} currentSessionId={session.sessionId} sessionBackend={session.backend} busy={busy} onClose={() => setWorkspacePickerOpen(false)} onPick={pickWorkspace} onManage={() => { setWorkspacePickerOpen(false); onOpenSessionsDrawer() }} />
         )}
       />
       <LazySheetHost
@@ -2150,6 +2758,12 @@ const ChatConversationPane = memo(function ChatConversationPane({
           </View>
         </Modal>
       )}
+      <HandoffDraftPreviewModal
+        visible={pendingHandoffPreviewOpen && pendingHandoff !== undefined}
+        draft={pendingHandoff}
+        onClose={() => setPendingHandoffPreviewOpen(false)}
+      />
+      </TurnDiffProvider>
       </MarkdownLinkProvider>
     </ChatImageProvider>
   )

@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
+import { dshWebServicePortsSchema } from '@dsh-remote/protocol'
 import { AnimatedEllipsis } from '../ui/animated-ellipsis'
 import { ActivityIndicator, BackHandler, StyleSheet, Text, View } from 'react-native'
 import { Alert } from '../ui/alert'
 import { ArrowLeft, Check, ChevronDown, ChevronRight, ChevronUp, Laptop, MessageSquareText, Monitor, Pencil, Server, ShieldCheck, Trash2, type LucideIcon } from 'lucide-react-native'
 import { requireConnectionRpc, useAppStore } from '../state/store'
+import { loadHostConnectionExpanded, saveHostConnectionExpanded } from '../services/storage'
 import { DshWebScreen } from './dsh-web-screen'
 import { shouldPollSessionStatus } from '../state/session-catalog-commands'
 import type {
@@ -224,7 +226,7 @@ export function ConnectionScreen({ device, onBack, onConnected, embedded = false
                 <View style={styles.stepMarker}>
                   <View style={[styles.stepCircle, done && styles.stepCircleComplete, active && styles.stepCircleActive, stepFailed && styles.stepCircleFailed]}>
                     {done
-                      ? <Check size={18} color={colors.white} />
+                      ? <Check size={18} color={colors.onPrimary ?? colors.white} />
                       : active
                         ? <ActivityIndicator size="small" color={colors.primary} />
                         : <View style={[styles.stepDot, stepFailed && styles.stepDotFailed]} />}
@@ -266,11 +268,12 @@ export function ConnectionScreen({ device, onBack, onConnected, embedded = false
   )
 }
 
-export function DeviceDetailScreen({ device, onBack, onConnect, onWorkspaces }: {
+export function DeviceDetailScreen({ device, onBack, onConnect, onWorkspaces, onOpenMembershipPlan }: {
   device: RemoteDevice
   onBack: () => void
   onConnect: () => void
   onWorkspaces?: () => void
+  onOpenMembershipPlan: () => void
 }) {
   const selected = useAppStore(state => state.selectedDevice)
   const connection = useAppStore(state => state.connection)
@@ -282,15 +285,35 @@ export function DeviceDetailScreen({ device, onBack, onConnect, onWorkspaces }: 
   const forgetBusy = useAppStore(state => state.busyAction === `forget:${device.deviceId}`)
   const reconnect = useAppStore(state => state.reconnect)
   const [renaming, setRenaming] = useState(false)
-  const [connectionExpanded, setConnectionExpanded] = useState(false)
-  const language = useAppStore(state => state.language)
-  const dshWebLabel = language?.startsWith('zh') ? '打开 DSH Web' : 'Open DSH Web'
-  const [webRpc, setWebRpc] = useState<ReturnType<typeof requireConnectionRpc>>()
+  const [connectionExpanded, setConnectionExpanded] = useState<boolean>()
+  useEffect(() => {
+    let active = true
+    void loadHostConnectionExpanded().catch(() => true).then(expanded => {
+      if (active) setConnectionExpanded(expanded)
+    })
+    return () => { active = false }
+  }, [])
+  useAppStore(state => state.language)
+  const [web, setWeb] = useState<{ rpc: ReturnType<typeof requireConnectionRpc>; port?: number }>()
   const isSelected = selected?.deviceId === device.deviceId
   const isConnected = isSelected && connection.phase === 'connected'
   const webAvailable = isConnected && requireConnectionRpc().supportsDshWeb
+  const serviceAvailable = isConnected && requireConnectionRpc().supportsDshWebService
+  const [webPorts, setWebPorts] = useState<number[]>([])
+  const [webPortsRevision, setWebPortsRevision] = useState(0)
   useEffect(() => {
-    if (!isConnected) setWebRpc(undefined)
+    setWebPorts([])
+    if (!serviceAvailable) return
+    const stop = new AbortController()
+    void requireConnectionRpc()('loopback.call', { op: 'describe' }, stop.signal).then(result => {
+      if (stop.signal.aborted) return
+      const parsed = dshWebServicePortsSchema.safeParse(result)
+      if (parsed.success) setWebPorts(parsed.data.ports)
+    }).catch(() => undefined)
+    return () => stop.abort()
+  }, [serviceAvailable, device.deviceId, webPortsRevision])
+  useEffect(() => {
+    if (!isConnected) setWeb(undefined)
   }, [isConnected])
 
   const trustAndContinue = async () => {
@@ -307,7 +330,7 @@ export function DeviceDetailScreen({ device, onBack, onConnect, onWorkspaces }: 
 
   return (
     <View style={styles.flex}>
-      {webRpc && isConnected && <DshWebScreen rpc={webRpc} hostName={device.name} onClose={() => setWebRpc(undefined)} />}
+      {web && isConnected && <DshWebScreen rpc={web.rpc} port={web.port} hostName={device.name} onClose={() => setWeb(undefined)} />}
       <BlurHeaderFrame header={<TopBar title={zhCN.devices.title} onBack={onBack} />}>
         <Screen>
           <View style={[styles.contentColumn, landscape && { maxWidth: contentMaxWidth }]}>
@@ -327,6 +350,10 @@ export function DeviceDetailScreen({ device, onBack, onConnect, onWorkspaces }: 
               </View>
             )}
 
+            <View style={styles.membershipAction}>
+              <Button variant="tinted" icon={ShieldCheck} label={zhCN.devices.viewMembershipPlan} onPress={onOpenMembershipPlan} />
+            </View>
+
             {!device.trusted
               ? <View style={styles.connectArea}>
                   <View style={styles.trustHeader}>
@@ -344,18 +371,26 @@ export function DeviceDetailScreen({ device, onBack, onConnect, onWorkspaces }: 
                     <Button label={zhCN.devices.secureConnect} onPress={onConnect} disabled={!device.online} />
                   </View>
                 : <>
-                    {(onWorkspaces !== undefined || webAvailable) && (
+                    {(onWorkspaces !== undefined || webAvailable || serviceAvailable) && (
                       <View style={styles.quickActions}>
                         {onWorkspaces !== undefined && (
                           <Button label={zhCN.devices.viewWorkspaces} icon={MessageSquareText} onPress={onWorkspaces} />
                         )}
                         {webAvailable && (
                           <Button
-                            label={dshWebLabel}
-                            variant={onWorkspaces !== undefined ? 'secondary' : 'primary'}
-                            onPress={() => setWebRpc((current: ReturnType<typeof requireConnectionRpc> | undefined) => current ?? requireConnectionRpc())}
+                            label={zhCN.dshWeb.open}
+                            variant={onWorkspaces !== undefined ? 'tinted' : 'primary'}
+                            onPress={() => setWeb(current => current ?? { rpc: requireConnectionRpc() })}
                           />
                         )}
+                        {serviceAvailable && (
+                          <Button label={`Web · ${zhCN.common.refresh}`} variant="tinted"
+                            onPress={() => setWebPortsRevision(revision => revision + 1)} />
+                        )}
+                        {webPorts.map(port => (
+                          <Button key={port} label={`Web · ${port}`} variant="tinted"
+                            onPress={() => setWeb(current => current ?? { rpc: requireConnectionRpc(), port })} />
+                        ))}
                       </View>
                     )}
 
@@ -385,7 +420,12 @@ export function DeviceDetailScreen({ device, onBack, onConnect, onWorkspaces }: 
                           accessory={connectionExpanded
                             ? <ChevronUp size={18} color={colors.subtle} />
                             : <ChevronDown size={18} color={colors.subtle} />}
-                          onPress={() => setConnectionExpanded(prev => !prev)}
+                          disabled={connectionExpanded === undefined}
+                          onPress={() => {
+                            const expanded = !connectionExpanded
+                            setConnectionExpanded(expanded)
+                            void saveHostConnectionExpanded(expanded).catch(() => undefined)
+                          }}
                         />
                       </GroupCard>
                       {connectionExpanded && <DeviceConnectionInfo deviceId={device.deviceId} />}
@@ -579,7 +619,7 @@ function createStyles(colors: ThemeColors) {
   swipeDeleteAction: { position: 'absolute', left: 0, right: 0, top: 6, bottom: 6, backgroundColor: colors.danger, borderRadius: radius.md, overflow: 'hidden', alignItems: 'flex-end' },
   swipeDeleteButton: { width: SWIPE_ACTION_WIDTH, height: '100%', alignItems: 'center', justifyContent: 'center' },
   swipeDeleteInner: { alignItems: 'center', justifyContent: 'center', gap: 2 },
-  swipeDeleteText: { ...type.caption, color: colors.white },
+  swipeDeleteText: { ...type.caption, color: colors.onDanger ?? colors.white },
   swipeContent: { backgroundColor: colors.background },
   swipeContentCard: { backgroundColor: colors.cardOpaque },
   // Inset so the red layer never bleeds through the card's anti-aliased corners.
@@ -591,7 +631,7 @@ function createStyles(colors: ThemeColors) {
   deviceGlyph: { width: 24, height: 24, alignItems: 'center', justifyContent: 'center' },
   deviceStatusPill: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   deviceStatusDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.disabled },
-  deviceStatusDotOnline: { backgroundColor: colors.success },
+  deviceStatusDotOnline: { backgroundColor: colors.onlineDot },
   swipeContentInner: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   swipeContentBusy: { opacity: 0.55 },
   listRow: { minHeight: 82, paddingVertical: spacing.md, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.separator },
@@ -626,7 +666,7 @@ function createStyles(colors: ThemeColors) {
   connectionHeading: { alignSelf: 'stretch', alignItems: 'center', gap: spacing.xs },
   connectionStatusLine: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   connectionStatusDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: colors.primary },
-  connectionStatusDotReady: { backgroundColor: colors.success },
+  connectionStatusDotReady: { backgroundColor: colors.onlineDot },
   connectionStatusDotFailed: { backgroundColor: colors.danger },
   connectionStatus: { ...type.small, color: colors.muted, textAlign: 'center' },
   connectionStatusFailed: { color: colors.danger },
@@ -669,6 +709,7 @@ function createStyles(colors: ThemeColors) {
   connectionErrorTitle: { ...type.bodyStrong, color: colors.ink },
   connectionErrorBody: { ...type.small, color: colors.muted },
   group: { borderRadius: radius.xl, backgroundColor: colors.card, paddingHorizontal: spacing.md, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.separator },
+  membershipAction: { marginBottom: spacing.sm },
   quickActions: { gap: spacing.sm, marginBottom: spacing.xs },
   primaryArea: { marginTop: spacing.xxl },
   secondaryArea: { marginTop: spacing.sm },

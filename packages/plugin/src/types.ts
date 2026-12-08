@@ -11,12 +11,15 @@ export interface AuthenticatedPeerChannel {
     connectionId: string
     membershipId: string
   }
+  readonly memberRelayUpload?: boolean
   readonly peerDeviceId: string
   readonly peerIdentityKey: string
   readonly sameLinkIpv6Endpoints?: (pair?: SameLinkIpv6Pair) => Promise<string[]>
   readonly lanWebAddress?: (pair?: SameLinkIpv6Pair) => Promise<string | undefined>
   readonly mode?: 'LAN' | 'P2P' | 'TURN' | 'Relay'
   readonly createTransportUpgradeHost?: (publishEvent: (message: RemoteMessage) => Promise<void>) => import('./transport-upgrade.js').TransportUpgradeHost | undefined
+  readonly maxSecureMessageBytes?: number
+  enableLargeSecureMessages?(): void
   send(message: RemoteMessage): Promise<void>
   onMessage(handler: (message: RemoteMessage) => void): () => void
   close(code?: string): Promise<void>

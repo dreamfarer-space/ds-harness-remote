@@ -1,10 +1,14 @@
 import { isAcpManagedBackend } from '../lib/workspace-key'
 import { strings } from '../locales/i18n'
-import { AppState } from 'react-native'
+import { resolveSessionDisplayTitle } from '../screens/session-title'
+import { AppState, Platform } from 'react-native'
+import { deriveLegacyAttentionItems, useAttentionStore } from '../state/attention-store'
+import { useBotTeamStore } from '../state/bot-store'
 import { useAppStore } from '../state/store'
 import type { AgentBackend } from '../types'
-import { browseKey, browseScope, useBrowseMemory, updateBrowseEntry, saveBrowseCatalog, browsePreference, flushBrowseMemory } from './browse-memory'
+import { browseKey, browseScope, getHandoffOrigin, useBrowseMemory, updateBrowseEntry, saveBrowseCatalog, browsePreference, flushBrowseMemory } from './browse-memory'
 import { foregroundService } from './foreground-service'
+import { createLiveSurfaceController } from './live-surface'
 
 function isItemWaitingInput(session: { backend?: AgentBackend }, item: any): boolean {
   if (!item || item.outcome !== undefined) return false
@@ -23,12 +27,14 @@ function isItemWaitingInput(session: { backend?: AgentBackend }, item: any): boo
 export function backendBadge(backend?: string): string {
   switch ((backend ?? '').trim().toLowerCase()) {
     case 'hermes': return 'H'
+    case 'kimi': return 'K'
     case 'claude': return 'C'
     case 'codex': return 'X'
     case 'opencode': return 'O'
     case 'pi': return 'P'
     case 'cursor': return 'U'
     case 'antigravity': return 'A'
+    case 'ds-bot': return 'B'
     default: return 'D'
   }
 }
@@ -42,6 +48,8 @@ export interface LiveTaskSummary {
   isWaitingInput: boolean
   updatedAtMs: number
   summary: string
+  startedAtMs: number
+  countText: string
 }
 
 interface LiveTaskEvaluationState {
@@ -51,6 +59,26 @@ interface LiveTaskEvaluationState {
   sessionLifecycles?: Record<string, any>
   messages?: Record<string, any[]>
   selectedSession?: { sessionId: string }
+}
+
+function taskPhase(state: LiveTaskEvaluationState, session: { sessionId: string; backend?: AgentBackend }) {
+  const lifecycle = state.sessionLifecycles?.[session.sessionId]
+  const sessionMessages = state.messages?.[session.sessionId] ?? []
+  const pending = sessionMessages.find((item: any) => isItemWaitingInput(session, item))
+  const current = sessionMessages.filter((item: any) => !item.turnEnd
+    && (lifecycle?.turn === undefined || item.turn === lifecycle.turn))
+  const tool = current.reverse().find((item: any) => item.kind === 'tool' && item.state === 'running')
+  const thinking = current.some((item: any) => item.kind === 'message' && item.streaming && item.streamingPhase === 'reasoning')
+  const collaborating = state.sessions.some(child => child.parentSessionId === session.sessionId
+    && (state.sessionLifecycles?.[child.sessionId]?.running ?? child.running))
+  const labels = strings.comfort
+  let statusText = labels.liveTaskRunning
+  if (pending) statusText = pending.kind === 'question' ? labels.liveTaskQuestion : labels.liveTaskWaiting
+  else if (tool?.toolKey === 'codex.compaction') statusText = labels.liveTaskCompaction
+  else if (collaborating || tool?.toolKey === 'codex.subagent') statusText = labels.liveTaskCollaboration
+  else if (tool) statusText = labels.liveTaskTool
+  else if (thinking) statusText = labels.liveTaskThinking
+  return { statusText, isWaitingInput: Boolean(pending), startedAtMs: lifecycle?.running && lifecycle.startedAt > 0 ? lifecycle.startedAt : 0 }
 }
 
 export function pickActiveLiveTask(state: LiveTaskEvaluationState): LiveTaskSummary | undefined {
@@ -121,119 +149,207 @@ export function pickActiveLiveTask(state: LiveTaskEvaluationState): LiveTaskSumm
     .slice(0, 240)
 
   const badge = backendBadge(top.session.backend)
-  const title = (typeof top.session.title === 'string' && top.session.title.trim().length > 0)
-    ? top.session.title.trim()
+  const storeState = useAppStore.getState()
+  const scopeDevice = storeState.selectedDevice?.deviceId === device.deviceId ? storeState.selectedDevice : undefined
+  const originScope = storeState.config === undefined || scopeDevice === undefined
+    ? undefined
+    : browseScope({ config: storeState.config, selectedDevice: scopeDevice })
+  const storedOrigin = originScope === undefined ? undefined : getHandoffOrigin(originScope, top.session.sessionId)
+  const resolvedTitle = resolveSessionDisplayTitle(
+    top.session,
+    storedOrigin,
+    sessionMessages,
+  )
+  const title = resolvedTitle && resolvedTitle.length > 0
+    ? resolvedTitle
     : strings.comfort.liveTaskDefaultTitle
-  const statusText = top.isWaitingInput
-    ? strings.comfort.liveTaskWaiting
-    : strings.comfort.liveTaskRunning
+  const detail = taskPhase(state, top.session)
+  const count = candidates.filter(item => item.active && !item.session.parentSessionId && item.session.origin === undefined).length
 
   return {
     hostId: device.deviceId,
     sessionId: top.session.sessionId,
     badge,
+    ...detail,
+    countText: count > 1 ? strings.comfort.liveTaskCount(count) : '',
     title,
-    statusText,
-    isWaitingInput: top.isWaitingInput,
     updatedAtMs: typeof top.updatedAt === 'number' && top.updatedAt > 0 ? top.updatedAt : 0,
     summary,
   }
 }
 
-/** Observe display state only; this never submits, resumes or interrupts a turn. */
 export function startBrowseTracking(): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined
-  let previousCatalog: unknown, previousSessions: unknown, previousMessages: unknown, previousSelected: string | undefined
+  let previousCatalog: unknown, previousSessions: unknown, previousPinned: unknown, previousArchived: unknown, previousMessages: unknown, previousSelected: string | undefined
+  let previousScope: string | undefined
   let previousUpdated = 0
-  let lastLiveTaskKey: string | undefined = undefined
-  let liveTaskSyncTail: Promise<void> = Promise.resolve()
   let disposed = false
+  let observing = false
   const running = new Map<string, boolean>()
-  const questions = new Set<string>()
+  const completedSessionIds = new Set<string>()
+  let previousWorkspaceKey: string | undefined
+  const liveSurface = createLiveSurfaceController()
 
   const observe = () => {
-    const state = useAppStore.getState(), memory = useBrowseMemory.getState()
+    if (observing) return
+    observing = true
+    try {
+      observeInner()
+    } finally {
+      observing = false
+    }
+  }
+
+  const observeInner = () => {
+    const state = useAppStore.getState()
+    const memory = useBrowseMemory.getState()
     const device = state.selectedDevice
-    if (device === undefined || state.connection.phase !== 'connected' || !memory.ready) {
-      if (lastLiveTaskKey !== undefined) {
-        lastLiveTaskKey = undefined
-        void foregroundService.clearLiveTask()
+    const connected = device !== undefined && state.connection.phase === 'connected'
+
+    if (Platform.OS === 'android' && connected) {
+      const sessionId = state.selectedSession?.sessionId
+      const workspace = sessionId ? state.workspaces.find(item => item.sessionIds.includes(sessionId)) : undefined
+      const label = workspace?.title?.trim() || workspace?.path?.split(/[/\\]/).filter(Boolean).pop() || ''
+      const key = JSON.stringify([device.deviceId, label])
+      if (key !== previousWorkspaceKey) {
+        previousWorkspaceKey = key
+        void foregroundService.setWorkspace(device.deviceId, label).catch(() => {
+          if (previousWorkspaceKey === key) previousWorkspaceKey = undefined
+        })
       }
+    } else {
+      previousWorkspaceKey = undefined
+    }
+
+    if (!connected || !memory.ready) {
+      completedSessionIds.clear()
+      running.clear()
+      void liveSurface.sync({
+        hostId: device?.deviceId,
+        connected: false,
+        appState: AppState.currentState,
+        notificationsEnabled: memory.notifications,
+        items: [],
+        digest: null,
+      })
       return
     }
+
     const scope = browseScope(state)
-    if (previousCatalog !== state.workspaces || previousSessions !== state.sessions) {
-      previousCatalog = state.workspaces; previousSessions = state.sessions
-      saveBrowseCatalog(scope, state.workspaces, state.sessions)
+    if (
+      previousScope !== scope
+      || previousCatalog !== state.workspaces
+      || previousSessions !== state.sessions
+      || previousPinned !== state.pinnedSessionIds
+      || previousArchived !== state.archivedSessionIds
+    ) {
+      previousScope = scope
+      previousCatalog = state.workspaces
+      previousSessions = state.sessions
+      previousPinned = state.pinnedSessionIds
+      previousArchived = state.archivedSessionIds
+      saveBrowseCatalog(scope, state.workspaces, state.sessions, {
+        pinnedSessionIds: state.pinnedSessionIds,
+        archivedSessionIds: state.archivedSessionIds,
+      })
     }
+
     const selected = state.selectedSession
     const selectedKey = selected === undefined ? undefined : browseKey(scope, selected.sessionId)
     const messages = selected === undefined ? undefined : state.messages[selected.sessionId]
-    if (selected !== undefined && !state.busyAction?.startsWith('session:') && (previousSelected !== selectedKey || previousMessages !== messages || previousUpdated !== selected.updatedAt)) {
-      previousSelected = selectedKey; previousMessages = messages; previousUpdated = selected.updatedAt
+    if (
+      selected !== undefined
+      && !state.busyAction?.startsWith('session:')
+      && (previousSelected !== selectedKey || previousMessages !== messages || previousUpdated !== selected.updatedAt)
+    ) {
+      previousSelected = selectedKey
+      previousMessages = messages
+      previousUpdated = selected.updatedAt
       const entry = memory.entries[browseKey(scope, selected.sessionId)]
-      updateBrowseEntry(scope, selected.sessionId, {session: selected,
-        visitedAt: Date.now(), ...(entry?.position?.atBottom !== false && AppState.currentState === 'active' ? {seenAt: selected.updatedAt} : {}),
-        ...(messages && messages.length > 0 ? { messages } : {})})
-      browsePreference({last: {scope, deviceId: device.deviceId, sessionId: selected.sessionId}})
+      updateBrowseEntry(scope, selected.sessionId, {
+        session: selected,
+        visitedAt: Date.now(),
+        ...(entry?.position?.atBottom !== false && AppState.currentState === 'active' ? { seenAt: selected.updatedAt } : {}),
+        ...(messages && messages.length > 0 ? { messages } : {}),
+      })
+      browsePreference({ last: { scope, deviceId: device.deviceId, sessionId: selected.sessionId } })
     }
-    for (const session of state.sessions) {
-      const id = browseKey(scope, session.sessionId), entry = memory.entries[id]
+
+    // Track confirmed running -> idle transitions for legacy Hosts without attention.inbox.v1.
+    const watchedSessions = new Set<string>()
+    for (const session of state.sessions ?? []) {
+      const id = browseKey(scope, session.sessionId)
+      const entry = memory.entries[id]
       const known = session.backend !== 'codex' || state.sessionLifecycles?.[session.sessionId] !== undefined
-      const active = state.sessionLifecycles?.[session.sessionId]?.running ?? session.running
-      const watched = entry?.starred || entry?.visitedAt !== undefined || selected?.sessionId === session.sessionId
-      const notify = memory.notifications && watched && (AppState.currentState !== 'active' || selected?.sessionId !== session.sessionId)
+      const active = Boolean(state.sessionLifecycles?.[session.sessionId]?.running ?? session.running)
+      const watched = Boolean(entry?.starred || entry?.visitedAt !== undefined || selected?.sessionId === session.sessionId)
+      if (watched) watchedSessions.add(session.sessionId)
       if (known) {
-        if (running.get(id) === true && !active && notify) foregroundService.notifyTask(device.deviceId, session.sessionId, session.title ?? 'Remote 对话', strings.comfort.taskEnded)
-        running.set(id, active)
-      }
-      for (const item of state.messages[session.sessionId] ?? []) {
-        const needsInput = isItemWaitingInput(session, item)
-        const questionKey = id + ':' + item.id
-        if (needsInput && !questions.has(questionKey)) {
-          questions.add(questionKey)
-          if (notify) foregroundService.notifyTask(device.deviceId, session.sessionId, session.title ?? 'Remote 对话', strings.comfort.taskInput)
+        if (running.get(id) === true && !active) {
+          completedSessionIds.add(session.sessionId)
+        } else if (active) {
+          completedSessionIds.delete(session.sessionId)
         }
+        running.set(id, active)
       }
     }
 
     if (disposed) return
 
-    // Sync active live task lock screen notification
-    const liveTask = pickActiveLiveTask(state)
-    const taskKey = liveTask === undefined ? '' : JSON.stringify({
-      h: liveTask.hostId,
-      s: liveTask.sessionId,
-      b: liveTask.badge,
-      t: liveTask.title,
-      st: liveTask.statusText,
-      w: liveTask.isWaitingInput,
-      u: liveTask.updatedAtMs,
-      m: liveTask.summary,
-    })
-
-    if (taskKey !== lastLiveTaskKey) {
-      const targetKey = taskKey
-      liveTaskSyncTail = liveTaskSyncTail.then(async () => {
-        if (targetKey !== '') {
-          await foregroundService.updateLiveTask(
-            liveTask!.hostId,
-            liveTask!.sessionId,
-            liveTask!.badge,
-            liveTask!.title,
-            liveTask!.statusText,
-            liveTask!.isWaitingInput,
-            liveTask!.updatedAtMs,
-            liveTask!.summary,
-          )
-        } else {
-          await foregroundService.clearLiveTask()
-        }
-        lastLiveTaskKey = targetKey
-      }).catch(() => {
-        // Allow retry on next observation if native bridge failed
+    const attentionStore = useAttentionStore.getState()
+    if (!attentionStore.supported) {
+      attentionStore.syncLegacyFallback({
+        sessions: state.sessions,
+        sessionLifecycles: state.sessionLifecycles,
+        messages: state.messages,
+        workspaces: state.workspaces,
+        botState: useBotTeamStore.getState().state,
+        completedSessionIds,
+        handoffOrigins: memory.handoffOrigins?.[scope],
       })
     }
+
+    const latestAttention = useAttentionStore.getState()
+    const activeMode = memory.hostModes?.[scope] === 'bot' ? 'bot' : 'agent'
+    const activeSessionId = activeMode === 'bot'
+      ? useBotTeamStore.getState().session?.sessionId ?? selected?.sessionId
+      : selected?.sessionId
+
+    void liveSurface.sync({
+      hostId: device.deviceId,
+      hostName: device.name,
+      connected: true,
+      appState: AppState.currentState,
+      notificationsEnabled: memory.notifications,
+      activeSessionId,
+      activeMode,
+      localRunningItem: () => {
+        const sessions = state.sessions.filter(session =>
+          state.sessionLifecycles?.[session.sessionId]?.running === true
+          && !latestAttention.items.some(item => item.sessionId === session.sessionId))
+        if (!sessions.length) return undefined
+        const runningItems = deriveLegacyAttentionItems({ sessions, sessionLifecycles: state.sessionLifecycles })
+        return runningItems.find(item => item.sessionId === activeSessionId) ?? runningItems[0]
+      },
+      taskDetail: item => {
+        if (item.mode !== 'agent') return undefined
+        const session = state.sessions.find(row => row.sessionId === item.sessionId)
+        return session ? taskPhase(state, session) : undefined
+      },
+      items: latestAttention.items,
+      digest: latestAttention.digest,
+      shouldNotifyItem: latestAttention.supported
+        ? undefined
+        : item => item.mode === 'bot' || watchedSessions.has(item.sessionId),
+    })
+  }
+
+  const scheduleObserve = () => {
+    if (timer !== undefined) return
+    timer = setTimeout(() => {
+      timer = undefined
+      observe()
+    }, 800)
   }
 
   const flushPendingObserve = () => {
@@ -242,26 +358,62 @@ export function startBrowseTracking(): () => void {
     timer = undefined
     observe()
   }
-  const unsubscribe = useAppStore.subscribe(() => {
-    if (timer !== undefined) return
-    timer = setTimeout(() => {timer = undefined; observe()}, 800)
+
+  const heartbeat = Platform.OS === 'ios' ? setInterval(() => {
+    if (AppState.currentState === 'active' && useAppStore.getState().connection.phase === 'connected') scheduleObserve()
+  }, 60_000) : undefined
+  const unsubscribeApp = useAppStore.subscribe((next, prev) => {
+    if (
+      !disposed
+      && next?.connection?.phase === 'connected'
+      && next.selectedDevice !== undefined
+      && prev !== undefined
+      && (next.pinnedSessionIds !== prev.pinnedSessionIds || next.archivedSessionIds !== prev.archivedSessionIds)
+    ) {
+      // Persist only changed catalog data immediately; leave notifications and
+      // other expensive observation work on the existing coalesced path.
+      if (useBrowseMemory.getState().ready && saveBrowseCatalog(
+        browseScope(next), next.workspaces, next.sessions, {
+          pinnedSessionIds: next.pinnedSessionIds,
+          archivedSessionIds: next.archivedSessionIds,
+        },
+      )) void flushBrowseMemory()
+    }
+    scheduleObserve()
   })
+  const unsubscribePreferences = useBrowseMemory.subscribe((next, prev) => {
+    if (next.notifications !== prev.notifications) observe()
+  })
+  const unsubscribeBot = useBotTeamStore.subscribe(scheduleObserve)
+  const unsubscribeAttention = useAttentionStore.subscribe((next, prev) => {
+    if (next.items !== prev.items || next.digest !== prev.digest || next.supported !== prev.supported) {
+      if (!disposed) observe()
+    }
+  })
+
   const background = AppState.addEventListener('change', phase => {
-    if (phase !== 'active') {
+    if (phase === 'active') {
+      scheduleObserve()
+    } else {
       flushPendingObserve()
       void flushBrowseMemory()
     }
   })
+
   observe()
+
   return () => {
+    if (heartbeat !== undefined) clearInterval(heartbeat)
     disposed = true
-    unsubscribe()
+    unsubscribeApp()
+    unsubscribeBot()
+    unsubscribePreferences()
+    unsubscribeAttention()
     background.remove()
     flushPendingObserve()
     void flushBrowseMemory()
-    lastLiveTaskKey = undefined
-    liveTaskSyncTail = liveTaskSyncTail
-      .then(() => foregroundService.clearLiveTask())
-      .catch(() => undefined)
+    completedSessionIds.clear()
+    running.clear()
+    void liveSurface.dispose()
   }
 }

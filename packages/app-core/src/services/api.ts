@@ -3,9 +3,9 @@ import { connectionLog } from './connection-log'
 // equal expo.version in both apps/android/app.json and apps/ios/app.json, so
 // this stays correct for either platform without importing an app's config.
 import appPackage from '../../package.json'
-import { MAX_DEVICE_NAME_LENGTH, deviceTokenPairSchema, type DeviceTokenPair as TokenPair } from '@dsh-remote/protocol'
+import { MAX_DEVICE_NAME_LENGTH, attentionDigestSchema, deviceTokenPairSchema, parseRtcIceServers, type AttentionDigest, type DeviceTokenPair as TokenPair } from '@dsh-remote/protocol'
 import { RemoteApiError } from '../lib/errors'
-import { normalizeServerUrl } from '../lib/server-url'
+import { normalizeServerUrl, proGateway, websocketUrl } from '../lib/server-url'
 import type {
   DeviceCredentials,
   DeviceIdentity,
@@ -52,6 +52,7 @@ export interface AuthorizedPeerDevice {
   lastSeenAt?: number
   clientVersion?: string
   harnessVersion?: string
+  attentionDigest?: AttentionDigest
 }
 
 export interface RtcIceServer {
@@ -200,6 +201,13 @@ export class RemoteServerApi {
     return { account: body.account }
   }
 
+  async membershipPageUrl(): Promise<string> {
+    const body = await this.request<unknown>('/api/v1/auth/device-web-login', { method: 'POST' })
+    if (!isRecord(body) || typeof body.token !== 'string' || !body.token.trim()) invalidResponse('device web login')
+    // Keep the web credential on the configured server, including its proxy prefix.
+    return `${this.baseUrl}/pricing?token=${encodeURIComponent(body.token)}`
+  }
+
   async deviceAccountMembership(): Promise<AccountMembership> {
     const body = await this.request<unknown>('/api/v1/devices/self/membership')
     if (!isRecord(body)) invalidResponse('device account membership')
@@ -321,19 +329,38 @@ export class RemoteServerApi {
       || (body.lastSeenAt !== null && body.lastSeenAt !== undefined && !Number.isSafeInteger(body.lastSeenAt))) {
       invalidResponse('device presence')
     }
+    const attentionDigest = body.online ? parseAttentionDigest(body.attentionDigest) : undefined
     return {
       deviceId: body.deviceId,
       online: body.online,
       ...(typeof body.lastSeenAt === 'number' ? { lastSeenAt: body.lastSeenAt } : {}),
+      ...(attentionDigest !== undefined ? { attentionDigest } : {}),
     }
   }
 
-  async turnCredentials(connectionId: string): Promise<RtcIceServer[]> {
+  async discoverHostGateway(hostId: string): Promise<string> {
+    let route: unknown
+    try {
+      route = await this.request('/api/v1/routing/hosts/' + encodeURIComponent(hostId), { redirect: 'error', cache: 'no-store' })
+    } catch (error) {
+      if (error instanceof RemoteApiError && error.status === 404 &&
+        ['METHOD_NOT_FOUND', 'NOT_FOUND', 'REQUEST_FAILED', 'INVALID_MESSAGE'].includes(error.code)) return this.baseUrl
+      throw error
+    }
+    if (isRecord(route) && route.lane === 'standard') return this.baseUrl
+    const peer = proGateway(this.baseUrl)
+    if (!isRecord(route) || route.lane !== 'pro' || route.apiBaseUrl !== peer || route.deviceWsUrl !== websocketUrl(peer)) {
+      invalidResponse('Host gateway')
+    }
+    return peer
+  }
+
+  async turnCredentials(connectionId: string, gateway = this.baseUrl): Promise<RtcIceServer[]> {
     const body = await this.request<unknown>(
-      `/api/v1/turn/credentials?connection_id=${encodeURIComponent(connectionId)}`,
+      `/api/v1/turn/credentials?connection_id=${encodeURIComponent(connectionId)}`, { redirect: 'error' }, true, undefined, gateway,
     )
-    if (!isRecord(body) || !Array.isArray(body.iceServers)) return []
-    return body.iceServers.flatMap(parseIceServer)
+    if (!isRecord(body)) return []
+    return parseRtcIceServers(body.iceServers)
   }
 
   private async request<TResult>(
@@ -341,6 +368,7 @@ export class RemoteServerApi {
     init: RequestInit = {},
     authenticated = true,
     accountToken?: string,
+    origin = this.baseUrl,
   ): Promise<TResult> {
     const bearer = accountToken ?? this.accessToken
     if (authenticated && bearer === undefined) {
@@ -349,11 +377,11 @@ export class RemoteServerApi {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), this.timeoutMs)
     const requestGroup = path.split('/')[3]
-    const request = ['auth', 'devices', 'account', 'turn'].includes(requestGroup ?? '') ? requestGroup : 'other'
+    const request = ['auth', 'devices', 'account', 'turn', 'routing'].includes(requestGroup ?? '') ? requestGroup : 'other'
     const startedAt = Date.now()
     let response: Response
     try {
-      response = await this.fetchImplementation(`${this.baseUrl}${path}`, {
+      response = await this.fetchImplementation(`${origin}${path}`, {
         ...init,
         signal: controller.signal,
         headers: {
@@ -365,7 +393,7 @@ export class RemoteServerApi {
       })
     } catch (error) {
       const timedOut = error instanceof Error && error.name === 'AbortError'
-      connectionLog('http', { request, method: init.method ?? 'GET', reason: timedOut ? 'timeout' : 'network', durationMs: Date.now() - startedAt })
+      connectionLog('http', { request, lane: origin === this.baseUrl ? 'primary' : 'pro', method: init.method ?? 'GET', reason: timedOut ? 'timeout' : 'network', durationMs: Date.now() - startedAt })
       throw new RemoteApiError(
         'CONNECTION_FAILED',
         timedOut ? 'The server request timed out.' : error instanceof Error ? error.message : 'Server request failed.',
@@ -376,7 +404,7 @@ export class RemoteServerApi {
       clearTimeout(timer)
     }
 
-    connectionLog('http', { request, method: init.method ?? 'GET', status: response.status, durationMs: Date.now() - startedAt })
+    connectionLog('http', { request, lane: origin === this.baseUrl ? 'primary' : 'pro', method: init.method ?? 'GET', status: response.status, durationMs: Date.now() - startedAt })
     const text = await response.text()
     let body: unknown = undefined
     if (text.length > 0) {
@@ -396,7 +424,9 @@ export class RemoteServerApi {
       const detail = typeof errorBody.error?.message === 'string'
         ? errorBody.error.message
         : typeof errorBody.detail === 'string' ? errorBody.detail : 'The server rejected the request.'
-      const code = mapStatus(response.status, detail, errorBody.error?.code ?? errorBody.code)
+      const serverCode = errorBody.error?.code ?? errorBody.code
+      const code = response.status === 404 && requestGroup === 'routing' && !serverCode
+        ? 'NOT_FOUND' : mapStatus(response.status, serverCode)
       throw new RemoteApiError(code, detail, response.status, errorBody.error?.retryable === true || response.status >= 500 || response.status === 429)
     }
     return body as TResult
@@ -412,6 +442,12 @@ function parseTokenPair(input: unknown): TokenPair {
   return parsed.data
 }
 
+function parseAttentionDigest(value: unknown): AttentionDigest | undefined {
+  if (value === undefined || value === null) return undefined
+  const parsed = attentionDigestSchema.safeParse(value)
+  return parsed.success ? parsed.data : undefined
+}
+
 function parseHostDevice(input: unknown): RemoteDevice[] {
   if (!isRecord(input)
     || typeof input.deviceId !== 'string'
@@ -422,6 +458,8 @@ function parseHostDevice(input: unknown): RemoteDevice[] {
     || input.membershipId.length === 0) {
     return []
   }
+  const online = input.online === true
+  const attentionDigest = online ? parseAttentionDigest(input.attentionDigest) : undefined
   return [{
     deviceId: input.deviceId,
     name: input.name,
@@ -429,11 +467,12 @@ function parseHostDevice(input: unknown): RemoteDevice[] {
     role: 'host',
     membershipId: input.membershipId,
     identityKey: '',
-    online: input.online === true,
+    online,
     trusted: false,
     ...(typeof input.clientVersion === 'string' ? { clientVersion: input.clientVersion } : {}),
     ...(typeof input.harnessVersion === 'string' ? { harnessVersion: input.harnessVersion } : {}),
     ...(typeof input.lastSeenAt === 'number' ? { lastSeenAt: input.lastSeenAt } : {}),
+    ...(attentionDigest !== undefined ? { attentionDigest } : {}),
   }]
 }
 
@@ -447,6 +486,7 @@ function parseAuthorizedPeer(input: unknown): AuthorizedPeerDevice {
     || typeof input.membershipId !== 'string' || input.membershipId.length === 0) {
     invalidResponse('authorized peer')
   }
+  const attentionDigest = input.online !== false ? parseAttentionDigest(input.attentionDigest) : undefined
   return {
     deviceId: input.deviceId,
     name: input.name,
@@ -458,18 +498,8 @@ function parseAuthorizedPeer(input: unknown): AuthorizedPeerDevice {
     ...(typeof input.lastSeenAt === 'number' ? { lastSeenAt: input.lastSeenAt } : {}),
     ...(typeof input.clientVersion === 'string' ? { clientVersion: input.clientVersion } : {}),
     ...(typeof input.harnessVersion === 'string' ? { harnessVersion: input.harnessVersion } : {}),
+    ...(attentionDigest !== undefined ? { attentionDigest } : {}),
   }
-}
-
-function parseIceServer(input: unknown): RtcIceServer[] {
-  if (!isRecord(input)) return []
-  const urls = input.urls
-  if (typeof urls !== 'string' && !(Array.isArray(urls) && urls.every(url => typeof url === 'string'))) return []
-  return [{
-    urls,
-    ...(typeof input.username === 'string' ? { username: input.username } : {}),
-    ...(typeof input.credential === 'string' ? { credential: input.credential } : {}),
-  }]
 }
 
 function invalidResponse(name: string): never {
@@ -502,12 +532,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
 }
 
-function mapStatus(status: number, detail: string, serverCode: unknown): string {
+function mapStatus(status: number, serverCode: unknown): string {
   if (status === 429) return 'RATE_LIMITED'
   if (typeof serverCode === 'string') return serverCode
   if (status === 401) return 'AUTH_INVALID'
   if (status === 403) return 'AUTH_REQUIRED'
   if (status === 404) return 'DEVICE_NOT_FOUND'
-  if (status === 409) return 'DEVICE_OWNERSHIP_REQUIRED'
   return status >= 500 ? 'CONNECTION_FAILED' : 'INVALID_MESSAGE'
 }

@@ -1,6 +1,7 @@
 import type { AgentAcpFrameData } from '@dsh-remote/protocol'
+import type { HandoffPacket } from '../lib/handoff-context'
 import type { AppLanguage, LanguagePreference } from '../locales/i18n'
-import type { OAuthProviderInfo, OAuthQrPollResult, OAuthQrSession } from '../services/api'
+import type { AccountMembership, OAuthProviderInfo, OAuthQrPollResult, OAuthQrSession } from '../services/api'
 import type {
   AgentBackend,
   AgentPresetOption,
@@ -53,6 +54,24 @@ export interface QrLoginStart {
   session: OAuthQrSession
 }
 
+export interface HandoffSessionParams {
+  targetBackend: AgentBackend
+  targetWorkspaceId?: string
+  registerPath?: string
+  targetSessionId?: string
+  instruction: string
+  packet: HandoffPacket
+  mode: 'send' | 'draft'
+}
+
+export interface HandoffSessionResult {
+  ok: boolean
+  session?: RemoteSession
+  workspace?: WorkspaceView
+  delivered?: 'sent' | 'kept' | 'draft' | 'draft-fallback'
+  error?: string
+}
+
 export interface AppState {
   bootPhase: BootPhase
   config?: ServerConfig
@@ -67,6 +86,7 @@ export interface AppState {
   hostDescriptor?: HostDescriptor
   hostSessionEvents: boolean
   hostWorkspaceGit: boolean
+  hostWorkspaceGitTurns: boolean
   codexAvailable: boolean
   cursorAvailable: boolean
   antigravityAvailable: boolean
@@ -74,6 +94,7 @@ export interface AppState {
   opencodeAvailable: boolean
   claudeAvailable: boolean
   hermesAvailable: boolean
+  kimiAvailable: boolean
   customAcpBackends?: string[]
   workspaceCatalog?: { backend: AgentBackend; loading: boolean; error?: string }
   workspaces: WorkspaceView[]
@@ -86,10 +107,11 @@ export interface AppState {
   selectedSession?: RemoteSession
   /** History and the current connection's Codex event subscription are ready. */
   codexReadySessionId?: string
+  acpReadOnlySessionId?: string
   /** Successfully opened in this remote-use lifecycle; retained across transport recovery. */
   currentWorkSessionIds: string[]
   messages: Record<string, ChatItem[]>
-  sessionLifecycles: Record<string, { seq: number; running: boolean; turn?: string; finished?: 'completed' | 'failed' }>
+  sessionLifecycles: Record<string, { seq: number; running: boolean; startedAt?: number; turn?: string; finished?: 'completed' | 'failed' }>
   sessionProjectionSeqs: Record<string, Record<string, number>>
   feedbackBySession: Record<string, Map<string, ChatMessage['feedback']>>
   sessionModels?: SessionModels
@@ -98,7 +120,9 @@ export interface AppState {
   agentPresetOptions?: AgentPresetOption[]
   agentPresetLoading: boolean
   agentPresetSelecting: boolean
+  agentTeamToggling: boolean
   historyHasMore: boolean
+  historyTurnIncomplete: boolean
   historyLoadingOlder: boolean
   oldestLoadedSeq?: number
   previewImageUri?: string
@@ -114,6 +138,8 @@ export interface AppState {
   setCompactHistory(value: boolean): Promise<void>
   languagePreference: LanguagePreference
   language: AppLanguage
+  memberShortcutScopes: string[]
+  membershipLinkHiddenUntil: number
   statusBarVisible: boolean
   themePreference: ThemePreference
   chatAppearance: ChatAppearance
@@ -155,6 +181,7 @@ export interface AppState {
   startOAuth(input: string): Promise<string | undefined>
   startGithubOAuth(input: string): Promise<string | undefined>
   startGoogleOAuth(input: string): Promise<string | undefined>
+  startQQOAuth(input: string): Promise<string | undefined>
   completeOAuth(token: string): Promise<boolean>
   listLoginProviders(input: string): Promise<QrProviderList | undefined>
   listQrProviders(input: string): Promise<QrProviderList | undefined>
@@ -173,7 +200,7 @@ export interface AppState {
   connectDevice(device: RemoteDevice, options?: { forceRelay?: boolean }): Promise<boolean>
   reconnect(options?: { forceRelay?: boolean; restoreSession?: boolean }): Promise<boolean>
   disconnect(): Promise<void>
-  openSession(session: RemoteSession): Promise<boolean>
+  openSession(session: RemoteSession, options?: { fillCompletedTurn?: boolean }): Promise<boolean>
   sendMessage(text: string, images?: PromptImage[], reuseRpcId?: string, files?: import('../types').ChatFile[]): Promise<SendMessageResult>
   retrySendMessage(itemId: string): Promise<boolean>
   updateQueueItem(itemId: string, action: 'remove' | 'steer', rpcId?: string): Promise<boolean>
@@ -183,10 +210,12 @@ export interface AppState {
   stopSession(): Promise<void>
   /** Cancel the tracked /compact operation for the selected Session, if any. */
   cancelCompaction(): Promise<boolean>
-  respondApproval(itemId: string, outcome: 'allowed-once' | 'rejected'): Promise<void>
+  respondApproval(itemId: string, outcome: 'allowed-once' | 'rejected', sessionId: string): Promise<void>
   respondQuestion(itemId: string, selected: Record<string, string[]>, custom?: Record<string, string>): Promise<void>
   createSession(workspaceId?: string, backend?: AgentBackend): Promise<boolean>
-  forkSession(sessionId: string, backend?: RemoteSession['backend']): Promise<RemoteSession | undefined>
+  loadSessionHandoffItems(session: RemoteSession): Promise<ChatItem[]>
+  handoffSession(params: HandoffSessionParams): Promise<HandoffSessionResult>
+  forkSession(sessionId: string, backend?: RemoteSession['backend'], lastTurnId?: string, messageId?: string): Promise<RemoteSession | undefined>
   archiveSession(sessionId: string): Promise<boolean>
   unarchiveSession(sessionId: string, backend?: RemoteSession['backend']): Promise<boolean>
   pinSession(sessionId: string, backend?: RemoteSession['backend']): Promise<boolean>
@@ -196,7 +225,8 @@ export interface AppState {
   selectPermission(preset: string): Promise<boolean>
   loadAgentPresets(): Promise<boolean>
   selectAgentPreset(preset: string): Promise<boolean>
-  loadOlderHistory(): Promise<void>
+  setAgentTeamEnabled(enabled: boolean): Promise<boolean>
+  loadOlderHistory(mode?: 'page' | 'auto' | 'turn'): Promise<void>
   workspaceCreate(path: string, backend?: AgentBackend): Promise<WorkspaceView | undefined>
   workspaceRename(workspaceId: string, title: string): Promise<boolean>
   workspaceDelete(workspaceId: string): Promise<boolean>
@@ -206,9 +236,12 @@ export interface AppState {
   removeFavoriteWorkspace(deviceId: string, key: string): Promise<boolean>
   /** Open the most recently updated conversation of a saved workspace; undefined when it has none. */
   openFavoriteWorkspaceSession(key: string): Promise<RemoteSession | undefined>
+  hostCreateDirectory(path: string, name: string): Promise<string | undefined>
   hostListDirectory(path?: string): Promise<import('../types').DirectoryListing | undefined>
   setTransportPreference(preference: TransportPreference): Promise<void>
   setLanguagePreference(preference: LanguagePreference): Promise<void>
+  refreshAccountMembership(): Promise<AccountMembership | undefined>
+  hideMembershipLink(): Promise<void>
   setStatusBarVisible(visible: boolean): Promise<void>
   setThemePreference(preference: ThemePreference): Promise<void>
   setChatAppearance(appearance: Partial<ChatAppearance>): Promise<void>
@@ -240,9 +273,9 @@ export function selectCustomAcpBackends(state: Pick<AppState, 'customAcpBackends
 }
 
 export function initialData(): Pick<AppState,
-  'config' | 'account' | 'devices' | 'selectedDevice' | 'connection' | 'hostDescriptor' | 'hostSessionEvents' | 'hostWorkspaceGit' | 'codexAvailable' | 'cursorAvailable' | 'antigravityAvailable' | 'piAvailable' | 'opencodeAvailable' | 'claudeAvailable' | 'hermesAvailable' | 'customAcpBackends' | 'workspaceCatalog' | 'workspaces' |
-  'favoriteWorkspaces' | 'recentWorkspaces' | 'archivedSessionIds' | 'pinnedSessionIds' | 'sessions' | 'selectedSession' | 'codexReadySessionId' | 'currentWorkSessionIds' | 'messages' | 'sessionModels' | 'modelSelecting' | 'permissionSelecting' | 'agentPresetOptions' | 'agentPresetLoading' | 'agentPresetSelecting' |
-  'historyHasMore' | 'historyLoadingOlder' | 'oldestLoadedSeq' | 'transportPreference' | 'authPhase' | 'refreshing' | 'busyAction' | 'error' |
+  'config' | 'account' | 'devices' | 'selectedDevice' | 'connection' | 'hostDescriptor' | 'hostSessionEvents' | 'hostWorkspaceGit' | 'hostWorkspaceGitTurns' | 'codexAvailable' | 'cursorAvailable' | 'antigravityAvailable' | 'piAvailable' | 'opencodeAvailable' | 'claudeAvailable' | 'hermesAvailable' | 'kimiAvailable' | 'customAcpBackends' | 'workspaceCatalog' | 'workspaces' |
+  'favoriteWorkspaces' | 'recentWorkspaces' | 'archivedSessionIds' | 'pinnedSessionIds' | 'sessions' | 'selectedSession' | 'codexReadySessionId' | 'currentWorkSessionIds' | 'messages' | 'sessionModels' | 'modelSelecting' | 'permissionSelecting' | 'agentPresetOptions' | 'agentPresetLoading' | 'agentPresetSelecting' | 'agentTeamToggling' |
+  'acpReadOnlySessionId' | 'historyHasMore' | 'historyTurnIncomplete' | 'historyLoadingOlder' | 'oldestLoadedSeq' | 'transportPreference' | 'authPhase' | 'refreshing' | 'busyAction' | 'error' |
   'connectionProbeOrder' | 'connectionNetworkDetails' | 'reauthRequired' | 'feedbackBySession' | 'commandResult' | 'sessionLifecycles' | 'sessionProjectionSeqs'> {
   return {
     config: undefined,
@@ -255,6 +288,7 @@ export function initialData(): Pick<AppState,
     hostDescriptor: undefined,
     hostSessionEvents: false,
     hostWorkspaceGit: false,
+    hostWorkspaceGitTurns: false,
     codexAvailable: false,
     cursorAvailable: false,
     antigravityAvailable: false,
@@ -262,6 +296,7 @@ export function initialData(): Pick<AppState,
     opencodeAvailable: false,
     claudeAvailable: false,
     hermesAvailable: false,
+    kimiAvailable: false,
     customAcpBackends: [],
     workspaceCatalog: undefined,
     workspaces: [],
@@ -272,6 +307,7 @@ export function initialData(): Pick<AppState,
     sessions: [],
     selectedSession: undefined,
     codexReadySessionId: undefined,
+    acpReadOnlySessionId: undefined,
     currentWorkSessionIds: [],
     messages: {},
     sessionLifecycles: {},
@@ -284,7 +320,9 @@ export function initialData(): Pick<AppState,
     agentPresetOptions: undefined,
     agentPresetLoading: false,
     agentPresetSelecting: false,
+    agentTeamToggling: false,
     historyHasMore: false,
+    historyTurnIncomplete: false,
     historyLoadingOlder: false,
     oldestLoadedSeq: undefined,
     transportPreference: 'auto',
@@ -300,4 +338,8 @@ export function initialData(): Pick<AppState,
 export interface StoreAccess {
   get: () => AppState
   set: (partial: Partial<AppState> | ((state: AppState) => Partial<AppState>)) => void
+}
+
+export function selectKnownMember(state: AppState): boolean {
+  return !!state.config && !!state.account && state.memberShortcutScopes.includes(JSON.stringify([state.config.baseUrl, state.account]))
 }

@@ -1,15 +1,17 @@
+import type { ServerResponse } from 'node:http'
+import { DesktopWorkspaceDownload } from './desktop-workspace-download.js'
 import { parseCodexSessionId } from './codex/session-id.js'
 import { uploadRemoteBuffer } from './remote-file-upload.js'
 import { workspaceUploadMaxBytes } from './workspace-transfer-limits.js'
 import { uploadLocalMentions } from './local-mention-upload.js'
 import type { ControlResult } from './control-result.js'
 import { AgentAcpClient, CodexRemoteClient } from '@dsh-remote/client-core'
-import type { PluginRouteCallResult } from '@dsh-remote/protocol'
+import { dshWebServicePortsSchema, type PluginRouteCallResult } from '@dsh-remote/protocol'
 import type { RtcPeerConnectionFactory } from '@dsh-remote/webrtc'
 import type { AcpVirtualWorkspaceView } from './acp/virtual-harness.js'
 import { acpCwdWorkspaceId, AcpVirtualHarness, discoverAcpVirtualWorkspaces } from './acp/virtual-harness.js'
 import type { HarnessMode } from './harness-target.js'
-import { probeRemoteHostFeatures, remoteHostFeatures } from './client-capabilities.js'
+import { hasAcpFeature, probeRemoteHostFeatures, remoteHostFeatures } from './client-capabilities.js'
 import { ClientCodexStreams } from './client-codex-streams.js'
 import { ClientConnection } from './client-connection.js'
 import { ClientReconnect } from './client-reconnect.js'
@@ -26,7 +28,7 @@ import type {
   RemoteWorkspaceSelection,
   RemoteWorkspaceView,
 } from './client-runtime-contract.js'
-import { ClientModeError, HOST_AUTHORIZATION_ERRORS, record, shortId } from './client-runtime-contract.js'
+import { ClientModeError, UploadSizeError, HOST_AUTHORIZATION_ERRORS, fail, record, shortId } from './client-runtime-contract.js'
 import {
   readRemoteWorkspaceBaseline,
   remoteWorkspaceTitle,
@@ -41,7 +43,6 @@ import {
 import type { ResolvedConfig } from './config.js'
 import type { HostWebServerLike } from './control-route.js'
 import { registerControlRoute } from './control-route.js'
-import type { RemoteFileViewerEndpoint } from './file-viewer-contract.js'
 import { harnessSessionGeneration } from './harness-version.js'
 import type { HostIdentity, IdentityStore } from './identity-store.js'
 import { uuidV7 } from './ids.js'
@@ -56,7 +57,7 @@ import {
 import { safeErrorCode } from './safe-error.js'
 import { RemoteSessionTools, type SessionToolOperation } from './remote-session-tools.js'
 import type { AccountVerification, OAuthProvider } from './server-api.js'
-import { ClientServerApi, ServerApiError } from './server-api.js'
+import { ClientServerApi } from './server-api.js'
 import type { TypertGatewayLike } from './typert-gateway-contract.js'
 import { TypertGatewaySwitch } from './typert-gateway-switch.js'
 import type { WeriftFactoryOptions } from './werift-rtc.js'
@@ -67,6 +68,7 @@ export class ClientModeRuntime {
     const lifetime = this.remoteLifetime.signal
     const connectionSignal = signal === undefined ? lifetime : AbortSignal.any([lifetime, signal])
     connectionSignal.throwIfAborted()
+    if (this.identity === undefined) await this.ensureIdentity()
     const remote = await this.connection.connect(targetDeviceId, connectionSignal).catch(error => {
       if (!connectionSignal.aborted && !this.connected && this.gatewaySwitch.status().target?.deviceId === targetDeviceId) {
         this.noteClientAuthFailure(error)
@@ -85,15 +87,32 @@ export class ClientModeRuntime {
     return remote
   }
 
-  handleControl(endpoint: string, payload: unknown, signal: AbortSignal): Promise<ControlResult<unknown>> {
+  async handleControl(endpoint: string, payload: unknown, signal: AbortSignal): Promise<ControlResult<unknown>> {
+    if (endpoint === 'workspace.download.ticket') {
+      try {
+        return { ok: true, value: this.workspaceDownload.issue(payload) }
+      } catch (error) {
+        return fail(error)
+      }
+    }
     return this.control.handleControl(endpoint, payload, signal)
   }
+
+  serveWorkspaceDownload(ticket: string, response: ServerResponse): Promise<void> {
+    return this.workspaceDownload.serve(ticket, response)
+  }
+
+  private readonly workspaceDownload = new DesktopWorkspaceDownload(() => this.activeRemote())
   private readonly connection: ClientConnection
   private readonly control: ClientControl
   private readonly codexStreamBridge: ClientCodexStreams
 
   private preview?: LoopbackPreview
   private identity?: HostIdentity
+  private identityLoadFlight?: Promise<HostIdentity>
+  private started = false
+  private defaultHostAuthorization?: Promise<void>
+  private clientAuthorizationEpoch = 0
   private connected?: ConnectedRemote
   private pendingWorkspaceSelection?: RemoteWorkspaceSelection
   private codexVirtual?: CodexVirtualHarness
@@ -177,7 +196,6 @@ export class ClientModeRuntime {
       openCursorWorkspace: (...args) => owner.openCursorWorkspace(...args),
       createCursorWorkspace: (...args) => owner.createCursorWorkspace(...args),
       consumeWorkspaceSelection: (...args) => owner.consumeWorkspaceSelection(...args),
-      callRemoteFileViewer: (...args) => owner.callRemoteFileViewer(...args),
       activeCodexRemote: (...args) => owner.codexStreamBridge.activeCodexRemote(...args),
       requireLocalCodex: (...args) => owner.codexStreamBridge.requireLocalCodex(...args),
       localCodexAvailable: (...args) => owner.codexStreamBridge.localCodexAvailable(...args),
@@ -200,13 +218,13 @@ export class ClientModeRuntime {
 
   async start(): Promise<void> {
     if (this.closed) throw new Error('client remote-mode runtime is closed')
+    this.started = true
     if (this.host?.hostStatus().pairingHostOnly) { this.gatewaySwitch.install(); return }
-    this.identity = await this.identities.loadOrCreate(this.config.deviceName)
-    this.server.bindIdentity(this.identity)
+    const identity = await this.ensureIdentity()
     this.gatewaySwitch.install()
     this.logger.info('client remote-mode identity ready', {
-      deviceId: shortId(this.identity.deviceId),
-      fingerprint: this.identity.fingerprint,
+      deviceId: shortId(identity.deviceId),
+      fingerprint: identity.fingerprint,
     })
     // A previously authorized Client should make the local Host controllable
     // on startup as well. Do not register an anonymous Client just to probe:
@@ -215,8 +233,7 @@ export class ClientModeRuntime {
       && this.host !== undefined
       && this.server.hasStoredAuthorization !== undefined) {
       try {
-        if (await this.server.hasStoredAuthorization()
-          && (this.host.hasStoredAuthorization === undefined || !await this.host.hasStoredAuthorization())) {
+        if (await this.server.hasStoredAuthorization()) {
           await this.authorizeHostByDefault()
         }
       } catch (error) {
@@ -225,39 +242,45 @@ export class ClientModeRuntime {
     }
   }
 
-  async authorizeHostByDefault(): Promise<void> {
+  setHostControlEnabled(enabled: boolean): void {
+    this.config.hostControl = { enabled }
+  }
+
+  authorizeHostByDefault(): Promise<void> {
+    if (this.defaultHostAuthorization) return this.defaultHostAuthorization
+    const pending = this.ensureHostAuthorization().finally(() => {
+      if (this.defaultHostAuthorization === pending) this.defaultHostAuthorization = undefined
+    })
+    this.defaultHostAuthorization = pending
+    return pending
+  }
+
+  private invalidateHostEnrollment(): void {
+    this.clientAuthorizationEpoch++
+    this.defaultHostAuthorization = undefined
+  }
+
+  private async ensureHostAuthorization(): Promise<void> {
+    const epoch = this.clientAuthorizationEpoch
     try {
       if (this.host === undefined) return
       if (this.config.hostControl?.enabled === false) return
-      // `authorized` and `hasStoredAuthorization` both answer "a credential
-      // exists", never "the credential still works". The Server can revoke the
-      // token family while this process keeps the credential in memory, and
-      // nothing rewrites the file afterwards, so a dead Host still reports
-      // itself authorized. Once the control connection reports an
-      // authentication error that cache is disproven: re-authorize instead of
-      // trusting it, otherwise signing in again repairs nothing and the Host
-      // stays unusable until the process restarts.
       const status = this.host.hostStatus()
+      if (status.pairingHostOnly) return
       if (!status.accountRequired) {
-        if (status.authorized) return
-        if (this.host.hasStoredAuthorization !== undefined && await this.host.hasStoredAuthorization()) return
+        if (this.host.hasUsableStoredAuthorization) {
+          if (await this.host.hasUsableStoredAuthorization()) return
+        } else if (status.authorized || await this.host.hasStoredAuthorization?.()) return
       }
-      const credentials = await this.server.authenticate(this.requireIdentity())
-      try {
-        await this.host.authorizeHostAsOwned(credentials.accessToken, credentials.account)
-      } catch (error) {
-        if (!(error instanceof ServerApiError) || error.status !== 401
-          || (error.code !== 'AUTH_INVALID' && error.code !== 'TOKEN_EXPIRED')) throw error
-        const refreshed = await this.server.refreshCredentials(credentials.accessToken)
-        await this.host.authorizeHostAsOwned(refreshed.accessToken, refreshed.account)
-      }
+      if (epoch === this.clientAuthorizationEpoch) await this.enrollLocalHost(this.host, status.deviceId, true)
     } catch (error) {
       this.logger.warn('automatic Host authorization failed', { code: safeErrorCode(error) })
     }
   }
 
   registerControl(connection: HostConnectionHandle, webServer?: HostWebServerLike): () => Promise<void> {
-    return registerControlRoute(connection, (endpoint, payload, signal) => this.control.handleControl(endpoint, payload, signal), webServer)
+    return registerControlRoute(connection, (endpoint, payload, signal) => this.handleControl(endpoint, payload, signal), webServer, undefined,
+      (ticket, response) => this.serveWorkspaceDownload(ticket, response))
   }
 
   status(): Record<string, unknown> {
@@ -270,6 +293,7 @@ export class ClientModeRuntime {
       serverUrl: this.config.serverUrl,
       ...targetStatus,
       connected: this.connected !== undefined,
+      binaryWorkspaceDownload: this.connected?.features.binaryWorkspaceDownload === true,
       recoveryGeneration: this.recoveryGeneration,
       ...(this.clientAuthRequired && !this.connected && targetStatus.mode === 'remote' ? { clientAuthRequired: true } : {}),
       transport: this.connected?.client.getStats().mode ?? 'Disconnected',
@@ -329,7 +353,7 @@ export class ClientModeRuntime {
     signal?.throwIfAborted()
     if (this.closed) throw new ClientModeError('CANCELLED', 'The Remote runtime is closed.')
     this.assertHostAuthorizationForDeviceDiscovery()
-    this.requireIdentity()
+    await this.ensureIdentity()
     const devices: RemoteDeviceView[] = []
     for await (const page of this.server.devicePages(signal)) {
       const remoteDevices = page.filter(device => device.deviceId !== this.host?.hostStatus().deviceId)
@@ -383,10 +407,11 @@ export class ClientModeRuntime {
   }
 
   async authorizeClientWithAccount(email: string, password: string, verification?: AccountVerification): Promise<unknown> {
-    const authorization = await this.server.authorizeWithAccount(this.requireIdentity(), email, password, async () => {
-      this.identity = await this.identities.reset(this.config.deviceName)
+    const authorization = await this.server.authorizeWithAccount(await this.ensureIdentity(), email, password, async authorizationReset => {
+      this.identity = await this.identities.reset(this.config.deviceName, { authorizationReset })
       return this.identity
     }, verification)
+    this.invalidateHostEnrollment()
     await this.authorizeHostByDefault()
     this.clientAuthRequired = false
     this.logger.info('Client account authorized')
@@ -398,14 +423,21 @@ export class ClientModeRuntime {
   }
 
   async pollClientOAuthQrLogin(qrId: string): Promise<unknown> {
-    const result = await this.server.pollOAuthQrLogin(this.requireIdentity(), qrId, async () => {
-      this.identity = await this.identities.reset(this.config.deviceName)
-      this.server.bindIdentity(this.identity)
-      this.logger.info('Rotated revoked Client identity before QR authorization retry')
-      return this.identity
-    })
+    let result: Awaited<ReturnType<ClientServerApi['pollOAuthQrLogin']>>
+    try {
+      result = await this.server.pollOAuthQrLogin(await this.ensureIdentity(), qrId, async authorizationReset => {
+        this.identity = await this.identities.reset(this.config.deviceName, { authorizationReset })
+        this.server.bindIdentity(this.identity)
+        this.logger.info('Rotated revoked Client identity before QR authorization retry')
+        return this.identity
+      })
+    } catch (error) {
+      this.logger.warn('Client QR login failed', { code: safeErrorCode(error) })
+      throw error
+    }
     if (result.status === 'complete') this.logger.info('Client account authorized with QR login')
     if (result.status === 'complete') {
+      this.invalidateHostEnrollment()
       this.clientAuthRequired = false
       await this.authorizeHostByDefault()
     }
@@ -413,11 +445,18 @@ export class ClientModeRuntime {
   }
 
   async clearClientAuthorization(): Promise<void> {
+    this.invalidateHostEnrollment()
     const cleanup = this.leaveRemote()
     this.codexOpenedSessions.clear()
     this.acpOpenedSessions.clear()
     this.clearHistoryCaches()
-    if (this.identity === undefined) { await Promise.all([cleanup, this.server.clearAuthorization()]); return }
+    if (this.identity === undefined) {
+      await Promise.all([cleanup, this.server.clearAuthorization()])
+      if (this.started && !this.closed && !this.host?.hostStatus().pairingHostOnly) {
+        await this.ensureIdentity()
+      }
+      return
+    }
     const results = await Promise.allSettled([cleanup, this.server.revokeCurrentDevice()])
     // A Host-only installation never creates a Client identity on logout.
     if (this.host?.hostStatus().pairingHostOnly) this.identity = undefined
@@ -432,16 +471,38 @@ export class ClientModeRuntime {
       await this.host.clearHostAuthorization()
       return this.status()
     }
-    const credentials = await this.server.authenticate(this.requireIdentity())
-    try {
-      await this.host.authorizeHostAsOwned(credentials.accessToken, credentials.account)
-    } catch (error) {
-      if (!(error instanceof ServerApiError) || error.status !== 401
-        || (error.code !== 'AUTH_INVALID' && error.code !== 'TOKEN_EXPIRED')) throw error
-      const refreshed = await this.server.refreshCredentials(credentials.accessToken)
-      await this.host.authorizeHostAsOwned(refreshed.accessToken, refreshed.account)
-    }
+    await this.enrollLocalHost(this.host, this.host.hostStatus().deviceId, false)
     return this.status()
+  }
+
+  private async enrollLocalHost(host: HostAuthorizationControl, hostId: string | undefined, automatic: boolean): Promise<void> {
+    const epoch = this.clientAuthorizationEpoch
+    const client = await this.ensureIdentity()
+    let credentials = await this.server.authenticate(client)
+    const assertCurrent = (): void => {
+      const status = host.hostStatus()
+      if (epoch !== this.clientAuthorizationEpoch || this.closed || this.identity?.deviceId !== client.deviceId || status.deviceId !== hostId
+        || status.pairingHostOnly || (automatic && this.config.hostControl?.enabled === false)) {
+        throw new ClientModeError('CONNECTION_CLOSED', 'Local authorization changed while enabling the Host.')
+      }
+    }
+    assertCurrent()
+    await host.authorizeHostAsOwned(credentials.accessToken, credentials.account, {
+      assertCurrent: async () => {
+        await this.server.requireCurrentAuthorization(credentials)
+        assertCurrent()
+      },
+      refresh: async () => {
+        assertCurrent()
+        const next = await this.server.refreshCredentials(credentials.accessToken)
+        assertCurrent()
+        if (next.account !== credentials.account || next.deviceId !== credentials.deviceId) {
+          throw new ClientModeError('CONNECTION_CLOSED', 'The authorizing Client changed.')
+        }
+        credentials = next
+        return next.accessToken
+      },
+    })
   }
 
   async setMode(mode: HarnessMode, targetDeviceId?: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
@@ -498,6 +559,13 @@ export class ClientModeRuntime {
     return readRemoteWorkspaceBaseline(new RemoteTypertGateway(remote.client), signal)
   }
 
+  async discoverToolWebServices(targetDeviceId: string, signal: AbortSignal): Promise<{ ports: number[] }> {
+    return this.withToolRemote(targetDeviceId, signal, async (remote, activeSignal) => {
+      if (!remote.features.dshWebService) return { ports: [] }
+      return dshWebServicePortsSchema.parse(await remote.client.rpc('loopback.call', { op: 'describe' }, activeSignal))
+    })
+  }
+
   /** Read-only Agent discovery owns a temporary carrier, never the UI selection. */
   async discoverToolWorkspaces(targetDeviceId: string, signal: AbortSignal): Promise<{
     workspaces: Array<RemoteWorkspaceView & { backend: string }>
@@ -523,7 +591,7 @@ export class ClientModeRuntime {
       if (remote.features.codex) {
         await read('codex', () => discoverCodexVirtualWorkspaces(new CodexRemoteClient(remote.client), activeSignal))
       }
-      const knownAcpBackends = new Set<string>(['cursor', 'antigravity', 'pi', 'opencode', 'claude', 'hermes'])
+      const knownAcpBackends = new Set<string>(['cursor', 'antigravity', 'pi', 'opencode', 'claude', 'hermes', 'kimi'])
       for (const wt of remote.features.workspaceTypes ?? []) {
         if (wt.id !== 'codex' && wt.id !== 'harness' && wt.available) knownAcpBackends.add(wt.id)
       }
@@ -565,6 +633,7 @@ export class ClientModeRuntime {
       this.assertHostAuthorizationForDeviceDiscovery()
       return result
     }
+    if (this.identity === undefined) await this.ensureIdentity()
     const remote = await this.connection.connect(targetDeviceId, activeSignal, { background: true })
     let closing: Promise<void> | undefined
     const close = () => closing ??= remote.client.close()
@@ -831,6 +900,7 @@ export class ClientModeRuntime {
   async close(): Promise<void> {
     if (this.closed) return
     this.closed = true
+    this.started = false
     this.server.close?.()
     try {
       await this.leaveRemote()
@@ -864,21 +934,6 @@ export class ClientModeRuntime {
     if (failure?.status === 'rejected') throw failure.reason
   }
 
-  private async callRemoteFileViewer(
-    endpoint: RemoteFileViewerEndpoint,
-    payload: unknown,
-    signal?: AbortSignal,
-  ): Promise<unknown> {
-    const remote = this.connected
-    if (remote === undefined || this.status().mode !== 'remote') {
-      throw new ClientModeError('REMOTE_NOT_CONNECTED', 'No Remote Host is selected.', true)
-    }
-    if (!remote.features.fileViewer) {
-      throw new ClientModeError('FEATURE_NOT_SUPPORTED', 'The selected Remote Host does not support remote file viewing.')
-    }
-    return remote.client.rpc('fileviewer.call', { endpoint, payload }, signal)
-  }
-
   private async pluginRoute(route: string, body: unknown, signal: AbortSignal): Promise<PluginRouteCallResult> {
     const remote = this.connected
     if (remote === undefined || this.status().mode !== 'remote') {
@@ -890,11 +945,20 @@ export class ClientModeRuntime {
       const payload = record(request.payload)
       const session = parseCodexSessionId(payload.sessionId)
       const data = typeof payload.data === 'string' ? payload.data : undefined
-      const limit = workspaceUploadMaxBytes(remote.client.getStats().mode)
-      if (session === undefined || data === undefined || data.length > Math.ceil(limit / 3) * 4
+      const mode = remote.client.getStats().mode
+      const limit = workspaceUploadMaxBytes(mode, remote.features.memberRelayUpload)
+      if (session === undefined || data === undefined
         || (request.endpoint !== 'file' && request.endpoint !== 'image')) {
-        throw new ClientModeError('INVALID_MESSAGE', 'The CodeX upload is invalid or exceeds the transfer limit.')
+        throw new ClientModeError('INVALID_MESSAGE', 'The CodeX upload is invalid.')
       }
+      const checkSize = (oversized: boolean) => {
+        if (!oversized) return
+        const size = limit === 1024 ** 3 ? '1 GiB' : `${limit / 1024 ** 2} MiB`
+        const tiers = mode === 'Relay' || mode === 'TURN'
+          ? ' Relay and TURN allow 20 MiB per file, or 100 MiB on connections with member upload support.' : ''
+        throw new UploadSizeError(limit, mode === 'Relay' || mode === 'TURN', `The file exceeds the current upload limit of ${size}.${tiers}`)
+      }
+      checkSize(data.length > Math.ceil(limit / 3) * 4)
       const assertCurrent = () => {
         this.assertRemoteCurrent(remote, signal)
         if (this.codexVirtual !== virtual) throw new ClientModeError('REMOTE_NOT_CONNECTED', 'The selected CodeX workspace changed.')
@@ -903,8 +967,9 @@ export class ClientModeRuntime {
       await virtual.assertDesktopUploadSession(session.sessionId, signal)
       assertCurrent()
       const bytes = Buffer.from(data, 'base64')
-      if (bytes.length > limit || bytes.toString('base64') !== data) {
-        throw new ClientModeError('INVALID_MESSAGE', 'The CodeX upload is invalid or exceeds the transfer limit.')
+      checkSize(bytes.length > limit)
+      if (bytes.toString('base64') !== data) {
+        throw new ClientModeError('INVALID_MESSAGE', 'The CodeX upload is invalid.')
       }
       const name = typeof payload.name === 'string' && payload.name.length > 0 ? payload.name : 'attachment'
       const receiptId = uuidV7()
@@ -917,7 +982,7 @@ export class ClientModeRuntime {
         virtual.registerDesktopUpload(session.sessionId, receiptId, { type: 'image', mediaType, data })
         return { status: 200, json: { ok: true, value: { receiptId, file: { attachmentId: receiptId, name, bytes: bytes.length } } } }
       }
-      const uploaded = await uploadRemoteBuffer(remote.client, session.sessionId, name, bytes, signal, assertCurrent)
+      const uploaded = await uploadRemoteBuffer(remote.client, session.sessionId, name, bytes, signal, assertCurrent, remote.features)
       assertCurrent()
       virtual.registerDesktopUpload(session.sessionId, receiptId, {
         type: 'text', text: `\nAttached workspace file: ${JSON.stringify(uploaded.path)}\n`,
@@ -1162,6 +1227,53 @@ export class ClientModeRuntime {
     }
   }
 
+  async syncIdentityIfStarted(options?: { reload?: boolean }): Promise<void> {
+    if (!this.started || this.closed || this.host?.hostStatus().pairingHostOnly) return
+    if (options?.reload) {
+      this.invalidateHostEnrollment()
+      this.server.resetCachedCredentials?.()
+      this.clientAuthRequired = false
+    }
+    await this.ensureIdentity(options)
+  }
+
+  async ensureIdentity(options?: { reload?: boolean }): Promise<HostIdentity> {
+    if (this.host?.hostStatus().pairingHostOnly) {
+      throw new ClientModeError('DEVICE_SCOPE_REQUIRED', 'This Host only accepts incoming Remote connections.')
+    }
+    if (!options?.reload && this.identityLoadFlight === undefined && this.identity !== undefined) return this.identity
+    if (!this.started || this.closed) {
+      throw new ClientModeError('IDENTITY_INVALID', 'The client identity is not ready.')
+    }
+    if (!options?.reload && this.identityLoadFlight !== undefined) return this.identityLoadFlight
+    const previous = this.identityLoadFlight
+    const flight = (async () => {
+      if (previous !== undefined) await previous.catch(() => undefined)
+      if (this.host?.hostStatus().pairingHostOnly) {
+        throw new ClientModeError('DEVICE_SCOPE_REQUIRED', 'This Host only accepts incoming Remote connections.')
+      }
+      if (!this.started || this.closed) {
+        throw new ClientModeError('IDENTITY_INVALID', 'The client identity is not ready.')
+      }
+      const identity = await this.identities.loadOrCreate(this.config.deviceName)
+      if (this.host?.hostStatus().pairingHostOnly) {
+        throw new ClientModeError('DEVICE_SCOPE_REQUIRED', 'This Host only accepts incoming Remote connections.')
+      }
+      if (!this.started || this.closed) {
+        throw new ClientModeError('IDENTITY_INVALID', 'The client identity is not ready.')
+      }
+      this.identity = identity
+      this.server.bindIdentity(identity)
+      return identity
+    })()
+    this.identityLoadFlight = flight
+    try {
+      return await flight
+    } finally {
+      if (this.identityLoadFlight === flight) this.identityLoadFlight = undefined
+    }
+  }
+
   private requireIdentity(): HostIdentity {
     if (this.host?.hostStatus().pairingHostOnly) throw new ClientModeError('DEVICE_SCOPE_REQUIRED', 'This Host only accepts incoming Remote connections.')
     if (this.identity === undefined) throw new ClientModeError('IDENTITY_INVALID', 'The client identity is not ready.')
@@ -1211,20 +1323,11 @@ export class ClientModeRuntime {
   }
 }
 
-function hasAcpFeature(features: RemoteHostFeatures, backend: string): boolean {
-  if (backend === 'cursor') return features.cursor
-  if (backend === 'antigravity') return features.antigravity
-  if (backend === 'pi') return Boolean(features.pi)
-  if (backend === 'opencode') return features.opencode
-  if (backend === 'claude') return Boolean(features.claude)
-  if (backend === 'hermes') return Boolean(features.hermes)
-  return features.workspaceTypes?.some(item => item.id === backend && item.available) ?? false
-}
-
 function remoteAcpCapabilities(features: RemoteHostFeatures): string[] {
   return [
     ...(features.acpModelLoadsSession ? ['agent.acp.antigravity.model-load.v1'] : []),
     ...(features.acpOpencodeArchive ? ['agent.acp.opencode.archive.v1'] : []),
+    ...(features.acpHistoryPage ? ['agent.acp.history.page.v1'] : []),
   ]
 }
 

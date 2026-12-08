@@ -1,4 +1,5 @@
 import { useAccountVerification } from './account-verification.js'
+import { ControlRouteUnavailableError, isNonRetryableControlError } from './control-result.js'
 import { createHostPairingPanel } from './pairing.js'
 import { createServerNotice } from './server-notice.js'
 import QRCode from 'qrcode'
@@ -11,6 +12,7 @@ import {
   connectionStatusLabel,
   formatLocalTime,
   displayRemoteAccount,
+  isForeignLegacyStorageConflict,
   messageOf,
   startupErrorMessage,
 } from './presentation.js'
@@ -26,6 +28,7 @@ import type {
   PluginConfigureResult,
   PluginSettingsView,
   RemoteStatus,
+  RemoteToolsPreference,
   SidebarEntryPreference,
   SidebarEntryStyle,
 } from './types.js'
@@ -45,9 +48,10 @@ const BUILTIN_ACP_LABELS: Record<string, string> = {
   pi: 'Pi',
   opencode: 'OpenCode',
   hermes: 'Hermes',
+  kimi: 'Kimi',
 }
 
-const BUILTIN_ACP_SCAN_ONLY = new Set(['cursor', 'antigravity', 'hermes'])
+const BUILTIN_ACP_SCAN_ONLY = new Set(['cursor', 'antigravity', 'hermes', 'kimi'])
 
 export function createRemotePluginOptions(React: ClientReact) {
   const ServerNotice = createServerNotice(React)
@@ -58,6 +62,7 @@ export function createRemotePluginOptions(React: ClientReact) {
     onSignIn?: () => void
     preferredQrProvider?: string
     sidebarEntry?: SidebarEntryPreference
+    remoteTools?: RemoteToolsPreference
     t: Translate
     view?: 'summary' | 'page'
   }): unknown {
@@ -77,7 +82,7 @@ export function createRemotePluginOptions(React: ClientReact) {
     const [editingServer, setEditingServer] = React.useState(false)
     const serverDraftEdited = React.useRef(false)
     const [remoteToolsBusy, setRemoteToolsBusy] = React.useState(false)
-    const [remoteToolsEnabled, setRemoteToolsEnabled] = React.useState(true)
+    const [remoteToolsEnabled, setRemoteToolsEnabled] = React.useState(() => props.remoteTools?.read?.() ?? true)
     const [associations, setAssociations] = React.useState<Partial<Record<'host' | 'client', PluginAssociation>>>({})
     const [loaded, setLoaded] = React.useState(false)
     const [writable, setWritable] = React.useState(false)
@@ -116,7 +121,11 @@ export function createRemotePluginOptions(React: ClientReact) {
     const [hostName, setHostName] = React.useState('')
     const [hostDeviceId, setHostDeviceId] = React.useState('')
     const [notice, setNotice] = React.useState<LocalizedMessage | undefined>(undefined)
-    const [error, setError] = React.useState<string | undefined>(undefined)
+    const [failure, setError] = React.useState<string | ControlRouteUnavailableError | undefined>(undefined)
+    const error = failure instanceof ControlRouteUnavailableError ? t('remoteControlUnavailable') : failure
+    const reportError = (reason: unknown): void => {
+      setError(reason instanceof ControlRouteUnavailableError ? reason : messageOf(reason, t))
+    }
     const [settingsView, setSettingsView] = React.useState<PluginSettingsView | undefined>(undefined)
 
     // Inline Sign-In state (folds/unfolds inside the settings card without modal dialog)
@@ -156,11 +165,14 @@ export function createRemotePluginOptions(React: ClientReact) {
     }
 
     const applyView = (view: PluginSettingsView, updateAssociations = true): void => {
+      setError(current => current instanceof ControlRouteUnavailableError ? undefined : current)
       setSettingsView(view)
       if (!serverDraftEdited.current) setServerUrl(view.config.serverUrl ?? 'https://dsh.r2049.cn')
       setTerminalEnabled(view.config.terminal?.enabled ?? true)
       setDebugLogging(view.config.logLevel === 'debug')
-      setRemoteToolsEnabled(view.config.remoteTools?.enabled ?? true)
+      const nextRemoteToolsEnabled = view.config.remoteTools?.enabled !== false
+      setRemoteToolsEnabled(nextRemoteToolsEnabled)
+      props.remoteTools?.publish(nextRemoteToolsEnabled)
       setSidebarEntry(view.config.sidebar?.entry ?? 'standard')
       props.sidebarEntry?.publish(view.config.sidebar?.entry ?? 'standard')
       setAcpBackends((view.config.acp?.backends ?? []).map(item => ({ id: item.id, enabled: item.enabled !== false })))
@@ -170,6 +182,33 @@ export function createRemotePluginOptions(React: ClientReact) {
       setWritable(view.writable)
       setLoaded(true)
     }
+
+    // SSE can report an online Host before the settings RPC route is registered.
+    // Confirm recovery with a read, even if no further status change arrives.
+    React.useEffect(() => {
+      if (!(failure instanceof ControlRouteUnavailableError)) return
+      let active = true
+      let delay = 1_000
+      const scheduleRetry = () => setTimeout(() => { void retry() }, delay)
+      let timer = scheduleRetry()
+      async function retry(): Promise<void> {
+        const run = associationReadRun.current
+        try {
+          const view = await props.control<PluginSettingsView>('settings.get')
+          if (active && run === associationReadRun.current) applyView(view)
+          else if (active) timer = scheduleRetry()
+        } catch (reason) {
+          if (!active) return
+          if (!(reason instanceof ControlRouteUnavailableError)) {
+            setError(current => current === failure ? messageOf(reason, t) : current)
+            return
+          }
+          delay = Math.min(delay * 2, 30_000)
+          timer = scheduleRetry()
+        }
+      }
+      return () => { active = false; clearTimeout(timer) }
+    }, [failure, props.control])
 
     const load = async (): Promise<void> => {
       const run = ++associationReadRun.current
@@ -184,7 +223,7 @@ export function createRemotePluginOptions(React: ClientReact) {
     }
 
     React.useEffect(() => {
-      void load().catch(reason => setError(messageOf(reason, t)))
+      void load().catch(reason => reportError(reason))
     }, [])
 
     React.useEffect(() => {
@@ -270,7 +309,7 @@ export function createRemotePluginOptions(React: ClientReact) {
         .catch(reason => {
           if (!active || run !== qrFlowRun.current) return
           setQrFailed(true)
-          setError(messageOf(reason, t))
+          reportError(reason)
         })
         .finally(() => {
           if (active && run === qrFlowRun.current) setQrBusy(false)
@@ -308,7 +347,16 @@ export function createRemotePluginOptions(React: ClientReact) {
             setQrBusy(false)
           }
         }).catch(reason => {
-          if (active && !settled && run === qrFlowRun.current) setError(messageOf(reason, t))
+          if (!active || settled || run !== qrFlowRun.current) return
+          if (isNonRetryableControlError(reason)) {
+            settled = true
+            if (timer !== undefined) clearInterval(timer)
+            setQrFailed(true)
+            setQrSession(undefined)
+            setQrImage(undefined)
+            setQrBusy(false)
+          }
+          reportError(reason)
         }).finally(() => {
           polling = false
         })
@@ -338,7 +386,7 @@ export function createRemotePluginOptions(React: ClientReact) {
         })
         .catch(reason => {
           if (!active) return
-          setError(messageOf(reason, t))
+          reportError(reason)
         })
       return () => {
         active = false
@@ -371,7 +419,7 @@ export function createRemotePluginOptions(React: ClientReact) {
         setProviderReload(value => value + 1)
         setNotice({ key: view.applies === 'live' ? 'serverSavedLive' : 'serverSaved' })
       } catch (reason) {
-        setError(messageOf(reason, t))
+        reportError(reason)
       } finally {
         setSavingServer(false)
         setBusy(false)
@@ -399,7 +447,7 @@ export function createRemotePluginOptions(React: ClientReact) {
         setNotice({ key: 'authorizationComplete' })
       } catch (reason) {
         if (verification.handle(reason)) setLoginPassword('')
-        else setError(messageOf(reason, t))
+        else reportError(reason)
       } finally {
         setBusy(false)
       }
@@ -430,7 +478,7 @@ export function createRemotePluginOptions(React: ClientReact) {
         setSignInOpen(false)
         setNotice({ key: 'signedOut' })
       } catch (reason) {
-        setError(messageOf(reason, t))
+        reportError(reason)
       } finally {
         setBusy(false)
       }
@@ -445,7 +493,7 @@ export function createRemotePluginOptions(React: ClientReact) {
         setHostStatus(status.host)
         setNotice({ key: 'reconnectStarted' })
       } catch (reason) {
-        setError(messageOf(reason, t))
+        reportError(reason)
       } finally {
         setReconnectBusy(false)
       }
@@ -459,7 +507,7 @@ export function createRemotePluginOptions(React: ClientReact) {
         const status = await props.control<RemoteStatus>('host.authorization.set', { enabled })
         setHostStatus(status.host)
       } catch (reason) {
-        setError(messageOf(reason, t))
+        reportError(reason)
       } finally {
         setBusy(false)
       }
@@ -477,7 +525,7 @@ export function createRemotePluginOptions(React: ClientReact) {
         setNotice({ key: 'terminalSaved' })
       } catch (reason) {
         setTerminalEnabled(previous)
-        setError(messageOf(reason, t))
+        reportError(reason)
       } finally {
         setTerminalBusy(false)
       }
@@ -496,7 +544,7 @@ export function createRemotePluginOptions(React: ClientReact) {
         setNotice({ key: 'sidebarEntrySaved' })
       } catch (reason) {
         setSidebarEntry(previous)
-        setError(messageOf(reason, t))
+        reportError(reason)
       } finally {
         setSidebarEntryBusy(false)
       }
@@ -511,7 +559,7 @@ export function createRemotePluginOptions(React: ClientReact) {
         applyView(view)
         setNotice({ key: 'remoteToolsSaved' })
       }
-      catch (reason) { setRemoteToolsEnabled(!enabled); setError(messageOf(reason, t)) }
+      catch (reason) { setRemoteToolsEnabled(!enabled); reportError(reason) }
       finally { setRemoteToolsBusy(false) }
     }
 
@@ -531,7 +579,7 @@ export function createRemotePluginOptions(React: ClientReact) {
         setNotice({ key: available ? 'acpAvailable' : 'acpUnavailable' })
         setTimeout(() => setAcpCheckResults(current => ({ ...current, [backend]: undefined })), 5_000)
       } catch (reason) {
-        setError(messageOf(reason, t))
+        reportError(reason)
       } finally {
         setAcpChecking(current => ({ ...current, [backend]: false }))
       }
@@ -544,7 +592,7 @@ export function createRemotePluginOptions(React: ClientReact) {
         const view = await props.control<PluginSettingsView>('settings.acp.remove', { id: backend })
         applyView(view)
       } catch (reason) {
-        setError(messageOf(reason, t))
+        reportError(reason)
       } finally {
         setBusy(false)
       }
@@ -566,7 +614,7 @@ export function createRemotePluginOptions(React: ClientReact) {
         setAddAcpFormOpen(false)
         setNotice({ key: 'acpAddedNotice' })
       } catch (reason) {
-        setError(messageOf(reason, t))
+        reportError(reason)
       } finally {
         setAddingAcp(false)
       }
@@ -580,7 +628,7 @@ export function createRemotePluginOptions(React: ClientReact) {
         const view = await props.control<PluginSettingsView>('settings.acp.installOrConfigure', { backend })
         applyView(view)
         if (view.acpInstallResult?.action === 'download_required' && view.acpInstallResult.downloadUrl) {
-          const name = backend === 'cursor' ? 'Cursor' : backend === 'antigravity' ? 'Antigravity' : backend === 'hermes' ? 'Hermes' : backend
+          const name = backend === 'cursor' ? 'Cursor' : backend === 'antigravity' ? 'Antigravity' : backend === 'hermes' ? 'Hermes' : backend === 'kimi' ? 'Kimi' : backend
           setNotice({
             key: 'acpDownloadRequired',
             params: { backend: name, url: view.acpInstallResult.downloadUrl },
@@ -591,7 +639,7 @@ export function createRemotePluginOptions(React: ClientReact) {
           setNotice({ key: 'acpConfiguredNotice' })
         }
       } catch (reason) {
-        setError(messageOf(reason, t))
+        reportError(reason)
       } finally {
         setAcpInstalling(current => ({ ...current, [backend]: false }))
       }
@@ -699,7 +747,7 @@ export function createRemotePluginOptions(React: ClientReact) {
       try {
         applyView(await props.control<PluginSettingsView>('settings.development.set', { debugLogging: enabled }))
         if (logsOpen) void loadLogs(logsFilter)
-      } catch (reason) { setError(messageOf(reason, t)) }
+      } catch (reason) { reportError(reason) }
       finally { setDebugBusy(false) }
     }
 
@@ -840,7 +888,7 @@ export function createRemotePluginOptions(React: ClientReact) {
         setSignInOpen(false)
         setNotice({ key: 'resetIdentitySuccess' })
       } catch (reason) {
-        setError(messageOf(reason, t))
+        reportError(reason)
       } finally {
         setResetBusy(false)
       }
@@ -864,7 +912,34 @@ export function createRemotePluginOptions(React: ClientReact) {
         setHostDeviceId(status?.host?.deviceId ?? '')
         setNotice({ key: 'retryStartupSuccess' })
       } catch (reason) {
-        setError(messageOf(reason, t))
+        reportError(reason)
+        void load().catch(() => undefined)
+      } finally {
+        setRetryStartupBusy(false)
+      }
+    }
+
+    const skipLegacyStorageMigration = async (): Promise<void> => {
+      if (busy || resetBusy || retryStartupBusy || !writable) return
+      const run = ++associationReadRun.current
+      setRetryStartupBusy(true)
+      setError(undefined)
+      setNotice(undefined)
+      try {
+        const view = await props.control<PluginSettingsView>('settings.legacyStorage.skip', {})
+        const status = await props.control<RemoteStatus>('status').catch(() => undefined)
+        applyView(view, run === associationReadRun.current)
+        if (status !== undefined) {
+          setHostStatus(status.host)
+          setHostName(status.deviceName ?? '')
+          setHostDeviceId(status.host?.deviceId ?? '')
+        }
+        setSignInOpen(false)
+        if (view.startupError === undefined) {
+          setNotice({ key: 'retryStartupSuccess' })
+        }
+      } catch (reason) {
+        reportError(reason)
         void load().catch(() => undefined)
       } finally {
         setRetryStartupBusy(false)
@@ -878,14 +953,32 @@ export function createRemotePluginOptions(React: ClientReact) {
       React.createElement('button', {
         type: 'button',
         className: 'dshRemoteDiscard',
-        disabled: busy || resetBusy || !writable || resetDisabledByStartupState,
+        disabled: busy || resetBusy || retryStartupBusy || !writable || resetDisabledByStartupState,
         onClick: () => void resetIdentity(),
       }, t(resetBusy ? 'resettingAction' : 'resetIdentity')),
     )
 
+    const reconnectButton = React.createElement('button', {
+      type: 'button',
+      className: 'dshRemoteReconnect',
+      disabled: reconnectBusy || hostStatus?.configured === false,
+      onClick: () => void reconnectHost(),
+    }, t(reconnectBusy ? 'reconnectingAction' : 'reconnect'))
+
+    const canSkipLegacyStorageMigration = writable
+      && isForeignLegacyStorageConflict(settingsView?.startupError)
+
     const startupErrorBanner = settingsView?.startupError !== undefined
       ? React.createElement('div', { className: 'dshRemoteError', role: 'alert' },
           React.createElement('p', null, startupErrorMessage(settingsView.startupError, t)),
+          canSkipLegacyStorageMigration
+            ? React.createElement('button', {
+                type: 'button',
+                className: 'dshRemoteSave',
+                disabled: busy || resetBusy || retryStartupBusy,
+                onClick: () => void skipLegacyStorageMigration(),
+              }, t('skipLegacyStorageMigration'))
+            : null,
           React.createElement('button', {
             type: 'button',
             className: 'dshRemoteDiscard',
@@ -990,7 +1083,7 @@ export function createRemotePluginOptions(React: ClientReact) {
               checked: settingsView?.config.acp?.enabled === true && item.enabled && available,
               'aria-label': item.id,
               disabled: busy || !writable || checking || !available,
-              onChange: (event: Event) => void props.control<PluginSettingsView>('settings.acp.set', { backend: item.id, enabled: (event.target as HTMLInputElement).checked }).then(view => { applyView(view); setAcpBackends((view.config.acp?.backends ?? []).map(v => ({ id: v.id, enabled: v.enabled !== false }))) }).catch(reason => setError(messageOf(reason, t))),
+              onChange: (event: Event) => void props.control<PluginSettingsView>('settings.acp.set', { backend: item.id, enabled: (event.target as HTMLInputElement).checked }).then(view => { applyView(view); setAcpBackends((view.config.acp?.backends ?? []).map(v => ({ id: v.id, enabled: v.enabled !== false }))) }).catch(reason => reportError(reason)),
             })),
           diagDetail === '' ? null : React.createElement('p', { className: 'dshRemoteAcpDiag', role: 'status' }, diagDetail))
       })),
@@ -1291,12 +1384,7 @@ export function createRemotePluginOptions(React: ClientReact) {
                     : hostStatus.lastActiveAt === undefined
                       ? t('neverConnected')
                       : t('lastActive', { time: formatLocalTime(hostStatus.lastActiveAt) }))),
-                React.createElement('button', {
-                  type: 'button',
-                  className: 'dshRemoteReconnect',
-                  disabled: reconnectBusy || hostStatus?.configured === false,
-                  onClick: () => void reconnectHost(),
-                }, t(reconnectBusy ? 'reconnectingAction' : 'reconnect'))),
+                reconnectButton),
               hostStatus?.authorized && !hostStatus.accountRequired ? React.createElement(ServerNotice, {
                 offline: !hostStatus.online && hostStatus.reconnecting,
                 linked: (hostStatus.connectedClients?.length ?? 0) > 0,
@@ -1320,6 +1408,11 @@ export function createRemotePluginOptions(React: ClientReact) {
               inlineSignIn)
             : React.createElement('div', { className: 'dshRemoteSettings' },
               startupErrorBanner,
+              hostStatus?.error !== undefined && !hostStatus.online && !hostStatus.accountRequired
+                && !(hostStatus.reconnecting && hostStatus.error === 'CONNECTION_FAILED')
+                ? React.createElement('div', { className: 'dshRemoteConnectionIssue', role: 'status' },
+                  React.createElement('p', null, connectionErrorMessage(hostStatus.error, t)), reconnectButton)
+                : null,
               React.createElement('div', { className: 'dshRemoteHostIdentity' },
                 React.createElement('div', null,
                   React.createElement('span', null, t('hostName')),
@@ -1336,7 +1429,7 @@ export function createRemotePluginOptions(React: ClientReact) {
                 React.createElement('button', {
                   type: 'button',
                   className: signInOpen ? 'dshRemoteDiscard' : 'dshRemoteSave',
-                  disabled: busy || resetBusy || !loaded || settingsView?.startupError !== undefined,
+                  disabled: busy || resetBusy || retryStartupBusy || !loaded || settingsView?.startupError !== undefined,
                   'aria-expanded': signInOpen,
                   'aria-controls': 'dsh-remote-inline-signin',
                   onClick: () => {

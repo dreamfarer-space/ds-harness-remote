@@ -1,16 +1,23 @@
 import { describe, expect, it } from 'vitest'
 import {
   DEFAULT_CHAT_APPEARANCE,
+  DEFAULT_THEME_PALETTE,
+  THEME_PALETTE_IDS,
+  isThemePaletteId,
   normalizeChatAppearance,
-  resolveChatMetrics,
+  parseThemePaletteId,
   resolveThemeColors,
+  type ChatAccentPreset,
 } from '../src/ui/theme'
 import { highlightCode } from '../src/ui/syntax-highlight'
 
-describe('chat appearance normalization, metrics and syntax highlighting', () => {
-  it('normalizes invalid or partial stored appearance payloads safely', () => {
+describe('chat appearance settings and syntax highlighting', () => {
+  it('normalizes invalid or legacy stored appearance payloads safely to the unified palette and typography system', () => {
     expect(normalizeChatAppearance(null)).toEqual(DEFAULT_CHAT_APPEARANCE)
     expect(normalizeChatAppearance([])).toEqual(DEFAULT_CHAT_APPEARANCE)
+    expect(DEFAULT_THEME_PALETTE).toBe('indigo')
+    expect(DEFAULT_CHAT_APPEARANCE.accent).toBe('indigo')
+
     expect(normalizeChatAppearance({
       fontScale: 'huge',
       spacingScale: 'relaxed',
@@ -20,29 +27,49 @@ describe('chat appearance normalization, metrics and syntax highlighting', () =>
       codeTheme: 'dark',
     })).toEqual({
       fontScale: DEFAULT_CHAT_APPEARANCE.fontScale,
-      spacingScale: 'relaxed',
-      letterSpacing: 'wider',
-      accent: 'emerald',
+      accent: 'sage',
       bubbleStyle: 'solid',
       codeTheme: 'dark',
     })
+
+    expect(normalizeChatAppearance({
+      fontScale: 'lg',
+      spacingScale: 'tight',
+      letterSpacing: 'wide',
+      accent: 'sky',
+    })).toEqual({
+      fontScale: 'lg',
+      accent: 'sky',
+      bubbleStyle: DEFAULT_CHAT_APPEARANCE.bubbleStyle,
+      codeTheme: DEFAULT_CHAT_APPEARANCE.codeTheme,
+    })
+
+    expect(normalizeChatAppearance({ accent: 'deepseek' }).accent).toBe('paper')
+    expect(normalizeChatAppearance({ accent: 'sky' }).accent).toBe('sky')
   })
 
-  it('derives monotonic typography metrics and safe foreground contrast for all accent palettes', () => {
-    const smTight = resolveChatMetrics({ ...DEFAULT_CHAT_APPEARANCE, fontScale: 'sm', spacingScale: 'tight', letterSpacing: 'normal' })
-    const xlRelaxed = resolveChatMetrics({ ...DEFAULT_CHAT_APPEARANCE, fontScale: 'xl', spacingScale: 'relaxed', letterSpacing: 'wider' })
+  it('folds the retired stone and graphite accents into paper without resetting stored settings', () => {
+    expect(THEME_PALETTE_IDS).not.toContain('stone')
+    expect(THEME_PALETTE_IDS).not.toContain('graphite')
+    expect(THEME_PALETTE_IDS).toContain('paper')
 
-    expect(xlRelaxed.bodyFontSize).toBeGreaterThan(smTight.bodyFontSize)
-    expect(xlRelaxed.bodyLineHeight).toBeGreaterThan(smTight.bodyLineHeight)
-    expect(xlRelaxed.paragraphGap).toBeGreaterThan(smTight.paragraphGap)
-    expect(xlRelaxed.letterSpacing).toBeGreaterThan(smTight.letterSpacing)
+    for (const legacy of ['stone', 'graphite'] as const) {
+      expect(parseThemePaletteId(legacy)).toBe('paper')
+      expect(normalizeChatAppearance({ accent: legacy })).toEqual({
+        ...DEFAULT_CHAT_APPEARANCE,
+        accent: 'paper',
+      })
+      // Stored ids reach the resolver as opaque strings, so exercise it past the narrow preset type.
+      const stored = legacy as ChatAccentPreset
+      expect(resolveThemeColors('light', stored)).toBe(resolveThemeColors('light', 'paper'))
+      expect(resolveThemeColors('dark', stored)).toBe(resolveThemeColors('dark', 'paper'))
+    }
 
-    const graphiteDark = resolveThemeColors('dark', 'graphite')
-    expect(graphiteDark.primary).toBe('#E4E4E7')
-    expect(graphiteDark.onPrimary).toBe('#0B0D11')
+    expect(isThemePaletteId('stone')).toBe(false)
+    expect(isThemePaletteId('graphite')).toBe(false)
   })
 
-  it('tokenizes source code accurately and degrades oversized blocks to plain text without backtracking', () => {
+  it('tokenizes code and falls back to plain text for oversized input', () => {
     const tokens = highlightCode('// note\nconst count = 42;\nfetchJson("https://example.invalid");', 'ts')
     expect(tokens.some(t => t.kind === 'comment' && t.text === '// note')).toBe(true)
     expect(tokens.some(t => t.kind === 'keyword' && t.text === 'const')).toBe(true)

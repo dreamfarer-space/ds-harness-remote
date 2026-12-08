@@ -36,6 +36,10 @@
       "path": "control/remaining-control.json"
     },
     {
+      "name": "control-attention-signal",
+      "path": "control/attention-signal.json"
+    },
+    {
       "name": "protocol-errors",
       "path": "control/errors.json"
     },
@@ -50,6 +54,14 @@
     {
       "name": "account-authorization",
       "path": "account/authorization.json"
+    },
+    {
+      "name": "transport-upgrade-rpc",
+      "path": "negotiation/transport-upgrade-rpc.json"
+    },
+    {
+      "name": "workspace-binary-headers",
+      "path": "workspace/binary-headers.json"
     }
   ]
 }
