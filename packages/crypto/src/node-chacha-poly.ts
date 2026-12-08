@@ -1,5 +1,3 @@
-import { fromBase64Url, toBase64Url } from './index.js'
-
 export interface NodeAeadCipher {
   setAAD(buffer: Uint8Array): unknown
   update(data: Uint8Array): Uint8Array
@@ -63,6 +61,33 @@ export const NODE_CHACHA_VECTOR = {
   plaintext: 'TmF0aXZlIHByb3ZpZGVyIGJ5dGUgY29tcGF0aWJpbGl0eQ',
   expected: 'VhiMtTUfroGQG-Xjv1dXbT0r9RNYHK2HC1P9_4bNGrV7C9P_qCcrRRc-6l8wAQCKF3M',
 } as const
+
+// Pre-decoded bytes matching NODE_CHACHA_VECTOR so this module stays a zero-import leaf
+// without any circular dependency on ./index.js.
+const SELF_TEST_KEY = new Uint8Array(32)
+const SELF_TEST_AD = new Uint8Array([
+  68, 83, 72, 32, 110, 97, 116, 105, 118, 101, 32, 67, 104, 97, 67, 104,
+  97, 80, 111, 108, 121, 32, 115, 101, 108, 102, 45, 116, 101, 115, 116,
+])
+const SELF_TEST_PLAINTEXT = new Uint8Array([
+  78, 97, 116, 105, 118, 101, 32, 112, 114, 111, 118, 105, 100, 101, 114, 32,
+  98, 121, 116, 101, 32, 99, 111, 109, 112, 97, 116, 105, 98, 105, 108, 105,
+  116, 121,
+])
+const SELF_TEST_EXPECTED = new Uint8Array([
+  86, 24, 140, 181, 53, 31, 174, 129, 144, 27, 229, 227, 191, 87, 87, 109,
+  61, 43, 245, 19, 88, 28, 173, 135, 11, 83, 253, 255, 134, 205, 26, 181,
+  123, 11, 211, 255, 168, 39, 43, 69, 23, 62, 234, 95, 48, 1, 0, 138, 23, 115,
+])
+
+function bytesEqual(left: Uint8Array, right: Uint8Array): boolean {
+  if (left.byteLength !== right.byteLength) return false
+  let diff = 0
+  for (let i = 0; i < left.byteLength; i += 1) {
+    diff |= left[i]! ^ right[i]!
+  }
+  return diff === 0
+}
 
 export function encodeNoiseNonce(nonce: bigint): Uint8Array {
   if (nonce < 0n || nonce > MAX_NOISE_NONCE) {
@@ -168,27 +193,23 @@ export function createNodeChaChaCiphers(
 
   // Verify encrypt output, valid decrypt output, and fail-closed AEAD tag rejection.
   try {
-    const key = fromBase64Url(NODE_CHACHA_VECTOR.key)
-    const ad = fromBase64Url(NODE_CHACHA_VECTOR.ad)
-    const plaintext = fromBase64Url(NODE_CHACHA_VECTOR.plaintext)
-    const expectedCiphertext = fromBase64Url(NODE_CHACHA_VECTOR.expected)
     const nonce = NODE_CHACHA_VECTOR.nonceValue
 
-    const encrypted = encrypt(key, nonce, ad, plaintext)
-    if (toBase64Url(encrypted) !== NODE_CHACHA_VECTOR.expected) {
+    const encrypted = encrypt(SELF_TEST_KEY, nonce, SELF_TEST_AD, SELF_TEST_PLAINTEXT)
+    if (!bytesEqual(encrypted, SELF_TEST_EXPECTED)) {
       return undefined
     }
 
-    const decrypted = decrypt(key, nonce, ad, expectedCiphertext)
-    if (toBase64Url(decrypted) !== NODE_CHACHA_VECTOR.plaintext) {
+    const decrypted = decrypt(SELF_TEST_KEY, nonce, SELF_TEST_AD, SELF_TEST_EXPECTED)
+    if (!bytesEqual(decrypted, SELF_TEST_PLAINTEXT)) {
       return undefined
     }
 
-    const tampered = Uint8Array.from(expectedCiphertext)
+    const tampered = Uint8Array.from(SELF_TEST_EXPECTED)
     tampered[tampered.byteLength - 1]! ^= 0x01
     let rejected = false
     try {
-      decrypt(key, nonce, ad, tampered)
+      decrypt(SELF_TEST_KEY, nonce, SELF_TEST_AD, tampered)
     } catch {
       rejected = true
     }

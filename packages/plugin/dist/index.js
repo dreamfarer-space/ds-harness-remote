@@ -73749,6 +73749,137 @@ var NODE_CHACHA_VECTOR = {
   plaintext: "TmF0aXZlIHByb3ZpZGVyIGJ5dGUgY29tcGF0aWJpbGl0eQ",
   expected: "VhiMtTUfroGQG-Xjv1dXbT0r9RNYHK2HC1P9_4bNGrV7C9P_qCcrRRc-6l8wAQCKF3M"
 };
+var SELF_TEST_KEY = new Uint8Array(32);
+var SELF_TEST_AD = new Uint8Array([
+  68,
+  83,
+  72,
+  32,
+  110,
+  97,
+  116,
+  105,
+  118,
+  101,
+  32,
+  67,
+  104,
+  97,
+  67,
+  104,
+  97,
+  80,
+  111,
+  108,
+  121,
+  32,
+  115,
+  101,
+  108,
+  102,
+  45,
+  116,
+  101,
+  115,
+  116
+]);
+var SELF_TEST_PLAINTEXT = new Uint8Array([
+  78,
+  97,
+  116,
+  105,
+  118,
+  101,
+  32,
+  112,
+  114,
+  111,
+  118,
+  105,
+  100,
+  101,
+  114,
+  32,
+  98,
+  121,
+  116,
+  101,
+  32,
+  99,
+  111,
+  109,
+  112,
+  97,
+  116,
+  105,
+  98,
+  105,
+  108,
+  105,
+  116,
+  121
+]);
+var SELF_TEST_EXPECTED = new Uint8Array([
+  86,
+  24,
+  140,
+  181,
+  53,
+  31,
+  174,
+  129,
+  144,
+  27,
+  229,
+  227,
+  191,
+  87,
+  87,
+  109,
+  61,
+  43,
+  245,
+  19,
+  88,
+  28,
+  173,
+  135,
+  11,
+  83,
+  253,
+  255,
+  134,
+  205,
+  26,
+  181,
+  123,
+  11,
+  211,
+  255,
+  168,
+  39,
+  43,
+  69,
+  23,
+  62,
+  234,
+  95,
+  48,
+  1,
+  0,
+  138,
+  23,
+  115
+]);
+function bytesEqual(left, right) {
+  if (left.byteLength !== right.byteLength)
+    return false;
+  let diff = 0;
+  for (let i = 0; i < left.byteLength; i += 1) {
+    diff |= left[i] ^ right[i];
+  }
+  return diff === 0;
+}
 function encodeNoiseNonce(nonce) {
   if (nonce < 0n || nonce > MAX_NOISE_NONCE) {
     throw new RangeError(`Noise nonce out of uint64 range: ${nonce}`);
@@ -73830,24 +73961,20 @@ function createNodeChaChaCiphers(loader = loadDefaultNodeCrypto) {
   const encrypt = (key, nonce, ad, plaintext) => encryptWithNodeCrypto(nodeCrypto, key, nonce, ad, plaintext);
   const decrypt = (key, nonce, ad, ciphertext) => decryptWithNodeCrypto(nodeCrypto, key, nonce, ad, ciphertext);
   try {
-    const key = fromBase64Url(NODE_CHACHA_VECTOR.key);
-    const ad = fromBase64Url(NODE_CHACHA_VECTOR.ad);
-    const plaintext = fromBase64Url(NODE_CHACHA_VECTOR.plaintext);
-    const expectedCiphertext = fromBase64Url(NODE_CHACHA_VECTOR.expected);
     const nonce = NODE_CHACHA_VECTOR.nonceValue;
-    const encrypted = encrypt(key, nonce, ad, plaintext);
-    if (toBase64Url(encrypted) !== NODE_CHACHA_VECTOR.expected) {
+    const encrypted = encrypt(SELF_TEST_KEY, nonce, SELF_TEST_AD, SELF_TEST_PLAINTEXT);
+    if (!bytesEqual(encrypted, SELF_TEST_EXPECTED)) {
       return void 0;
     }
-    const decrypted = decrypt(key, nonce, ad, expectedCiphertext);
-    if (toBase64Url(decrypted) !== NODE_CHACHA_VECTOR.plaintext) {
+    const decrypted = decrypt(SELF_TEST_KEY, nonce, SELF_TEST_AD, SELF_TEST_EXPECTED);
+    if (!bytesEqual(decrypted, SELF_TEST_PLAINTEXT)) {
       return void 0;
     }
-    const tampered = Uint8Array.from(expectedCiphertext);
+    const tampered = Uint8Array.from(SELF_TEST_EXPECTED);
     tampered[tampered.byteLength - 1] ^= 1;
     let rejected = false;
     try {
-      decrypt(key, nonce, ad, tampered);
+      decrypt(SELF_TEST_KEY, nonce, SELF_TEST_AD, tampered);
     } catch {
       rejected = true;
     }

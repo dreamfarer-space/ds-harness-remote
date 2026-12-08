@@ -30,6 +30,30 @@ function pureJsDecrypt(key: Uint8Array, nonce: bigint, ad: Uint8Array, ciphertex
   return out
 }
 
+function getRealNodeCrypto(): NodeCryptoLike {
+  return (globalThis as {
+    process?: { getBuiltinModule?: (id: string) => unknown }
+  }).process!.getBuiltinModule!('node:crypto') as NodeCryptoLike
+}
+
+function withMockedProcess<T>(mockProcess: unknown, fn: () => T): T {
+  const processDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'process')
+  Object.defineProperty(globalThis, 'process', {
+    value: mockProcess,
+    configurable: true,
+    writable: true,
+  })
+  try {
+    return fn()
+  } finally {
+    if (processDescriptor) {
+      Object.defineProperty(globalThis, 'process', processDescriptor)
+    } else {
+      Reflect.deleteProperty(globalThis, 'process')
+    }
+  }
+}
+
 describe('Node.js OpenSSL ChaCha20-Poly1305 default helper', () => {
   it('matches NODE_CHACHA_VECTOR for nonce encoding, encryption, and decryption', () => {
     const ciphers = createNodeChaChaCiphers()
@@ -227,38 +251,310 @@ describe('Node.js OpenSSL ChaCha20-Poly1305 default helper', () => {
       throw new Error('module unavailable')
     })).toBeUndefined()
 
-    const processDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'process')
+    const missingProcessResult = withMockedProcess(undefined, () => createNodeChaChaCiphers())
+    const missingGetBuiltinResult = withMockedProcess({ env: {} }, () => createNodeChaChaCiphers())
+    const throwingGetBuiltinResult = withMockedProcess(
+      {
+        getBuiltinModule() {
+          throw new Error('blocked')
+        },
+      },
+      () => createNodeChaChaCiphers(),
+    )
+
+    expect(missingProcessResult).toBeUndefined()
+    expect(missingGetBuiltinResult).toBeUndefined()
+    expect(throwingGetBuiltinResult).toBeUndefined()
+  })
+
+  it('routes default NoiseIkSession handshake and bidirectional transport through Node OpenSSL without calling pure-JS chachaPoly', async () => {
+    vi.resetModules()
+    const realCrypto = getRealNodeCrypto()
+    const createCipherivSpy = vi.fn(
+      (alg: 'chacha20-poly1305', key: Uint8Array, iv: Uint8Array, opts: { authTagLength: 16 }) =>
+        realCrypto.createCipheriv(alg, key, iv, opts),
+    )
+    const createDecipherivSpy = vi.fn(
+      (alg: 'chacha20-poly1305', key: Uint8Array, iv: Uint8Array, opts: { authTagLength: 16 }) =>
+        realCrypto.createDecipheriv(alg, key, iv, opts),
+    )
+    const spiedCrypto: NodeCryptoLike = {
+      createCipheriv: createCipherivSpy,
+      createDecipheriv: createDecipherivSpy,
+    }
+
+    const { chachaPoly: freshChaChaPoly } = await import('@lukeburns/clatterjs')
+    const { NoiseIkSession: FreshNoiseIkSession } = await import('../src/noise.js')
+    const jsEncryptSpy = vi.spyOn(freshChaChaPoly, 'encrypt')
+    const jsDecryptSpy = vi.spyOn(freshChaChaPoly, 'decrypt')
+
     try {
-      // Missing globalThis.process (e.g. browser / worker)
-      Object.defineProperty(globalThis, 'process', {
-        value: undefined,
-        configurable: true,
-        writable: true,
-      })
-      expect(createNodeChaChaCiphers()).toBeUndefined()
+      const host = generateKeyPair()
+      const client = generateKeyPair()
+      const prologue = createNoisePrologue('conn-openssl-route', 'host-1', 'client-1')
 
-      // Polyfilled process lacking getBuiltinModule (e.g. React Native / older Node)
-      Object.defineProperty(globalThis, 'process', {
-        value: { env: {} },
-        configurable: true,
-        writable: true,
-      })
-      expect(createNodeChaChaCiphers()).toBeUndefined()
+      const { initiator, responder } = withMockedProcess(
+        {
+          getBuiltinModule(id: string) {
+            return id === 'node:crypto' ? spiedCrypto : undefined
+          },
+        },
+        () => ({
+          initiator: new FreshNoiseIkSession({
+            role: 'initiator',
+            localPrivateKey: client.privateKey,
+            localPublicKey: client.publicKey,
+            remotePublicKey: host.publicKey,
+            prologue,
+          }),
+          responder: new FreshNoiseIkSession({
+            role: 'responder',
+            localPrivateKey: host.privateKey,
+            localPublicKey: host.publicKey,
+            remotePublicKey: client.publicKey,
+            prologue,
+          }),
+        }),
+      )
 
-      // getBuiltinModule throws
-      Object.defineProperty(globalThis, 'process', {
-        value: {
+      // Clear self-test calls so we only observe NoiseIkSession handshake and transport calls.
+      createCipherivSpy.mockClear()
+      createDecipherivSpy.mockClear()
+
+      const hs1Payload = new TextEncoder().encode('openssl-hs-1')
+      const hs2Payload = new TextEncoder().encode('openssl-hs-2')
+      expect(responder.readHandshake(initiator.writeHandshake(hs1Payload))).toEqual(hs1Payload)
+      expect(initiator.readHandshake(responder.writeHandshake(hs2Payload))).toEqual(hs2Payload)
+      expect(initiator.complete).toBe(true)
+      expect(responder.complete).toBe(true)
+
+      const handshakeCipherCalls = createCipherivSpy.mock.calls.length
+      const handshakeDecipherCalls = createDecipherivSpy.mock.calls.length
+      expect(handshakeCipherCalls).toBeGreaterThan(0)
+      expect(handshakeDecipherCalls).toBeGreaterThan(0)
+      expect(jsEncryptSpy).not.toHaveBeenCalled()
+      expect(jsDecryptSpy).not.toHaveBeenCalled()
+
+      const msg1 = new TextEncoder().encode('client-to-host-openssl')
+      const msg2 = new TextEncoder().encode('host-to-client-openssl')
+      expect(responder.decrypt(initiator.encrypt(msg1))).toEqual(msg1)
+      expect(initiator.decrypt(responder.encrypt(msg2))).toEqual(msg2)
+
+      expect(createCipherivSpy.mock.calls.length).toBe(handshakeCipherCalls + 2)
+      expect(createDecipherivSpy.mock.calls.length).toBe(handshakeDecipherCalls + 2)
+      expect(jsEncryptSpy).not.toHaveBeenCalled()
+      expect(jsDecryptSpy).not.toHaveBeenCalled()
+    } finally {
+      jsEncryptSpy.mockRestore()
+      jsDecryptSpy.mockRestore()
+      vi.resetModules()
+    }
+  })
+
+  it('falls back to pure-JS chachaPoly in NoiseIkSession when process.getBuiltinModule is missing or throws', async () => {
+    const scenarios: Array<{ label: string; mockProcess: unknown }> = [
+      { label: 'missing getBuiltinModule', mockProcess: { env: {} } },
+      {
+        label: 'throwing getBuiltinModule',
+        mockProcess: {
           getBuiltinModule() {
             throw new Error('blocked')
           },
         },
-        configurable: true,
-        writable: true,
+      },
+    ]
+
+    for (const scenario of scenarios) {
+      vi.resetModules()
+      const { chachaPoly: freshChaChaPoly } = await import('@lukeburns/clatterjs')
+      const { NoiseIkSession: FreshNoiseIkSession } = await import('../src/noise.js')
+      const jsEncryptSpy = vi.spyOn(freshChaChaPoly, 'encrypt')
+      const jsDecryptSpy = vi.spyOn(freshChaChaPoly, 'decrypt')
+
+      try {
+        const host = generateKeyPair()
+        const client = generateKeyPair()
+        const prologue = createNoisePrologue(`conn-fallback-${scenario.label}`, 'host-1', 'client-1')
+
+        const { initiator, responder } = withMockedProcess(scenario.mockProcess, () => ({
+          initiator: new FreshNoiseIkSession({
+            role: 'initiator',
+            localPrivateKey: client.privateKey,
+            localPublicKey: client.publicKey,
+            remotePublicKey: host.publicKey,
+            prologue,
+          }),
+          responder: new FreshNoiseIkSession({
+            role: 'responder',
+            localPrivateKey: host.privateKey,
+            localPublicKey: host.publicKey,
+            remotePublicKey: client.publicKey,
+            prologue,
+          }),
+        }))
+
+        const hs1 = new TextEncoder().encode(`fallback-hs1-${scenario.label}`)
+        const hs2 = new TextEncoder().encode(`fallback-hs2-${scenario.label}`)
+        expect(responder.readHandshake(initiator.writeHandshake(hs1))).toEqual(hs1)
+        expect(initiator.readHandshake(responder.writeHandshake(hs2))).toEqual(hs2)
+        expect(initiator.complete).toBe(true)
+        expect(responder.complete).toBe(true)
+
+        const toHost = new TextEncoder().encode(`to-host-${scenario.label}`)
+        const toClient = new TextEncoder().encode(`to-client-${scenario.label}`)
+        expect(responder.decrypt(initiator.encrypt(toHost))).toEqual(toHost)
+        expect(initiator.decrypt(responder.encrypt(toClient))).toEqual(toClient)
+
+        expect(jsEncryptSpy).toHaveBeenCalled()
+        expect(jsDecryptSpy).toHaveBeenCalled()
+      } finally {
+        jsEncryptSpy.mockRestore()
+        jsDecryptSpy.mockRestore()
+        vi.resetModules()
+      }
+    }
+  })
+
+  it('fails closed in NoiseIkSession on tampered handshake, tampered transport frames, and runtime OpenSSL errors without retrying pure JS', async () => {
+    const host = generateKeyPair()
+    const client = generateKeyPair()
+    const prologue = createNoisePrologue('conn-fail-closed', 'host-1', 'client-1')
+
+    // 1. Tampered handshake message fails closed on default Node OpenSSL path
+    {
+      const initiator = new NoiseIkSession({
+        role: 'initiator',
+        localPrivateKey: client.privateKey,
+        localPublicKey: client.publicKey,
+        remotePublicKey: host.publicKey,
+        prologue,
       })
-      expect(createNodeChaChaCiphers()).toBeUndefined()
-    } finally {
-      if (processDescriptor) {
-        Object.defineProperty(globalThis, 'process', processDescriptor)
+      const responder = new NoiseIkSession({
+        role: 'responder',
+        localPrivateKey: host.privateKey,
+        localPublicKey: host.publicKey,
+        remotePublicKey: client.publicKey,
+        prologue,
+      })
+
+      const hs1 = initiator.writeHandshake(new TextEncoder().encode('hello'))
+      const tamperedHs1 = Uint8Array.from(hs1)
+      tamperedHs1[tamperedHs1.byteLength - 1]! ^= 0x01
+      expect(() => responder.readHandshake(tamperedHs1)).toThrow()
+      expect(responder.complete).toBe(false)
+    }
+
+    // 2. Tampered transport ciphertext / tag throws without advancing receivingCounter()
+    {
+      const initiator = new NoiseIkSession({
+        role: 'initiator',
+        localPrivateKey: client.privateKey,
+        localPublicKey: client.publicKey,
+        remotePublicKey: host.publicKey,
+        prologue,
+      })
+      const responder = new NoiseIkSession({
+        role: 'responder',
+        localPrivateKey: host.privateKey,
+        localPublicKey: host.publicKey,
+        remotePublicKey: client.publicKey,
+        prologue,
+      })
+      responder.readHandshake(initiator.writeHandshake())
+      initiator.readHandshake(responder.writeHandshake())
+
+      const payload = new TextEncoder().encode('integrity-protected-frame')
+      const validFrame = initiator.encrypt(payload)
+
+      const tamperedTag = Uint8Array.from(validFrame)
+      tamperedTag[tamperedTag.byteLength - 1]! ^= 0x01
+      expect(() => responder.decrypt(tamperedTag)).toThrow()
+      expect(responder.receivingCounter()).toBe(0n)
+
+      const tamperedBody = Uint8Array.from(validFrame)
+      tamperedBody[0]! ^= 0x80
+      expect(() => responder.decrypt(tamperedBody)).toThrow()
+      expect(responder.receivingCounter()).toBe(0n)
+
+      // Original valid frame still decrypts cleanly at nonce 0 and advances counter to 1.
+      expect(responder.decrypt(validFrame)).toEqual(payload)
+      expect(responder.receivingCounter()).toBe(1n)
+    }
+
+    // 3. Runtime OpenSSL provider exception fails closed without falling back to pure JS or advancing receivingCounter()
+    {
+      vi.resetModules()
+      const realCrypto = getRealNodeCrypto()
+      let failNextEncrypt = false
+      let failNextDecrypt = false
+
+      const flakyCrypto: NodeCryptoLike = {
+        createCipheriv(alg, key, iv, opts) {
+          if (failNextEncrypt) {
+            throw new Error('simulated OpenSSL encrypt failure')
+          }
+          return realCrypto.createCipheriv(alg, key, iv, opts)
+        },
+        createDecipheriv(alg, key, iv, opts) {
+          if (failNextDecrypt) {
+            throw new Error('simulated OpenSSL decrypt failure')
+          }
+          return realCrypto.createDecipheriv(alg, key, iv, opts)
+        },
+      }
+
+      const { chachaPoly: freshChaChaPoly } = await import('@lukeburns/clatterjs')
+      const { NoiseIkSession: FreshNoiseIkSession } = await import('../src/noise.js')
+      const jsEncryptSpy = vi.spyOn(freshChaChaPoly, 'encrypt')
+      const jsDecryptSpy = vi.spyOn(freshChaChaPoly, 'decrypt')
+
+      try {
+        const { initiator, responder } = withMockedProcess(
+          {
+            getBuiltinModule(id: string) {
+              return id === 'node:crypto' ? flakyCrypto : undefined
+            },
+          },
+          () => ({
+            initiator: new FreshNoiseIkSession({
+              role: 'initiator',
+              localPrivateKey: client.privateKey,
+              localPublicKey: client.publicKey,
+              remotePublicKey: host.publicKey,
+              prologue,
+            }),
+            responder: new FreshNoiseIkSession({
+              role: 'responder',
+              localPrivateKey: host.privateKey,
+              localPublicKey: host.publicKey,
+              remotePublicKey: client.publicKey,
+              prologue,
+            }),
+          }),
+        )
+
+        responder.readHandshake(initiator.writeHandshake())
+        initiator.readHandshake(responder.writeHandshake())
+
+        const validFrame = initiator.encrypt(new TextEncoder().encode('before-runtime-failure'))
+        expect(initiator.sendingCounter()).toBe(1n)
+
+        failNextEncrypt = true
+        expect(() => initiator.encrypt(new TextEncoder().encode('should-fail-closed'))).toThrow(
+          'simulated OpenSSL encrypt failure',
+        )
+        failNextEncrypt = false
+        expect(jsEncryptSpy).not.toHaveBeenCalled()
+
+        failNextDecrypt = true
+        expect(() => responder.decrypt(validFrame)).toThrow('simulated OpenSSL decrypt failure')
+        failNextDecrypt = false
+        expect(responder.receivingCounter()).toBe(0n)
+        expect(jsDecryptSpy).not.toHaveBeenCalled()
+      } finally {
+        jsEncryptSpy.mockRestore()
+        jsDecryptSpy.mockRestore()
+        vi.resetModules()
       }
     }
   })
@@ -274,77 +570,132 @@ describe('Node.js OpenSSL ChaCha20-Poly1305 default helper', () => {
     expect(dec1).toBe(dec2)
   })
 
-  it('interoperates bidirectionally in NoiseIkSession between Node OpenSSL default and pure-JS chachaPoly', () => {
-    const host = generateKeyPair()
-    const client = generateKeyPair()
-    const prologue = createNoisePrologue('conn-interop', 'host-1', 'client-1')
-
-    const pureJsOptions = {
-      encryptChaChaPoly: () => undefined,
-      decryptChaChaPoly: () => undefined,
+  it('interoperates bidirectionally in NoiseIkSession between Node OpenSSL default and pure-JS chachaPoly', async () => {
+    vi.resetModules()
+    const realCrypto = getRealNodeCrypto()
+    const createCipherivSpy = vi.fn(
+      (alg: 'chacha20-poly1305', key: Uint8Array, iv: Uint8Array, opts: { authTagLength: 16 }) =>
+        realCrypto.createCipheriv(alg, key, iv, opts),
+    )
+    const createDecipherivSpy = vi.fn(
+      (alg: 'chacha20-poly1305', key: Uint8Array, iv: Uint8Array, opts: { authTagLength: 16 }) =>
+        realCrypto.createDecipheriv(alg, key, iv, opts),
+    )
+    const spiedCrypto: NodeCryptoLike = {
+      createCipheriv: createCipherivSpy,
+      createDecipheriv: createDecipherivSpy,
     }
 
-    // Direction 1: Node OpenSSL initiator <-> pure-JS responder
-    {
-      const initiator = new NoiseIkSession({
-        role: 'initiator',
-        localPrivateKey: client.privateKey,
-        localPublicKey: client.publicKey,
-        remotePublicKey: host.publicKey,
-        prologue,
-      })
-      const responder = new NoiseIkSession({
-        role: 'responder',
-        localPrivateKey: host.privateKey,
-        localPublicKey: host.publicKey,
-        remotePublicKey: client.publicKey,
-        prologue,
-        ...pureJsOptions,
-      })
+    const { chachaPoly: freshChaChaPoly } = await import('@lukeburns/clatterjs')
+    const { NoiseIkSession: FreshNoiseIkSession } = await import('../src/noise.js')
+    const jsEncryptSpy = vi.spyOn(freshChaChaPoly, 'encrypt')
+    const jsDecryptSpy = vi.spyOn(freshChaChaPoly, 'decrypt')
 
-      const hs1Payload = new TextEncoder().encode('client-hello')
-      const hs2Payload = new TextEncoder().encode('host-hello')
-      expect(responder.readHandshake(initiator.writeHandshake(hs1Payload))).toEqual(hs1Payload)
-      expect(initiator.readHandshake(responder.writeHandshake(hs2Payload))).toEqual(hs2Payload)
-      expect(initiator.complete).toBe(true)
-      expect(responder.complete).toBe(true)
+    try {
+      const host = generateKeyPair()
+      const client = generateKeyPair()
+      const prologue = createNoisePrologue('conn-interop', 'host-1', 'client-1')
 
-      for (const size of [0, 1, 256, 4096, 49152]) {
-        const msg = new Uint8Array(size)
-        for (let i = 0; i < size; i += 1) msg[i] = (i * 31 + size) & 0xff
-        expect(responder.decrypt(initiator.encrypt(msg))).toEqual(msg)
-        expect(initiator.decrypt(responder.encrypt(msg))).toEqual(msg)
+      const pureJsOptions = {
+        encryptChaChaPoly: () => undefined,
+        decryptChaChaPoly: () => undefined,
       }
-    }
 
-    // Direction 2: pure-JS initiator <-> Node OpenSSL responder
-    {
-      const initiator = new NoiseIkSession({
-        role: 'initiator',
-        localPrivateKey: client.privateKey,
-        localPublicKey: client.publicKey,
-        remotePublicKey: host.publicKey,
-        prologue,
-        ...pureJsOptions,
-      })
-      const responder = new NoiseIkSession({
-        role: 'responder',
-        localPrivateKey: host.privateKey,
-        localPublicKey: host.publicKey,
-        remotePublicKey: client.publicKey,
-        prologue,
-      })
+      // Direction 1: Node OpenSSL initiator <-> pure-JS responder
+      {
+        const { initiator, responder } = withMockedProcess(
+          {
+            getBuiltinModule(id: string) {
+              return id === 'node:crypto' ? spiedCrypto : undefined
+            },
+          },
+          () => ({
+            initiator: new FreshNoiseIkSession({
+              role: 'initiator',
+              localPrivateKey: client.privateKey,
+              localPublicKey: client.publicKey,
+              remotePublicKey: host.publicKey,
+              prologue,
+            }),
+            responder: new FreshNoiseIkSession({
+              role: 'responder',
+              localPrivateKey: host.privateKey,
+              localPublicKey: host.publicKey,
+              remotePublicKey: client.publicKey,
+              prologue,
+              ...pureJsOptions,
+            }),
+          }),
+        )
 
-      const hs1Payload = new TextEncoder().encode('client-hello-2')
-      const hs2Payload = new TextEncoder().encode('host-hello-2')
-      expect(responder.readHandshake(initiator.writeHandshake(hs1Payload))).toEqual(hs1Payload)
-      expect(initiator.readHandshake(responder.writeHandshake(hs2Payload))).toEqual(hs2Payload)
+        createCipherivSpy.mockClear()
+        createDecipherivSpy.mockClear()
+        jsEncryptSpy.mockClear()
+        jsDecryptSpy.mockClear()
 
-      for (const size of [0, 17, 1024, 49152]) {
-        const msg = new Uint8Array(size).fill((size + 7) & 0xff)
-        expect(responder.decrypt(initiator.encrypt(msg))).toEqual(msg)
-        expect(initiator.decrypt(responder.encrypt(msg))).toEqual(msg)
+        const hs1Payload = new TextEncoder().encode('client-hello')
+        const hs2Payload = new TextEncoder().encode('host-hello')
+        expect(responder.readHandshake(initiator.writeHandshake(hs1Payload))).toEqual(hs1Payload)
+        expect(initiator.readHandshake(responder.writeHandshake(hs2Payload))).toEqual(hs2Payload)
+        expect(initiator.complete).toBe(true)
+        expect(responder.complete).toBe(true)
+
+        for (const size of [0, 1, 256, 4096, 49152]) {
+          const msg = new Uint8Array(size)
+          for (let i = 0; i < size; i += 1) msg[i] = (i * 31 + size) & 0xff
+          expect(responder.decrypt(initiator.encrypt(msg))).toEqual(msg)
+          expect(initiator.decrypt(responder.encrypt(msg))).toEqual(msg)
+        }
+
+        expect(createCipherivSpy).toHaveBeenCalled()
+        expect(createDecipherivSpy).toHaveBeenCalled()
+        expect(jsEncryptSpy).toHaveBeenCalled()
+        expect(jsDecryptSpy).toHaveBeenCalled()
       }
+
+      // Direction 2: pure-JS initiator <-> Node OpenSSL responder
+      {
+        const initiator = new FreshNoiseIkSession({
+          role: 'initiator',
+          localPrivateKey: client.privateKey,
+          localPublicKey: client.publicKey,
+          remotePublicKey: host.publicKey,
+          prologue,
+          ...pureJsOptions,
+        })
+        const responder = new FreshNoiseIkSession({
+          role: 'responder',
+          localPrivateKey: host.privateKey,
+          localPublicKey: host.publicKey,
+          remotePublicKey: client.publicKey,
+          prologue,
+        })
+
+        createCipherivSpy.mockClear()
+        createDecipherivSpy.mockClear()
+        jsEncryptSpy.mockClear()
+        jsDecryptSpy.mockClear()
+
+        const hs1Payload = new TextEncoder().encode('client-hello-2')
+        const hs2Payload = new TextEncoder().encode('host-hello-2')
+        expect(responder.readHandshake(initiator.writeHandshake(hs1Payload))).toEqual(hs1Payload)
+        expect(initiator.readHandshake(responder.writeHandshake(hs2Payload))).toEqual(hs2Payload)
+
+        for (const size of [0, 17, 1024, 49152]) {
+          const msg = new Uint8Array(size).fill((size + 7) & 0xff)
+          expect(responder.decrypt(initiator.encrypt(msg))).toEqual(msg)
+          expect(initiator.decrypt(responder.encrypt(msg))).toEqual(msg)
+        }
+
+        expect(createCipherivSpy).toHaveBeenCalled()
+        expect(createDecipherivSpy).toHaveBeenCalled()
+        expect(jsEncryptSpy).toHaveBeenCalled()
+        expect(jsDecryptSpy).toHaveBeenCalled()
+      }
+    } finally {
+      jsEncryptSpy.mockRestore()
+      jsDecryptSpy.mockRestore()
+      vi.resetModules()
     }
   })
 
