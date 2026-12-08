@@ -1,0 +1,45 @@
+name: Sync upstream main (fork-only)
+
+# Fork-only workflow: merges liguobao/ds-harness-remote:main into fork main
+# while preserving `.stitch/` and fork-only workflows.
+# Never submit this file to the upstream repository.
+on:
+  schedule:
+    # Run 10 minutes before sync-upstream-in-flight.yml (`17 */4 * * *`).
+    - cron: '7 */4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: fork-main-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    # Fork-only guard: never run on upstream or other forks accidentally.
+    if: github.repository == 'dreamfarer-space/ds-harness-remote'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out fork main
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.UPSTREAM_SYNC_TOKEN || secrets.GITHUB_TOKEN }}
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24.22.3
+
+      - name: Sync upstream main into fork main
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UPSTREAM_REPO: liguobao/ds-harness-remote
+          FORK_REPO: ${{ github.repository }}
+          USING_PAT: ${{ secrets.UPSTREAM_SYNC_TOKEN != '' }}
+        run: node .stitch/sync-upstream-main.mjs
