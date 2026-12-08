@@ -1,3 +1,6 @@
+import { EventEmitter } from 'node:events'
+import type { ChildProcessWithoutNullStreams } from 'node:child_process'
+import { PassThrough } from 'node:stream'
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, win32 } from 'node:path'
@@ -21,9 +24,13 @@ import {
   escapeCmdBatchArgument,
   execFileCommand,
   isWindowsExecutablePath,
+  lookupWindowsPathExecutableAsync,
   resolveNpmCmdShim,
+  resolveNpmCmdShimAsync,
   resolveSpawnTarget,
+  resolveSpawnTargetAsync,
   selectWindowsExecutable,
+  selectWindowsExecutableAsync,
   spawnCommand,
 } from '../src/acp/windows-spawn.js'
 
@@ -254,6 +261,220 @@ describe('Windows ACP executable filtering and .cmd/.bat spawn safety', () => {
     await expect(
       opencodeHasNativeApi('opencode.cmd', ['acp', 'bad\narg'], undefined, new AbortController().signal),
     ).rejects.toMatchObject({ code: 'OPENCODE_CLI_PROBE_FAILED' })
+  })
+
+  it('resolves Windows executables and .cmd shims asynchronously and distinguishes timeout fallback from AbortSignal cancellation', async () => {
+    const dir = await makeTempDir()
+    const entryDir = join(dir, 'node_modules', '@agentclientprotocol', 'claude-agent-acp', 'dist')
+    await mkdir(entryDir, { recursive: true })
+    const entryJs = join(entryDir, 'index.js')
+    await writeFile(entryJs, 'console.log("ok")\n')
+
+    const posixShim = join(dir, 'claude-agent-acp')
+    const cmdShim = join(dir, 'claude-agent-acp.cmd')
+    const batShim = join(dir, 'claude-agent-acp.bat')
+    const exeBin = join(dir, 'claude-agent-acp.exe')
+
+    const asyncCheck = async (candidate: string) => {
+      await Promise.resolve()
+      return [posixShim, cmdShim, batShim, exeBin].some(
+        existing => win32.resolve(existing).toLowerCase() === win32.resolve(candidate).toLowerCase(),
+      )
+    }
+
+    expect(await selectWindowsExecutableAsync([posixShim, batShim, cmdShim], asyncCheck)).toBe(win32.resolve(cmdShim))
+    expect(await selectWindowsExecutableAsync([posixShim, cmdShim, exeBin], asyncCheck)).toBe(win32.resolve(exeBin))
+    expect(await selectWindowsExecutableAsync([posixShim], asyncCheck)).toBeUndefined()
+
+    const cmdShimContent = [
+      '@ECHO off',
+      'SET dp0=%~dp0',
+      'SET "_prog=node"',
+      'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\@agentclientprotocol\\claude-agent-acp\\dist\\index.js" %*',
+    ].join('\r\n')
+
+    await runScenarios([
+      {
+        name: 'lookupWindowsPathExecutableAsync returns highest-priority match asynchronously',
+        run: async () => {
+          const resolved = await lookupWindowsPathExecutableAsync('claude-agent-acp', {
+            checkExecutable: asyncCheck,
+            execFile: async () => ({ stdout: `${posixShim}\r\n${batShim}\r\n${cmdShim}\r\n`, stderr: '' }),
+          })
+          expect(resolved).toBe(win32.resolve(cmdShim))
+        },
+      },
+      {
+        name: 'lookupWindowsPathExecutableAsync returns undefined on where timeout or non-abort failure',
+        run: async () => {
+          const timeoutErr = Object.assign(new Error('Command timed out'), { killed: true, signal: 'SIGTERM' })
+          const resolved = await lookupWindowsPathExecutableAsync('claude-agent-acp', {
+            execFile: async () => { throw timeoutErr },
+          })
+          expect(resolved).toBeUndefined()
+        },
+      },
+      {
+        name: 'lookupWindowsPathExecutableAsync rethrows when cancelled via caller AbortSignal',
+        run: async () => {
+          const controller = new AbortController()
+          const abortErr = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' })
+          const promise = lookupWindowsPathExecutableAsync('claude-agent-acp', {
+            signal: controller.signal,
+            execFile: (_file, _args, opts) => new Promise((_resolve, reject) => {
+              opts.signal?.addEventListener('abort', () => reject(abortErr), { once: true })
+            }),
+          })
+          controller.abort()
+          await expect(promise).rejects.toBe(abortErr)
+        },
+      },
+      {
+        name: 'resolveNpmCmdShimAsync and resolveSpawnTargetAsync resolve npm shims and forward AbortSignal',
+        run: async () => {
+          const cmdPath = win32.join(dir, 'claude-agent-acp.cmd')
+          const shim = await resolveNpmCmdShimAsync(cmdPath, {
+            readFile: async () => cmdShimContent,
+            isFile: async candidate => win32.resolve(candidate) === win32.resolve(entryJs),
+            nodeExecPath: 'C:\\Program Files\\DeepSeek\\DeepSeek.exe',
+            isElectron: true,
+          })
+          expect(shim).toEqual({
+            file: 'C:\\Program Files\\DeepSeek\\DeepSeek.exe',
+            argsPrefix: [win32.resolve(entryJs)],
+            envPatch: { ELECTRON_RUN_AS_NODE: '1' },
+          })
+
+          const target = await resolveSpawnTargetAsync('claude-agent-acp', ['--version'], { env: { PATH: 'C:\\Windows' } }, {
+            platform: 'win32',
+            lookupPath: async () => cmdPath,
+            readFile: async () => cmdShimContent,
+            isFile: async candidate => win32.resolve(candidate) === win32.resolve(entryJs),
+            nodeExecPath: 'C:\\Program Files\\nodejs\\node.exe',
+            isElectron: false,
+          })
+          expect(target.file).toBe('C:\\Program Files\\nodejs\\node.exe')
+          expect(target.args).toEqual([win32.resolve(entryJs), '--version'])
+          expect(target.options.windowsHide).toBe(true)
+
+          const aborted = new AbortController()
+          aborted.abort()
+          await expect(resolveSpawnTargetAsync('claude-agent-acp', ['--version'], { signal: aborted.signal }, {
+            platform: 'win32',
+          })).rejects.toThrow(/aborted/i)
+        },
+      },
+      {
+        name: 'execFileCommand awaits async target resolution and aborts before executing when cancelled',
+        run: async () => {
+          const cmdPath = win32.join(dir, 'claude-agent-acp.cmd')
+          const execFile = vi.fn(async () => ({ stdout: '1.2.3\n', stderr: '' }))
+          const output = await execFileCommand('claude-agent-acp', ['--version'], {}, {
+            platform: 'win32',
+            lookupPath: async () => {
+              await Promise.resolve()
+              return cmdPath
+            },
+            readFile: async () => cmdShimContent,
+            isFile: async candidate => win32.resolve(candidate) === win32.resolve(entryJs),
+            nodeExecPath: 'C:\\Program Files\\nodejs\\node.exe',
+            isElectron: false,
+            execFile,
+          })
+          expect(output).toEqual({ stdout: '1.2.3\n', stderr: '' })
+          expect(execFile).toHaveBeenCalledWith(
+            'C:\\Program Files\\nodejs\\node.exe',
+            [win32.resolve(entryJs), '--version'],
+            expect.objectContaining({ windowsHide: true }),
+          )
+
+          const controller = new AbortController()
+          const abortedExec = vi.fn(async () => ({ stdout: '', stderr: '' }))
+          const pending = execFileCommand('claude-agent-acp', ['--version'], { signal: controller.signal }, {
+            platform: 'win32',
+            lookupPath: async (_cmd, sig) => new Promise((_resolve, reject) => {
+              sig?.addEventListener('abort', () => reject(new Error('aborted during lookup')), { once: true })
+            }),
+            execFile: abortedExec,
+          })
+          controller.abort()
+          await expect(pending).rejects.toThrow('aborted during lookup')
+          expect(abortedExec).not.toHaveBeenCalled()
+        },
+      },
+    ])
+  })
+
+  it('terminates orphan children and suppresses unavailable notifications when closed during async ACP spawn', async () => {
+    const createFakeChild = () => {
+      const child = Object.assign(new EventEmitter(), {
+        pid: 4242,
+        exitCode: null as number | null,
+        signalCode: null as NodeJS.Signals | null,
+        killed: false,
+        stdin: new PassThrough(),
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        kill: vi.fn((signal?: NodeJS.Signals | number) => {
+          child.killed = true
+          child.signalCode = typeof signal === 'string' ? signal : 'SIGTERM'
+          queueMicrotask(() => child.emit('exit', null, child.signalCode))
+          return true
+        }),
+      })
+      return child as unknown as ChildProcessWithoutNullStreams & { kill: ReturnType<typeof vi.fn> }
+    }
+
+    const scenarios = [
+      {
+        name: 'CursorAcpClient',
+        code: 'CURSOR_CLOSED',
+        make: (spawn: () => Promise<ChildProcessWithoutNullStreams>, logger: SafeLogger) =>
+          new CursorAcpClient('agent', logger, spawn),
+      },
+      {
+        name: 'AntigravityAcpClient',
+        code: 'ANTIGRAVITY_CLOSED',
+        make: (spawn: () => Promise<ChildProcessWithoutNullStreams>, logger: SafeLogger) =>
+          new AntigravityAcpClient('agy', logger, spawn, { sessionWorker: true }),
+      },
+      {
+        name: 'OpencodeAcpClient',
+        code: 'OPENCODE_CLOSED',
+        make: (spawn: () => Promise<ChildProcessWithoutNullStreams>, logger: SafeLogger) =>
+          new OpencodeAcpClient('opencode', logger, spawn),
+      },
+    ] as const
+
+    await runScenarios(scenarios.map(entry => ({
+      name: entry.name,
+      run: async () => {
+        let releaseSpawn!: (child: ChildProcessWithoutNullStreams) => void
+        let markSpawnEntered!: () => void
+        const spawnEntered = new Promise<void>(resolve => { markSpawnEntered = resolve })
+        const spawnGate = new Promise<ChildProcessWithoutNullStreams>(resolve => { releaseSpawn = resolve })
+        const warn = vi.fn()
+        const logger = new SafeLogger({ debug: vi.fn(), info: vi.fn(), warn, error: vi.fn() }, 'debug')
+        const client = entry.make(() => {
+          markSpawnEntered()
+          return spawnGate
+        }, logger)
+        const unavailable = vi.fn()
+        client.onUnavailable(unavailable)
+
+        const startPromise = client.start()
+        await spawnEntered
+        const closePromise = client.close()
+        const child = createFakeChild()
+        releaseSpawn(child)
+
+        await expect(startPromise).rejects.toMatchObject({ code: entry.code })
+        await closePromise
+        expect(child.kill).toHaveBeenCalledWith('SIGTERM')
+        expect(unavailable).not.toHaveBeenCalled()
+        expect(warn).not.toHaveBeenCalled()
+      },
+    })))
   })
 
   if (process.platform === 'win32') {

@@ -1,7 +1,10 @@
 import { runScenarios, scenarioName } from '../../../scripts/test-scenarios.mjs'
 import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
-import { mkdtemp, mkdir, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises'
+import { EventEmitter } from 'node:events'
+import type { ChildProcessWithoutNullStreams } from 'node:child_process'
+import { PassThrough } from 'node:stream'
+import { chmod, mkdtemp, mkdir, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -22,9 +25,10 @@ import type {
 import {
   CODEX_THREAD_UNMATERIALIZED,
   CODEX_UNMATERIALIZED_THREAD_MESSAGE,
+  CodexAppServerClient,
   CodexAppServerError,
 } from '../src/codex/app-server.js'
-import { CodexRemoteDomain, codexBinaryCandidates } from '../src/codex/domain.js'
+import { CodexRemoteDomain, codexBinaryCandidates, codexBinaryCandidatesAsync } from '../src/codex/domain.js'
 import type { SafeLogger } from '../src/logging.js'
 import { RpcError } from '../src/safe-error.js'
 
@@ -3710,9 +3714,97 @@ describe('codexBinaryCandidates', () => {
       expect(codexBinaryCandidates('C:\\tools\\codex.exe', 'win32', '/unused')).toEqual(['C:\\tools\\codex.exe'])
       // Non-Windows platforms keep the plain configured value when no desktop app matches.
       expect(codexBinaryCandidates('codex', 'linux', '/unused')).toEqual(['codex'])
+
+      // Async discovery matches sync ordering on Windows and falls back cleanly on missing directories.
+      await expect(codexBinaryCandidatesAsync('codex', 'win32', join(localAppData, 'home'))).resolves.toEqual([newer, older, 'codex'])
+      await expect(codexBinaryCandidatesAsync('C:\\tools\\codex.exe', 'win32', '/unused')).resolves.toEqual(['C:\\tools\\codex.exe'])
+      await expect(codexBinaryCandidatesAsync('codex', 'linux', '/unused')).resolves.toEqual(['codex'])
     } finally {
       if (previous === undefined) delete process.env.LOCALAPPDATA
       else process.env.LOCALAPPDATA = previous
     }
+
+    // Missing LOCALAPPDATA directory falls back cleanly to ['codex'].
+    const missingRoot = await mkdtemp(join(tmpdir(), 'dsh-codex-missing-'))
+    cleanup.push(missingRoot)
+    const prevLocal = process.env.LOCALAPPDATA
+    process.env.LOCALAPPDATA = join(missingRoot, 'nonexistent')
+    try {
+      await expect(codexBinaryCandidatesAsync('codex', 'win32', missingRoot)).resolves.toEqual(['codex'])
+    } finally {
+      if (prevLocal === undefined) delete process.env.LOCALAPPDATA
+      else process.env.LOCALAPPDATA = prevLocal
+    }
+
+    // macOS manifest lookup discovers an executable entrypoint under ~/Applications/ChatGPT.app.
+    const fakeHome = await mkdtemp(join(tmpdir(), 'dsh-codex-macos-'))
+    cleanup.push(fakeHome)
+    const codexCli = join(fakeHome, 'Applications', 'ChatGPT.app', 'Contents', 'Resources', 'codex-cli')
+    await mkdir(join(codexCli, 'bin'), { recursive: true })
+    const entrypoint = join(codexCli, 'bin', 'codex-bin')
+    await writeFile(entrypoint, '#!/bin/sh\n')
+    await chmod(entrypoint, 0o755)
+    await writeFile(join(codexCli, 'codex-package.json'), JSON.stringify({ entrypoint: 'bin/codex-bin' }))
+    const darwinCandidates = await codexBinaryCandidatesAsync('codex', 'darwin', fakeHome)
+    expect(darwinCandidates).toContain(entrypoint)
+    expect(darwinCandidates.at(-1)).toBe('codex')
+  })
+
+  it('terminates orphan children and avoids leaks when closed or reconfigured during async spawn', async () => {
+    const createFakeChild = () => {
+      const child = Object.assign(new EventEmitter(), {
+        pid: 5151,
+        exitCode: null as number | null,
+        signalCode: null as NodeJS.Signals | null,
+        killed: false,
+        stdin: new PassThrough(),
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        kill: vi.fn((signal?: NodeJS.Signals | number) => {
+          child.killed = true
+          child.signalCode = typeof signal === 'string' ? signal : 'SIGTERM'
+          queueMicrotask(() => child.emit('exit', null, child.signalCode))
+          return true
+        }),
+      })
+      return child as unknown as ChildProcessWithoutNullStreams & { kill: ReturnType<typeof vi.fn> }
+    }
+
+    // Direct CodexAppServerClient close() during pending async spawn.
+    let releaseSpawn!: (child: ChildProcessWithoutNullStreams) => void
+    const spawnGate = new Promise<ChildProcessWithoutNullStreams>(resolve => { releaseSpawn = resolve })
+    const unavailable = vi.fn()
+    const client = new CodexAppServerClient('codex', logger(), () => spawnGate)
+    client.onUnavailable(unavailable)
+
+    const startPromise = client.start()
+    await Promise.resolve()
+    const closePromise = client.close()
+    const orphanChild = createFakeChild()
+    releaseSpawn(orphanChild)
+
+    await expect(startPromise).rejects.toMatchObject({ code: 'CODEX_CLOSED' })
+    await closePromise
+    expect(orphanChild.kill).toHaveBeenCalledWith('SIGTERM')
+    expect(unavailable).not.toHaveBeenCalled()
+
+    // CodexRemoteDomain reconfigure(enabled: false) while async spawn is in-flight terminates the child.
+    let releaseDomainSpawn!: (child: ChildProcessWithoutNullStreams) => void
+    const domainSpawnGate = new Promise<ChildProcessWithoutNullStreams>(resolve => { releaseDomainSpawn = resolve })
+    const domain = new CodexRemoteDomain(
+      { enabled: true, binary: 'codex' },
+      logger(),
+      (binary, log) => new CodexAppServerClient(binary, log, () => domainSpawnGate),
+    )
+    const domainStart = domain.start()
+    await flush()
+    const reconfigurePromise = domain.reconfigure({ enabled: false, binary: 'codex' })
+    const domainChild = createFakeChild()
+    releaseDomainSpawn(domainChild)
+
+    await Promise.allSettled([domainStart, reconfigurePromise])
+    expect(domainChild.kill).toHaveBeenCalledWith('SIGTERM')
+    expect(domain.isAvailable()).toBe(false)
+    await domain.close()
   })
 })

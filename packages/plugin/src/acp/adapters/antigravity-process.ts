@@ -2,7 +2,7 @@ import { readAgyModels, cachedAgyModels, agySelectionArgs, type AgyCatalog, type
 import { prepareAgyImageDirectory, stageAgyImages, agyImagePrompt } from './antigravity/image-store.js'
 import { parseAcpImage } from '../image-content.js'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
-import { spawnCommand } from '../windows-spawn.js'
+import { spawnCommandAsync } from '../windows-spawn.js'
 import { Buffer } from 'node:buffer'
 import { existsSync } from 'node:fs'
 import type { SafeLogger } from '../../logging.js'
@@ -22,7 +22,11 @@ const ACP_START_TIMEOUT_MS = 20_000
 const MAX_ACP_LINE_BYTES = 288 * 1024 * 1024
 const MAX_STDERR_CAPTURE_BYTES = 4 * 1024
 
-export type SpawnAntigravityAcp = (binary: string, args: string[], cwd?: string) => ChildProcessWithoutNullStreams
+export type SpawnAntigravityAcp = (
+  binary: string,
+  args: string[],
+  cwd?: string,
+) => ChildProcessWithoutNullStreams | Promise<ChildProcessWithoutNullStreams>
 
 export class AntigravityAcpError extends Error {
   constructor(readonly code: string, message: string, options?: ErrorOptions) {
@@ -68,6 +72,9 @@ export class AntigravityAcpClient implements CursorAcpLike {
   private closed = false
   private startPromise?: Promise<void>
   private stopPending?: Promise<void>
+  private readonly startupAbort = new AbortController()
+  private pendingTermination?: Promise<void>
+  private rejectPendingInit?: (error: Error) => void
   private activeConversationId?: string
   private readonly skipPermissions: boolean
   private readonly sessionWorker: boolean
@@ -92,12 +99,7 @@ export class AntigravityAcpClient implements CursorAcpLike {
   constructor(
     private readonly binary: string = 'agy',
     private readonly logger?: SafeLogger,
-    private readonly spawnAcp: SpawnAntigravityAcp = (bin, args, cwd) => spawnCommand(bin, args, {
-      cwd,
-      stdio: ['pipe', 'pipe', 'pipe'],
-      windowsHide: true,
-      env: process.env,
-    }),
+    private readonly spawnAcp?: SpawnAntigravityAcp,
     options: AntigravityAcpClientOptions = {},
   ) {
     const loadModels = options.readModels ?? (() => readAgyModels(resolveAntigravityBinary(this.binary)))
@@ -385,41 +387,65 @@ export class AntigravityAcpClient implements CursorAcpLike {
   }
 
   async close(): Promise<void> {
-    if (this.closed) return
-    this.closed = true
-    const spare = this.spare
-    this.spare = undefined
-    void spare?.then(worker => worker.close()).catch(() => undefined)
-    await Promise.all([...this.sessions.values()].map(worker => worker.close()))
-    this.sessions.clear()
-    this.ready = false
-    if (this.watcher) {
-      this.watcher.stop()
-      this.watcher = undefined
+    if (!this.closed) {
+      this.closed = true
+      this.startupAbort.abort()
+      const spare = this.spare
+      this.spare = undefined
+      void spare?.then(worker => worker.close()).catch(() => undefined)
+      await Promise.all([...this.sessions.values()].map(worker => worker.close()))
+      this.sessions.clear()
+      this.ready = false
+      if (this.watcher) {
+        this.watcher.stop()
+        this.watcher = undefined
+      }
+      if (this.currentPromptPending) {
+        clearTimeout(this.currentPromptPending.timer)
+        this.currentPromptPending.reject(new AntigravityAcpError('ANTIGRAVITY_CLOSED', 'Antigravity ACP was closed.'))
+        this.currentPromptPending = undefined
+      }
+      if (this.rejectPendingInit) {
+        const rejectInit = this.rejectPendingInit
+        this.rejectPendingInit = undefined
+        rejectInit(new AntigravityAcpError('ANTIGRAVITY_CLOSED', 'Antigravity ACP was closed.'))
+      }
+      const child = this.process
+      this.process = undefined
+      await Promise.all([this.stopPending, this.terminateChild(child)])
     }
-    if (this.currentPromptPending) {
-      clearTimeout(this.currentPromptPending.timer)
-      this.currentPromptPending.reject(new AntigravityAcpError('ANTIGRAVITY_CLOSED', 'Antigravity ACP was closed.'))
-      this.currentPromptPending = undefined
+    if (this.startPromise) {
+      await this.startPromise.catch(() => undefined)
     }
-    const child = this.process
-    this.process = undefined
-    if (child === undefined || child.exitCode !== null || child.killed) {
-      await this.stopPending
-      return
+    await this.pendingTermination
+  }
+
+  private terminateChild(child: ChildProcessWithoutNullStreams | undefined): Promise<void> {
+    if (child === undefined || child.exitCode !== null || child.signalCode != null || child.killed) {
+      return Promise.resolve()
     }
-    await Promise.all([this.stopPending, new Promise<void>(resolve => {
-      const timer = setTimeout(() => {
-        child.kill('SIGKILL')
-        resolve()
-      }, 2_000)
-      timer.unref?.()
-      child.once('exit', () => {
+    const termination = new Promise<void>(resolve => {
+      let finished = false
+      const finish = () => {
+        if (finished) return
+        finished = true
         clearTimeout(timer)
         resolve()
-      })
-      child.kill('SIGTERM')
-    })])
+      }
+      const timer = setTimeout(() => {
+        try { child.kill('SIGKILL') } catch { /* ignore already exited */ }
+        finish()
+      }, 2_000)
+      timer.unref?.()
+      child.once('exit', finish)
+      try {
+        child.kill('SIGTERM')
+      } catch {
+        finish()
+      }
+    })
+    this.pendingTermination = termination
+    return termination
   }
 
   private async startOnce(): Promise<void> {
@@ -440,17 +466,32 @@ export class AntigravityAcpClient implements CursorAcpLike {
     }
     let child: ChildProcessWithoutNullStreams
     try {
-      child = this.spawnAcp(bin, args, this.cwd)
+      const spawned = this.spawnAcp
+        ? this.spawnAcp(bin, args, this.cwd)
+        : spawnCommandAsync(bin, args, {
+            cwd: this.cwd,
+            stdio: ['pipe', 'pipe', 'pipe'],
+            windowsHide: true,
+            env: process.env,
+          }, { signal: this.startupAbort.signal })
+      child = typeof (spawned as PromiseLike<ChildProcessWithoutNullStreams>).then === 'function'
+        ? await spawned
+        : spawned as ChildProcessWithoutNullStreams
     } catch (error) {
       this.ready = false
-      const cause = error instanceof Error ? error : new Error(String(error))
-      if (!this.closed) {
-        this.logger?.warn('Antigravity binary error', {
-          code: (cause as NodeJS.ErrnoException).code ?? 'ANTIGRAVITY_BINARY_UNAVAILABLE',
-        })
-        this.notifyUnavailable('ANTIGRAVITY_BINARY_UNAVAILABLE')
+      if (this.closed) {
+        throw new AntigravityAcpError('ANTIGRAVITY_CLOSED', 'The Antigravity domain is closed.')
       }
+      const cause = error instanceof Error ? error : new Error(String(error))
+      this.logger?.warn('Antigravity binary error', {
+        code: (cause as NodeJS.ErrnoException).code ?? 'ANTIGRAVITY_BINARY_UNAVAILABLE',
+      })
+      this.notifyUnavailable('ANTIGRAVITY_BINARY_UNAVAILABLE')
       throw new AntigravityAcpError('ANTIGRAVITY_BINARY_UNAVAILABLE', 'Failed to start the Antigravity CLI.', { cause })
+    }
+    if (this.closed) {
+      await this.terminateChild(child)
+      throw new AntigravityAcpError('ANTIGRAVITY_CLOSED', 'The Antigravity domain is closed.')
     }
     this.process = child
     this.stdoutBuffer = Buffer.alloc(0)
@@ -460,10 +501,16 @@ export class AntigravityAcpClient implements CursorAcpLike {
     let initResolved = false
     let rejectInit: ((error: Error) => void) | undefined
     const initPromise = new Promise<void>((resolve, reject) => {
-      rejectInit = reject
+      const failInit = (error: Error) => {
+        clearTimeout(timer)
+        if (this.rejectPendingInit === failInit) this.rejectPendingInit = undefined
+        reject(error)
+      }
+      rejectInit = failInit
+      this.rejectPendingInit = failInit
       const timer = setTimeout(() => {
         if (!initResolved) {
-          reject(new AntigravityAcpError('ANTIGRAVITY_INIT_TIMEOUT', 'Timed out waiting for Antigravity init event.'))
+          failInit(new AntigravityAcpError('ANTIGRAVITY_INIT_TIMEOUT', 'Timed out waiting for Antigravity init event.'))
         }
       }, ACP_START_TIMEOUT_MS)
       timer.unref?.()
@@ -473,6 +520,7 @@ export class AntigravityAcpClient implements CursorAcpLike {
           if (event.event === 'init') {
             initResolved = true
             clearTimeout(timer)
+            if (this.rejectPendingInit === failInit) this.rejectPendingInit = undefined
             const conversationId = (event as Record<string, unknown>).conversation_id
             if (typeof conversationId === 'string') {
               this.activeConversationId = conversationId

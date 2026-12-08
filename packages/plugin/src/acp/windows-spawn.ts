@@ -7,6 +7,7 @@ import {
   type SpawnOptionsWithoutStdio,
 } from 'node:child_process'
 import { readFileSync, statSync } from 'node:fs'
+import { readFile, stat } from 'node:fs/promises'
 import { win32 } from 'node:path'
 import { promisify } from 'node:util'
 
@@ -40,6 +41,30 @@ export interface WindowsResolveHooks {
   nodeExecPath?: string
   isElectron?: boolean
   comspec?: string
+}
+
+export type ExecFileAsyncLike = (
+  file: string,
+  args: readonly string[],
+  options: ExecFileOptions,
+) => Promise<{ stdout: string | Buffer; stderr: string | Buffer }>
+
+export interface LookupWindowsPathOptions {
+  checkExecutable?: (candidate: string) => Promise<boolean> | boolean
+  signal?: AbortSignal
+  execFile?: ExecFileAsyncLike
+}
+
+export interface WindowsResolveAsyncHooks {
+  platform?: NodeJS.Platform
+  readFile?: (path: string, encoding: 'utf8') => Promise<string>
+  isFile?: (path: string) => Promise<boolean> | boolean
+  lookupPath?: (command: string, signal?: AbortSignal) => Promise<string | undefined> | string | undefined
+  execFile?: ExecFileAsyncLike
+  nodeExecPath?: string
+  isElectron?: boolean
+  comspec?: string
+  signal?: AbortSignal
 }
 
 export interface ResolvedSpawnTarget<TOptions> {
@@ -97,6 +122,54 @@ export function lookupWindowsPathExecutable(
     })
     return selectWindowsExecutable(output.split(/\r?\n/), checkExecutable)
   } catch {
+    return undefined
+  }
+}
+
+/** Asynchronously filter `where` output lines to valid Windows executables and prefer `.exe` over `.cmd`/`.bat`/`.com`. */
+export async function selectWindowsExecutableAsync(
+  lines: readonly string[],
+  checkExecutable: (candidate: string) => Promise<boolean> | boolean = defaultIsFileAsync,
+): Promise<string | undefined> {
+  const matches: string[] = []
+  for (const rawLine of lines) {
+    const candidate = rawLine.trim()
+    if (!candidate || !isWindowsExecutablePath(candidate)) continue
+    if (!await checkExecutable(candidate)) continue
+    matches.push(win32.resolve(candidate))
+  }
+  if (matches.length === 0) return undefined
+  matches.sort((left, right) => windowsExecutableRank(left) - windowsExecutableRank(right))
+  return matches[0]
+}
+
+/**
+ * Asynchronously probe PATH with `where` on Windows and pick the highest-priority valid executable.
+ * Returns `undefined` on `where` timeout or non-abort failure so callers fall back to the raw command.
+ * Rethrows when cancelled via the caller-provided `signal`.
+ */
+export async function lookupWindowsPathExecutableAsync(
+  command: string,
+  options: LookupWindowsPathOptions = {},
+): Promise<string | undefined> {
+  options.signal?.throwIfAborted()
+  const runExecFile = options.execFile ?? execFileAsync
+  try {
+    const result = await runExecFile('where', [command], {
+      encoding: 'utf8',
+      timeout: 5000,
+      windowsHide: true,
+      ...(options.signal ? { signal: options.signal } : {}),
+    })
+    options.signal?.throwIfAborted()
+    const selected = await selectWindowsExecutableAsync(
+      String(result.stdout ?? '').split(/\r?\n/),
+      options.checkExecutable,
+    )
+    options.signal?.throwIfAborted()
+    return selected
+  } catch (error) {
+    if (options.signal?.aborted) throw error
     return undefined
   }
 }
@@ -159,6 +232,44 @@ export function resolveNpmCmdShim(
 }
 
 /**
+ * Asynchronously parse a standard npm/pnpm `.cmd` shim and resolve its Node JS entry script
+ * so it can be spawned directly via `process.execPath` without `cmd.exe`.
+ */
+export async function resolveNpmCmdShimAsync(
+  cmdPath: string,
+  hooks: Pick<WindowsResolveAsyncHooks, 'readFile' | 'isFile' | 'nodeExecPath' | 'isElectron'> = {},
+): Promise<NpmCmdShimResolution | undefined> {
+  if (!isWindowsBatchFile(cmdPath)) return undefined
+  const read = hooks.readFile ?? ((path: string, encoding: 'utf8') => readFile(path, encoding))
+  const isFile = hooks.isFile ?? defaultIsFileAsync
+
+  let content: string
+  try {
+    content = await read(cmdPath, 'utf8')
+  } catch {
+    return undefined
+  }
+  if (!content || Buffer.byteLength(content, 'utf8') > MAX_SHIM_BYTES) return undefined
+  if (hasUnexpectedSetStatement(content)) return undefined
+
+  const match = NPM_SHIM_INVOCATION_PATTERN.exec(content)
+  if (!match?.[1]) return undefined
+
+  const relativeTarget = match[1].replace(/^%~?dp0%?[\\/]?/i, '')
+  if (relativeTarget.includes('%')) return undefined
+
+  const resolvedScript = win32.resolve(win32.dirname(cmdPath), relativeTarget)
+  if (!await isFile(resolvedScript)) return undefined
+
+  const isElectron = hooks.isElectron ?? Boolean(process.versions.electron)
+  return {
+    file: hooks.nodeExecPath ?? process.execPath,
+    argsPrefix: [resolvedScript],
+    ...(isElectron ? { envPatch: { ELECTRON_RUN_AS_NODE: '1' } } : {}),
+  }
+}
+
+/**
  * Resolve command and arguments for safe execution on Windows (and pass-through with `windowsHide: true`
  * on POSIX). Resolves `.cmd`/`.bat` shims to direct `process.execPath` when possible and falls back to
  * `cmd.exe /d /s /c` with strict argument validation and escaping.
@@ -209,6 +320,61 @@ export function resolveSpawnTarget<TOptions extends { env?: NodeJS.ProcessEnv }>
   }
 }
 
+/**
+ * Asynchronously resolve command and arguments for safe execution on Windows (and pass-through
+ * with `windowsHide: true` on POSIX). Resolves `.cmd`/`.bat` shims to direct `process.execPath`
+ * when possible and falls back to `cmd.exe /d /s /c` with strict argument validation and escaping.
+ */
+export async function resolveSpawnTargetAsync<TOptions extends { env?: NodeJS.ProcessEnv; signal?: AbortSignal }>(
+  command: string,
+  args: readonly string[],
+  options: TOptions,
+  hooks: WindowsResolveAsyncHooks = {},
+): Promise<ResolvedSpawnTarget<TOptions>> {
+  const signal = hooks.signal ?? options.signal
+  signal?.throwIfAborted()
+  assertSafeCommandArgument(command)
+  for (const arg of args) assertSafeCommandArgument(arg)
+
+  const platform = hooks.platform ?? process.platform
+  const baseOptions = { ...options, windowsHide: true as const }
+  if (platform !== 'win32') {
+    return { file: command, args: [...args], options: baseOptions }
+  }
+
+  const isFile = hooks.isFile ?? defaultIsFileAsync
+  const resolvedCommand = await resolveWindowsCommandAsync(command, isFile, hooks.lookupPath, signal, hooks.execFile)
+  signal?.throwIfAborted()
+  if (!isWindowsBatchFile(resolvedCommand)) {
+    return { file: resolvedCommand, args: [...args], options: baseOptions }
+  }
+
+  const shim = await resolveNpmCmdShimAsync(resolvedCommand, hooks)
+  signal?.throwIfAborted()
+  if (shim) {
+    const env = shim.envPatch ? { ...(options.env ?? process.env), ...shim.envPatch } : options.env
+    return {
+      file: shim.file,
+      args: [...shim.argsPrefix, ...args],
+      options: env ? { ...baseOptions, env } : baseOptions,
+    }
+  }
+
+  if (resolvedCommand.includes('"') || resolvedCommand.includes('%')) {
+    throw new Error('Batch executable path contains unsafe characters.')
+  }
+  const quotedCommand = `"${resolvedCommand}"`
+  const escapedArgs = args.map(escapeCmdBatchArgument)
+  const innerCommand = escapedArgs.length > 0 ? `${quotedCommand} ${escapedArgs.join(' ')}` : quotedCommand
+  const comspec = hooks.comspec ?? options.env?.ComSpec ?? process.env.ComSpec ?? 'cmd.exe'
+
+  return {
+    file: comspec,
+    args: ['/d', '/s', '/c', `"${innerCommand}"`],
+    options: { ...baseOptions, windowsVerbatimArguments: true },
+  }
+}
+
 /** Spawn a stdio child process safely across POSIX and Windows (`.cmd`/`.bat` aware, `windowsHide: true`). */
 export function spawnCommand(
   command: string,
@@ -219,14 +385,29 @@ export function spawnCommand(
   return spawn(target.file, target.args, target.options) as ChildProcessWithoutNullStreams
 }
 
+/** Asynchronously resolve and spawn a stdio child process safely across POSIX and Windows. */
+export async function spawnCommandAsync(
+  command: string,
+  args: readonly string[],
+  options: SpawnOptionsWithoutStdio = {},
+  hooks: WindowsResolveAsyncHooks = {},
+): Promise<ChildProcessWithoutNullStreams> {
+  const target = await resolveSpawnTargetAsync(command, args, options, hooks)
+  ;(hooks.signal ?? options.signal)?.throwIfAborted()
+  return spawn(target.file, target.args, target.options) as ChildProcessWithoutNullStreams
+}
+
 /** Execute a one-shot CLI probe safely across POSIX and Windows (`.cmd`/`.bat` aware, `windowsHide: true`). */
 export async function execFileCommand(
   command: string,
   args: readonly string[],
   options: ExecFileOptions = {},
+  hooks: WindowsResolveAsyncHooks = {},
 ): Promise<{ stdout: string; stderr: string }> {
-  const target = resolveSpawnTarget(command, args, options)
-  const result = await execFileAsync(target.file, target.args, target.options)
+  const target = await resolveSpawnTargetAsync(command, args, options, hooks)
+  ;(hooks.signal ?? options.signal)?.throwIfAborted()
+  const runExecFile = hooks.execFile ?? execFileAsync
+  const result = await runExecFile(target.file, target.args, target.options)
   return {
     stdout: String(result.stdout ?? ''),
     stderr: String(result.stderr ?? ''),
@@ -253,6 +434,35 @@ function resolveWindowsCommand(
   return command
 }
 
+async function resolveWindowsCommandAsync(
+  command: string,
+  isFile: (candidate: string) => Promise<boolean> | boolean,
+  lookupPath?: (command: string, signal?: AbortSignal) => Promise<string | undefined> | string | undefined,
+  signal?: AbortSignal,
+  execFileImpl?: ExecFileAsyncLike,
+): Promise<string> {
+  signal?.throwIfAborted()
+  if (isWindowsExecutablePath(command)) return command
+  const hasPathSeparator = command.includes('\\') || command.includes('/')
+  if (!hasPathSeparator) {
+    const resolved = lookupPath
+      ? await lookupPath(command, signal)
+      : await lookupWindowsPathExecutableAsync(command, {
+          checkExecutable: candidate => isFile(candidate),
+          signal,
+          execFile: execFileImpl,
+        })
+    signal?.throwIfAborted()
+    return resolved ?? command
+  }
+  for (const ext of WINDOWS_EXECUTABLE_EXTENSIONS) {
+    signal?.throwIfAborted()
+    const candidate = `${command}${ext}`
+    if (await isFile(candidate)) return candidate
+  }
+  return command
+}
+
 function hasUnexpectedSetStatement(content: string): boolean {
   for (const rawLine of content.split(/\r?\n/)) {
     const match = /^\s*@?SET\s+"?([A-Za-z_][A-Za-z0-9_]*)=/i.exec(rawLine)
@@ -265,6 +475,14 @@ function hasUnexpectedSetStatement(content: string): boolean {
 function defaultIsFile(candidate: string): boolean {
   try {
     return statSync(candidate).isFile()
+  } catch {
+    return false
+  }
+}
+
+async function defaultIsFileAsync(candidate: string): Promise<boolean> {
+  try {
+    return (await stat(candidate)).isFile()
   } catch {
     return false
   }

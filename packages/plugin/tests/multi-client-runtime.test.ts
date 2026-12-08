@@ -819,6 +819,91 @@ describe('HostPluginRuntime multi-Client routing', () => {
     })))
   })
 
+  it('starts serverConnection before waiting on slow codex.start() or acp.start(), and aborts cleanly on mid-startup close()', async () => {
+    const events: string[] = []
+    const serverStart = vi.spyOn(HostServerConnection.prototype, 'start').mockImplementation(() => {
+      events.push('serverConnection.start')
+    })
+    try {
+      const directory = await mkdtemp(join(tmpdir(), 'dsh-startup-order-'))
+      try {
+        // 1. serverConnection.start() must be called before slow codex.start() or acp.start() resolves.
+        let releaseCodex!: () => void
+        const codexGate = new Promise<void>(resolve => { releaseCodex = resolve })
+        const runtime = new HostPluginRuntime(
+          { ...config(), serverUrl: 'https://server.example', codex: { enabled: true, binary: '/test/codex' } },
+          Object.assign(identities(), { directory }),
+          logger(),
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          50,
+        )
+        const codexDomain = (runtime as unknown as { codex: CodexRemoteDomain }).codex
+        const acpGateway = (runtime as unknown as { acp: { start: () => Promise<void> } }).acp
+        const serverApi = (runtime as unknown as { serverApi?: { loadStoredPolicy: () => Promise<void> } }).serverApi
+        if (serverApi) vi.spyOn(serverApi, 'loadStoredPolicy').mockResolvedValue(undefined)
+        vi.spyOn(runtime as unknown as { readHarnessVersion: () => Promise<string | undefined> }, 'readHarnessVersion')
+          .mockResolvedValue('0.2.3-alpha.3')
+        vi.spyOn(codexDomain, 'start').mockImplementation(() => {
+          events.push('codex.start')
+          return codexGate
+        })
+        vi.spyOn(acpGateway, 'start').mockImplementation(async () => {
+          events.push('acp.start')
+        })
+
+        vi.useFakeTimers()
+        try {
+          const startPromise = runtime.start()
+          await vi.advanceTimersByTimeAsync(10)
+          expect(events).toEqual(['serverConnection.start', 'codex.start'])
+          await vi.advanceTimersByTimeAsync(40)
+          await startPromise
+          await vi.advanceTimersByTimeAsync(0)
+          expect(events).toEqual(['serverConnection.start', 'codex.start', 'acp.start'])
+        } finally {
+          releaseCodex()
+          await runtime.close()
+          vi.useRealTimers()
+        }
+
+        // 2. close() mid-startup prevents serverConnection, codex, and acp from starting.
+        serverStart.mockClear()
+        let releaseIdentity!: (identity: HostIdentity) => void
+        const identityGate = new Promise<HostIdentity>(resolve => { releaseIdentity = resolve })
+        const slowIdentities = Object.assign(identities(), {
+          directory,
+          loadOrCreate: vi.fn(() => identityGate),
+        })
+        const closingRuntime = new HostPluginRuntime(
+          { ...config(), serverUrl: 'https://server.example', codex: { enabled: true, binary: '/test/codex' } },
+          slowIdentities,
+          logger(),
+        )
+        const closingCodexStart = vi.spyOn((closingRuntime as unknown as { codex: CodexRemoteDomain }).codex, 'start')
+        const closingAcpStart = vi.spyOn((closingRuntime as unknown as { acp: { start: () => Promise<void> } }).acp, 'start')
+
+        const startPending = closingRuntime.start()
+        const closePending = closingRuntime.close()
+        releaseIdentity(await identities().loadOrCreate('Host'))
+        await Promise.all([startPending, closePending])
+
+        expect(serverStart).not.toHaveBeenCalled()
+        expect(closingCodexStart).not.toHaveBeenCalled()
+        expect(closingAcpStart).not.toHaveBeenCalled()
+      } finally {
+        await rm(directory, { recursive: true, force: true })
+      }
+    } finally {
+      serverStart.mockRestore()
+    }
+  })
+
   it('triggers codex.tryRecoverOnDemand on reconnectHost only after verifying serverConnection is configured', async () => {
     const runtime = new HostPluginRuntime({ ...config(), codex: { enabled: true, binary: '/test/codex' } }, identities(), logger())
     const recoverSpy = vi.spyOn((runtime as unknown as { codex: CodexRemoteDomain }).codex, 'tryRecoverOnDemand')

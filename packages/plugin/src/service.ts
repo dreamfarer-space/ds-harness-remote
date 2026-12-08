@@ -51,8 +51,6 @@ import { acpBackendLabel } from './acp/virtual-catalog.js'
 import type { AuthenticatedPeerChannel } from './types.js'
 import { CodexRemoteDomain } from './codex/domain.js'
 import { AcpGateway, StdioAcpAdapter } from './acp.js'
-import { execFileSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
 import type { CodexPeerBridge, PublishCodexFrame } from './codex/peer-bridge.js'
 import { AcpRemoteGateway } from './acp/gateway.js'
 import { AcpWorkspaceStore } from './acp/workspace-store.js'
@@ -387,21 +385,16 @@ export class HostPluginRuntime {
     this.identity = await this.identities.loadOrCreate(this.config.deviceName)
     this.serverApi?.bindIdentity(this.identity)
     await this.serverApi?.loadStoredPolicy()
+    if (this.closed) return
     this.logger.info('host identity ready', {
       deviceId: shortId(this.identity.deviceId),
       fingerprint: this.identity.fingerprint,
       server: this.config.serverUrl ?? 'not configured',
     })
-    const timedOut = await waitForStartupGrace(this.codex.start(), this.codexStartupGraceMs)
-    if (timedOut) {
-      this.logger.info('Codex initialization continuing in background after startup grace')
-    }
-    void this.acp.start().catch(() => {
-      this.logger.warn('ACP background initialization failed', { code: 'ACP_START_FAILED' })
-    })
     let attentionHarnessVersion = this.harnessVersion
     if (this.serverApi !== undefined) {
       this.harnessVersion = await this.readHarnessVersion()
+      if (this.closed) return
       attentionHarnessVersion = this.harnessVersion
       this.serverApi.setHarnessVersion(this.harnessVersion)
       this.initializePairing()
@@ -416,9 +409,24 @@ export class HostPluginRuntime {
       }
     } else if (this.localGateway?.supportsCarrier === true && attentionHarnessVersion === undefined) {
       attentionHarnessVersion = await readHarnessDistributionVersion()
+      if (this.closed) return
     }
     this.attention.start(attentionHarnessVersion)
     this.attention.startBotFeed()
+    const timedOut = await waitForStartupGrace(() => this.codex.start(), this.codexStartupGraceMs)
+    if (timedOut && !this.closed) {
+      this.logger.info('Codex initialization continuing in background after startup grace')
+    }
+    if (this.closed) return
+    void Promise.resolve()
+      .then(() => {
+        if (!this.closed) return this.acp.start()
+      })
+      .catch(() => {
+        if (!this.closed) {
+          this.logger.warn('ACP background initialization failed', { code: 'ACP_START_FAILED' })
+        }
+      })
   }
 
   attentionTracker(): HostAttentionTracker {
@@ -843,15 +851,6 @@ export class HostPluginRuntime {
     return types
   }
 
-  private acpAvailable(command: string): boolean {
-    if (command === 'opencode') {
-      try {
-        if (existsSync('/usr/local/bin/opencode') || existsSync('/var/lib/dsh/.opencode/bin/opencode')) return true
-      } catch {}
-    }
-    try { execFileSync(process.platform === 'win32' ? 'where' : 'which', [command], { stdio: 'ignore', windowsHide: true }); return true } catch { return false }
-  }
-
   private requireLocalCodexPeer(): CodexPeerBridge {
     if (!this.codex.isAvailable()) {
       throw new RpcError('CODEX_UNAVAILABLE', 'Local CodeX is disabled or unavailable on this Host.')
@@ -893,13 +892,27 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-async function waitForStartupGrace(promise: Promise<void>, graceMs: number): Promise<boolean> {
+async function waitForStartupGrace(start: () => Promise<void>, graceMs: number): Promise<boolean> {
   if (graceMs <= 0) {
-    void promise.catch(() => undefined)
+    void Promise.resolve().then(start).catch(() => undefined)
     return true
   }
   let settledByTimer = false
   let timer: ReturnType<typeof setTimeout> | undefined
+  const timerPromise = new Promise<boolean>(resolve => {
+    timer = setTimeout(() => {
+      settledByTimer = true
+      resolve(true)
+    }, graceMs)
+    timer.unref?.()
+  })
+  let promise: Promise<void>
+  try {
+    promise = start()
+  } catch (error) {
+    if (timer !== undefined) clearTimeout(timer)
+    throw error
+  }
   const guarded = promise.then(
     () => false,
     error => {
@@ -908,16 +921,7 @@ async function waitForStartupGrace(promise: Promise<void>, graceMs: number): Pro
     },
   )
   try {
-    return await Promise.race([
-      guarded,
-      new Promise<boolean>(resolve => {
-        timer = setTimeout(() => {
-          settledByTimer = true
-          resolve(true)
-        }, graceMs)
-        timer.unref?.()
-      }),
-    ])
+    return await Promise.race([guarded, timerPromise])
   } finally {
     if (timer !== undefined) clearTimeout(timer)
   }

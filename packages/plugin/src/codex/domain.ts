@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { accessSync, constants, existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
-import { readdir, realpath, stat } from 'node:fs/promises'
+import { access, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, isAbsolute, join, relative, resolve } from 'node:path'
 import { deriveCodexCwdWorkspaces } from '@dsh-remote/client-core'
@@ -903,8 +903,10 @@ export class CodexRemoteDomain {
   }
 
   private async launchAppServer(generation = this.lifecycleGeneration): Promise<void> {
+    const candidates = await codexBinaryCandidatesAsync(this.config.binary)
+    if (this.closed || generation !== this.lifecycleGeneration) return
     let lastError: unknown
-    for (const binary of codexBinaryCandidates(this.config.binary)) {
+    for (const binary of candidates) {
       if (this.closed || generation !== this.lifecycleGeneration) return
       try {
         await this.launchAppServerCandidate(binary, generation)
@@ -2336,6 +2338,26 @@ export function codexBinaryCandidates(
   return [configured]
 }
 
+/**
+ * Asynchronous counterpart to `codexBinaryCandidates()` for Host startup so
+ * Windows/macOS filesystem discovery does not block the event loop.
+ */
+export async function codexBinaryCandidatesAsync(
+  configured: string,
+  hostPlatform: NodeJS.Platform = process.platform,
+  userHome: string = homedir(),
+): Promise<string[]> {
+  if (configured !== 'codex') return [configured]
+
+  if (hostPlatform === 'darwin') return macOSCodexBinaryCandidatesAsync(userHome)
+
+  if (hostPlatform === 'win32') {
+    return [...new Set([...await windowsBundledCodexCandidatesAsync(userHome), configured])]
+  }
+
+  return [configured]
+}
+
 function macOSCodexBinaryCandidates(userHome: string): string[] {
   const bundledCandidates = [
     '/Applications/ChatGPT.app',
@@ -2381,6 +2403,58 @@ function windowsBundledCodexCandidates(userHome: string): string[] {
         try { return { candidate, mtime: statSync(candidate).mtimeMs } }
         catch { return { candidate, mtime: 0 } }
       })
+      .sort((left, right) => right.mtime - left.mtime)
+      .map(entry => entry.candidate)
+  } catch {
+    return []
+  }
+}
+
+async function macOSCodexBinaryCandidatesAsync(userHome: string): Promise<string[]> {
+  const bundledCandidates: string[] = []
+  for (const chatGptApp of ['/Applications/ChatGPT.app', join(userHome, 'Applications', 'ChatGPT.app')]) {
+    const codexCli = join(chatGptApp, 'Contents', 'Resources', 'codex-cli')
+    try {
+      const manifest = JSON.parse(await readFile(join(codexCli, 'codex-package.json'), 'utf8')) as unknown
+      if (!isRecord(manifest) || typeof manifest.entrypoint !== 'string' || manifest.entrypoint.length === 0) {
+        continue
+      }
+      const candidate = join(codexCli, manifest.entrypoint)
+      await access(candidate, constants.X_OK)
+      bundledCandidates.push(candidate)
+    } catch {
+      // Ignore absent or unreadable ChatGPT desktop bundles.
+    }
+  }
+
+  return [...new Set([
+    ...bundledCandidates,
+    '/Applications/ChatGPT.app/Contents/Resources/codex',
+    join(userHome, 'Applications', 'ChatGPT.app', 'Contents', 'Resources', 'codex'),
+    'codex',
+  ])]
+}
+
+async function windowsBundledCodexCandidatesAsync(userHome: string): Promise<string[]> {
+  const localAppData = process.env.LOCALAPPDATA ?? join(userHome, 'AppData', 'Local')
+  const binRoot = join(localAppData, 'OpenAI', 'Codex', 'bin')
+  try {
+    const entries = await readdir(binRoot, { withFileTypes: true })
+    const candidates = await Promise.all(
+      entries
+        .filter(entry => entry.isDirectory())
+        .map(async entry => {
+          const candidate = join(binRoot, entry.name, 'codex.exe')
+          try {
+            const info = await stat(candidate)
+            return info.isFile() ? { candidate, mtime: info.mtimeMs } : undefined
+          } catch {
+            return undefined
+          }
+        }),
+    )
+    return candidates
+      .filter((entry): entry is { candidate: string; mtime: number } => entry !== undefined)
       .sort((left, right) => right.mtime - left.mtime)
       .map(entry => entry.candidate)
   } catch {

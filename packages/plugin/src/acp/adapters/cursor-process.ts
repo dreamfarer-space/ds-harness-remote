@@ -7,7 +7,7 @@ import {
 } from './auth-diagnostics.js'
 import { AcpSessionModelState } from './session-models.js'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
-import { spawnCommand } from '../windows-spawn.js'
+import { spawnCommandAsync } from '../windows-spawn.js'
 import { Buffer } from 'node:buffer'
 import { AcpStdioJsonRpcChannel } from './stdio-jsonrpc.js'
 import type { SafeLogger } from '../../logging.js'
@@ -37,7 +37,9 @@ export interface CursorAcpRequest {
 export type CursorAcpInbound = CursorAcpNotification | CursorAcpRequest
 export type CursorAcpInboundHandler = (message: CursorAcpInbound) => void
 export type CursorAcpUnavailableHandler = (code: string) => void
-export type SpawnCursorAcp = (binary: string) => ChildProcessWithoutNullStreams
+export type SpawnCursorAcp = (
+  binary: string,
+) => ChildProcessWithoutNullStreams | Promise<ChildProcessWithoutNullStreams>
 
 /** Backends that reuse this stdio client and must keep their own failure vocabulary. */
 export type AcpAdapterBackend = string
@@ -124,6 +126,8 @@ export class CursorAcpClient implements CursorAcpLike {
   private closed = false
   private failureNotified = false
   private startPromise?: Promise<void>
+  private readonly startupAbort = new AbortController()
+  private pendingTermination?: Promise<void>
   private readonly modelStates = new Map<string, AcpSessionModelState>()
   private readonly modelBusy = new Set<string>()
   protected isSessionBusy(sessionId: string): boolean {
@@ -180,12 +184,7 @@ export class CursorAcpClient implements CursorAcpLike {
   constructor(
     private readonly binary: string,
     private readonly logger?: SafeLogger,
-    private readonly spawnAcp: SpawnCursorAcp = binary => spawnCommand(binary, options.args ?? ['acp'], {
-      cwd: options.cwd,
-      stdio: ['pipe', 'pipe', 'pipe'],
-      windowsHide: true,
-      env: process.env,
-    }),
+    private readonly spawnAcp?: SpawnCursorAcp,
     private readonly options: CursorAcpOptions = {},
   ) {}
 
@@ -295,27 +294,49 @@ export class CursorAcpClient implements CursorAcpLike {
   }
 
   async close(): Promise<void> {
-    if (this.closed) return
-    this.closed = true
-    this.ready = false
-    this.modelStates.clear()
-    this.sessionCommands.clear()
-    this.rpc.failPending(new CursorAcpError(this.code('CLOSED'), `${this.adapterLabel} ACP was closed.`))
-    const child = this.process
-    this.process = undefined
-    if (child === undefined || child.exitCode !== null || child.killed) return
-    await new Promise<void>(resolve => {
-      const timer = setTimeout(() => {
-        child.kill('SIGKILL')
-        resolve()
-      }, 2_000)
-      timer.unref?.()
-      child.once('exit', () => {
+    if (!this.closed) {
+      this.closed = true
+      this.startupAbort.abort()
+      this.ready = false
+      this.modelStates.clear()
+      this.sessionCommands.clear()
+      this.rpc.failPending(new CursorAcpError(this.code('CLOSED'), `${this.adapterLabel} ACP was closed.`))
+      const child = this.process
+      this.process = undefined
+      await this.terminateChild(child)
+    }
+    if (this.startPromise) {
+      await this.startPromise.catch(() => undefined)
+    }
+    await this.pendingTermination
+  }
+
+  private terminateChild(child: ChildProcessWithoutNullStreams | undefined): Promise<void> {
+    if (child === undefined || child.exitCode !== null || child.signalCode != null || child.killed) {
+      return Promise.resolve()
+    }
+    const termination = new Promise<void>(resolve => {
+      let finished = false
+      const finish = () => {
+        if (finished) return
+        finished = true
         clearTimeout(timer)
         resolve()
-      })
-      child.kill('SIGTERM')
+      }
+      const timer = setTimeout(() => {
+        try { child.kill('SIGKILL') } catch { /* ignore already exited */ }
+        finish()
+      }, 2_000)
+      timer.unref?.()
+      child.once('exit', finish)
+      try {
+        child.kill('SIGTERM')
+      } catch {
+        finish()
+      }
     })
+    this.pendingTermination = termination
+    return termination
   }
 
   private async startOnce(): Promise<void> {
@@ -325,11 +346,28 @@ export class CursorAcpClient implements CursorAcpLike {
     this.failureNotified = false
     let child: ChildProcessWithoutNullStreams
     try {
-      child = this.spawnAcp(this.binary)
+      const spawned = this.spawnAcp
+        ? this.spawnAcp(this.binary)
+        : spawnCommandAsync(this.binary, this.options.args ?? ['acp'], {
+            cwd: this.options.cwd,
+            stdio: ['pipe', 'pipe', 'pipe'],
+            windowsHide: true,
+            env: process.env,
+          }, { signal: this.startupAbort.signal })
+      child = typeof (spawned as PromiseLike<ChildProcessWithoutNullStreams>).then === 'function'
+        ? await spawned
+        : spawned as ChildProcessWithoutNullStreams
     } catch (error) {
+      if (this.closed) {
+        throw new CursorAcpError(this.code('CLOSED'), `${this.adapterLabel} ACP was closed.`)
+      }
       const cause = error instanceof Error ? error : new Error(String(error))
       this.handleProcessFailure(this.code('BINARY_UNAVAILABLE'), cause)
       throw new CursorAcpError(this.code('BINARY_UNAVAILABLE'), `${this.adapterLabel} ACP communication failed.`, { cause })
+    }
+    if (this.closed) {
+      await this.terminateChild(child)
+      throw new CursorAcpError(this.code('CLOSED'), `${this.adapterLabel} ACP was closed.`)
     }
     this.process = child
     this.rpc.resetBuffer()
