@@ -4,8 +4,9 @@ const limit = 500
 const allowed = new Set(['attempt', 'forceRelay', 'phase', 'reason', 'closeCode', 'transport',
   'connectionState', 'iceConnectionState', 'localCandidates', 'remoteCandidates',
   'protocol', 'localCandidateType', 'remoteCandidateType', 'status', 'durationMs', 'method', 'request', 'stage', 'errorName', 'lane',
-  'listed', 'resolved', 'unpinned', 'keyMismatch', 'lookupFailed', 'missingTrusted', 'from', 'to', 'outcome', 'relaySentBytes', 'relayReceivedBytes'])
-const safeWords = new Set(['auto', 'lan', 'p2p', 'turn', 'relay', 'starting', 'secure', 'ready', 'failed',
+  'listed', 'resolved', 'unpinned', 'keyMismatch', 'lookupFailed', 'missingTrusted', 'from', 'to', 'outcome', 'relaySentBytes', 'relayReceivedBytes',
+  'turnConfigured', 'turnServerCount', 'stunServerCount', 'iceTransportPolicy', 'timeoutMs'])
+const safeWords = new Set(['auto', 'all', 'lan', 'p2p', 'turn', 'relay', 'starting', 'secure', 'ready', 'failed',
   'closed', 'new', 'connecting', 'connected', 'disconnected', 'checking', 'completed',
   'gathering', 'complete', 'host', 'srflx', 'prflx', 'GET', 'POST', 'PATCH', 'DELETE',
   'tcp', 'udp', 'reassembly', 'message-handler', 'control-closed', 'webrtc-closed', 'timeout', 'network', 'control-close', 'control-error', 'invalid-control-frame',
@@ -39,7 +40,7 @@ export function subscribeConnectionLog(listener: ConnectionLogListener): () => v
 
 export function connectionLog(
   event: 'connect' | 'handshake' | 'disconnect' | 'fallback' | 'selected-path' | 'stream-failed'
-    | 'health-failed' | 'secure-send-failed' | 'secure-receive-failed' | 'http' | 'devices' | 'transport-upgrade',
+    | 'health-failed' | 'secure-send-failed' | 'secure-receive-failed' | 'http' | 'devices' | 'transport-upgrade' | 'turn-attempt',
   fields: Record<string, unknown> = {},
 ): void {
   const safe = Object.fromEntries(Object.entries(fields).filter(([key]) => allowed.has(key)).map(([key, value]) => [key, safeValue(value)]))

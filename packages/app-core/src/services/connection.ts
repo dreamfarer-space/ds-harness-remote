@@ -167,12 +167,13 @@ export class AndroidRemoteConnection {
         ? ['relay']
         : options.preferredTransports ?? ['lan', 'p2p', 'turn', 'relay'],
       // TURN-only attempts may need extra time for relay allocation and TCP
-      // fallback. Keep automatic hole punching on its shorter mobile budget.
-      negotiateTimeoutMs: !options.forceRelay
+      // fallback. Automatic routing omits a local override so AdaptiveTransport
+      // honors the server-provided webrtcFallbackTimeoutMs (clamped 2s-12s).
+      ...(!options.forceRelay
         && options.preferredTransports?.includes('turn')
         && !options.preferredTransports.some(transport => transport === 'lan' || transport === 'p2p')
-        ? 12_000
-        : 6_000,
+        ? { negotiateTimeoutMs: 12_000 }
+        : {}),
       iceServersTimeoutMs: 5_000,
       fetchIceServers: options.fetchIceServers,
       onDisconnect: event => {
@@ -191,14 +192,32 @@ export class AndroidRemoteConnection {
         webRtcFallback = true
         options.onWebRtcFallback?.()
         // Do not include credentials, SDP, prompts, or tunnel payloads.
-        connectionLog('fallback', { reason: connectionFailure(error),
+        connectionLog('fallback', {
+          reason: connectionFailure(error),
           connectionState: diagnostics?.connectionState,
           iceConnectionState: diagnostics?.iceConnectionState,
           localCandidates: diagnostics?.localCandidates.byType,
           remoteCandidates: diagnostics?.remoteCandidates.byType,
+          ...(diagnostics?.turnAttempt === undefined ? {} : {
+            turnConfigured: diagnostics.turnAttempt.configured,
+            turnServerCount: diagnostics.turnAttempt.turnServerCount,
+            stunServerCount: diagnostics.turnAttempt.stunServerCount,
+            iceTransportPolicy: diagnostics.turnAttempt.iceTransportPolicy,
+            timeoutMs: diagnostics.turnAttempt.timeoutMs,
+          }),
         })
       },
       onWebRtcDiagnostic: event => {
+        if (event.type === 'turn-attempt') {
+          connectionLog('turn-attempt', {
+            turnConfigured: event.turnAttempt.configured,
+            turnServerCount: event.turnAttempt.turnServerCount,
+            stunServerCount: event.turnAttempt.stunServerCount,
+            iceTransportPolicy: event.turnAttempt.iceTransportPolicy,
+            timeoutMs: event.turnAttempt.timeoutMs,
+          })
+          return
+        }
         if (event.type !== 'selected-path') return
         // Selected-path telemetry contains candidate types and address scopes,
         // never the candidate IPs, SDP, credentials, or tunnel payloads.

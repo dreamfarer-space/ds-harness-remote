@@ -1,6 +1,6 @@
 import { ControlLease } from '@dsh-remote/webrtc'
 import { runScenarios, scenarioName } from '../../../scripts/test-scenarios.mjs'
-import { NoiseIkSession, createNoisePrologue, generateKeyPair, toBase64Url } from '@dsh-remote/crypto'
+import { NoiseIkSession, createNoisePrologue, fromBase64Url, generateKeyPair, toBase64Url } from '@dsh-remote/crypto'
 import { createControlFrame, createRpcRequest, decodeMessage, encodeMessage, type RemoteMessage } from '@dsh-remote/protocol'
 import { describe, expect, it, vi } from 'vitest'
 import type { ConnectionController } from '../src/connection-controller.js'
@@ -2738,5 +2738,180 @@ it('does not send connection.lease.request on a reconnecting Host socket before 
   } finally {
     initiator.destroy()
     await server.stop()
+  }
+})
+
+it('demotes active LAN, P2P, and TURN WebRTC tunnels to Relay without dropping the authenticated Noise session', async () => {
+  const modes = [
+    { name: 'lan', transport: 'lan' as const, mode: 'LAN' as const },
+    { name: 'p2p', transport: 'p2p' as const, mode: 'P2P' as const },
+    { name: 'turn', transport: 'turn' as const, mode: 'TURN' as const },
+  ]
+  for (const scenario of modes) {
+    const sockets: FakeWebSocket[] = []
+    const hostKeys = generateKeyPair(new Uint8Array(32).fill(41))
+    const clientKeys = generateKeyPair(new Uint8Array(32).fill(42))
+    const closeConnection = vi.fn(async () => true)
+    const receivedFromClient: RemoteMessage[] = []
+    let registeredChannel: AuthenticatedPeerChannel | undefined
+    const connections = {
+      closeConnection,
+      accept: vi.fn(async (channel: AuthenticatedPeerChannel) => {
+        registeredChannel = channel
+        channel.onMessage(message => receivedFromClient.push(message))
+      }),
+      close: vi.fn(async () => undefined),
+    } as unknown as ConnectionController
+    const server = new HostServerConnection(
+      { ...config(), forceRelay: false },
+      { schemaVersion: 1, deviceId: 'host-demote', name: 'Host', fingerprint: 'HOST', ...hostKeys },
+      { trustedPeer: vi.fn() } as unknown as IdentityStore,
+      {
+        baseUrl: 'https://dsh.r2049.cn',
+        forgetHostGateway: async () => {},
+        discoverHostGateway: async () => undefined,
+        authenticate: vi.fn(async () => ({ accessToken: 'access-token' })),
+      } as unknown as HostServerApi,
+      connections,
+      logger(),
+      () => { const ws = new FakeWebSocket(); sockets.push(ws); return ws },
+      async () => undefined,
+    )
+    const connectionId = `conn-demote-${scenario.name}`
+    const prologue = createNoisePrologue(connectionId, 'host-demote', 'client-demote')
+    const responder = new NoiseIkSession({
+      role: 'responder',
+      localPrivateKey: hostKeys.privateKey,
+      localPublicKey: hostKeys.publicKey,
+      remotePublicKey: clientKeys.publicKey,
+      prologue,
+    })
+    const initiator = new NoiseIkSession({
+      role: 'initiator',
+      localPrivateKey: clientKeys.privateKey,
+      localPublicKey: clientKeys.publicKey,
+      remotePublicKey: hostKeys.publicKey,
+      prologue,
+    })
+    try {
+      server.start()
+      await vi.waitFor(() => expect(sockets).toHaveLength(1))
+      const socket = sockets[0]!
+      socket.open()
+      socket.receive(createControlFrame('hello.ack', {
+        ...helloAck(`control-demote-${scenario.name}`),
+        capabilities: ['transport.lan', 'transport.p2p', 'transport.turn', 'transport.relay'],
+      }))
+      await vi.waitFor(() => expect(server.isOnline()).toBe(true))
+
+      const rtcCloseHandlers = new Set<(error?: Error) => void>()
+      const rtcSent: Uint8Array[] = []
+      const rtc = {
+        send: vi.fn(async (data: Uint8Array) => { rtcSent.push(data) }),
+        close: vi.fn(async () => undefined),
+        onMessage: vi.fn(() => () => undefined),
+        onClose: vi.fn((cb: (error?: Error) => void) => {
+          rtcCloseHandlers.add(cb)
+          return () => rtcCloseHandlers.delete(cb)
+        }),
+        onError: vi.fn(() => () => undefined),
+        getStats: vi.fn(() => ({ connected: true, mode: scenario.mode })),
+        diagnostics: vi.fn(() => ({ iceConnectionState: 'connected', iceGatheringState: 'complete', connectionState: 'connected' })),
+      }
+      const internals = server as unknown as {
+        tunnels: Map<string, {
+          connectionId: string
+          transport: string
+          rtc?: unknown
+          demoteAttemptId?: string
+        }>
+        completeHandshake(tunnel: unknown, payload: unknown): Promise<void>
+        handleRtcFailed(tunnel: unknown, rtc: unknown, error: Error): Promise<void>
+      }
+      const tunnel: {
+        connectionId: string
+        membershipId: string
+        peer: { deviceId: string; publicKey: string }
+        noise: NoiseIkSession
+        rtc: typeof rtc | undefined
+        transport: 'lan' | 'p2p' | 'turn' | 'relay'
+        transportMode: 'LAN' | 'P2P' | 'TURN' | undefined
+        preferredTransports: string[]
+        relayCounter: number
+        demoteAttemptId?: string
+      } = {
+        connectionId,
+        membershipId: 'mem-demote',
+        peer: { deviceId: 'client-demote', publicKey: clientKeys.publicKey },
+        noise: responder,
+        rtc,
+        transport: scenario.transport,
+        transportMode: scenario.mode,
+        preferredTransports: ['lan', 'p2p', 'turn', 'relay'],
+        relayCounter: 0,
+      }
+      internals.tunnels.set(connectionId, tunnel)
+
+      await internals.completeHandshake(tunnel, {
+        connectionId,
+        targetDeviceId: 'host-demote',
+        step: 1,
+        data: toBase64Url(initiator.writeHandshake()),
+      })
+      const step2 = socket.sent.map(raw => JSON.parse(raw)).find(frame => frame.type === 'secure.handshake')
+      expect(step2).toBeDefined()
+      initiator.readHandshake(fromBase64Url(step2.payload.data))
+      expect(registeredChannel).toBeDefined()
+
+      // Send one encrypted RPC message Host -> Client over WebRTC before failover.
+      await registeredChannel!.send(createRpcRequest('harness.transport.describe', { stage: 'before', mode: scenario.name }))
+      expect(rtcSent).toHaveLength(1)
+      expect(decodeMessage(initiator.decrypt(rtcSent[0]!))).toMatchObject({
+        type: 'rpc.request',
+        payload: { method: 'harness.transport.describe', params: { stage: 'before', mode: scenario.name } },
+      })
+
+      // Kill the active WebRTC channel; Host must demote live to Relay without dropping the peer.
+      await internals.handleRtcFailed(tunnel, rtc, new Error('data channel closed'))
+      expect(closeConnection).not.toHaveBeenCalled()
+      expect(internals.tunnels.has(connectionId)).toBe(true)
+      expect(tunnel.transport).toBe('relay')
+      expect(tunnel.rtc).toBeUndefined()
+      const selectedRelay = socket.sent
+        .map(raw => JSON.parse(raw) as { type?: string; payload?: Record<string, unknown> })
+        .find(frame => frame.type === 'transport.selected' && frame.payload?.transport === 'relay')
+      expect(selectedRelay?.payload).toMatchObject({ connectionId, transport: 'relay' })
+
+      // Host sends next encrypted RPC frame -> must go over Relay with preserved Noise counter.
+      await registeredChannel!.send(createRpcRequest('harness.transport.describe', { stage: 'after', mode: scenario.name }))
+      const relayFrames = socket.sent
+        .map(raw => JSON.parse(raw) as { type?: string; payload?: { connectionId?: string; targetDeviceId?: string; ciphertext?: string } })
+        .filter(frame => frame.type === 'relay')
+      const relayFrame = relayFrames[relayFrames.length - 1]
+      expect(relayFrame?.payload).toMatchObject({ connectionId, targetDeviceId: 'client-demote' })
+      const decryptedAfter = decodeMessage(initiator.decrypt(fromBase64Url(relayFrame!.payload!.ciphertext!)))
+      expect(decryptedAfter).toMatchObject({
+        type: 'rpc.request',
+        payload: { method: 'harness.transport.describe', params: { stage: 'after', mode: scenario.name } },
+      })
+
+      // Client sends encrypted Relay RPC frame -> Host decrypts cleanly and drains the demoted RTC leg.
+      const clientCipher = initiator.encrypt(encodeMessage(createRpcRequest('harness.transport.describe', { stage: 'client-after', ok: true })))
+      socket.receive(createControlFrame('relay', {
+        connectionId,
+        targetDeviceId: 'host-demote',
+        counter: 0,
+        ciphertext: toBase64Url(clientCipher),
+      }))
+      await vi.waitFor(() => expect(receivedFromClient).toHaveLength(1))
+      expect(receivedFromClient[0]).toMatchObject({
+        type: 'rpc.request',
+        payload: { method: 'harness.transport.describe', params: { stage: 'client-after', ok: true } },
+      })
+      expect(tunnel.demoteAttemptId).toBeUndefined()
+    } finally {
+      initiator.destroy()
+      await server.stop()
+    }
   }
 })

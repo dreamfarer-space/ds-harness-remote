@@ -92,6 +92,8 @@ interface PendingTunnel {
   transportMode?: 'LAN' | 'P2P' | 'TURN'
   rtc?: RtcDataChannelTransport
   drainingRtcs?: Set<RtcDataChannelTransport>
+  demoteAttemptId?: string
+  demotingToRelay?: Promise<boolean>
   channel?: ServerNoiseChannel
   pendingHandshake?: SecureHandshakePayload
   /** ICE candidates that arrived while the offer handler was still preparing the RTC backend. */
@@ -854,7 +856,7 @@ export class HostServerConnection {
       ? tunnel.transportMode ?? (tunnel.transport === 'turn' ? 'TURN' : tunnel.transport === 'lan' ? 'LAN' : 'P2P')
       : 'Relay'
     const transmit = viaWebRtc
-      ? (ciphertext: Uint8Array) => tunnel.rtc!.send(ciphertext)
+      ? (ciphertext: Uint8Array) => this.sendViaRtcOrDemote(tunnel, tunnel.rtc!, ciphertext)
       : (ciphertext: Uint8Array) => this.sendRelay(tunnel, ciphertext)
     const channel: ServerNoiseChannel = new ServerNoiseChannel(tunnel, transmit, async () => {
       // The connection controller may close the channel directly. If it still
@@ -910,12 +912,12 @@ export class HostServerConnection {
         tunnel.transportMode = upgradedMode
         rtc.onClose(() => {
           if (this.tunnels.get(tunnel.connectionId) === tunnel && tunnel.rtc === rtc) {
-            void this.dropTunnel(tunnel.connectionId, 'CONNECTION_FAILED')
+            void this.handleRtcFailed(tunnel, rtc, new Error('Upgraded WebRTC data channel closed.'))
           }
         })
-        rtc.onError(() => {
+        rtc.onError(error => {
           if (this.tunnels.get(tunnel.connectionId) === tunnel && tunnel.rtc === rtc) {
-            void this.dropTunnel(tunnel.connectionId, 'CONNECTION_FAILED')
+            void this.handleRtcFailed(tunnel, rtc, error instanceof Error ? error : new Error('Upgraded WebRTC data channel failed.'))
           }
         })
         if (drainingRtc !== undefined) {
@@ -935,7 +937,8 @@ export class HostServerConnection {
         const endCounter = drainingRtc !== undefined
           ? await channel.upgradeTransport(
               upgradedMode,
-              (counter: number, ciphertext: Uint8Array) => rtc.send(wrapUpgradedTransportFrame(counter, ciphertext)),
+              (counter: number, ciphertext: Uint8Array) =>
+                this.sendViaRtcOrDemote(tunnel, rtc, wrapUpgradedTransportFrame(counter, ciphertext), ciphertext, counter),
               drainingRtc,
               attemptId,
               (stale: RtcDataChannelTransport) => {
@@ -948,7 +951,8 @@ export class HostServerConnection {
             )
           : await channel.upgradeTransport(
               upgradedMode,
-              (counter: number, ciphertext: Uint8Array) => rtc.send(wrapUpgradedTransportFrame(counter, ciphertext)),
+              (counter: number, ciphertext: Uint8Array) =>
+                this.sendViaRtcOrDemote(tunnel, rtc, wrapUpgradedTransportFrame(counter, ciphertext), ciphertext, counter),
               drainingDataSocket,
               attemptId,
               drainingDataSocket === undefined
@@ -1025,6 +1029,10 @@ export class HostServerConnection {
       return
     }
     try {
+      if (tunnel.demoteAttemptId !== undefined) {
+        const drained = tunnel.channel.confirmPreviousLegDrain(tunnel.demoteAttemptId, payload.counter)
+        if (drained) tunnel.demoteAttemptId = undefined
+      }
       tunnel.channel.receive(payload.counter, fromBase64Url(payload.ciphertext))
     } catch (error) {
       await tunnel.channel.close()
@@ -1134,6 +1142,23 @@ export class HostServerConnection {
       return
     }
     if (tunnel.channel !== undefined) {
+      // Allow live demotion from an active WebRTC path to Relay when the Client
+      // signals Relay failover; never allow late control frames to escalate or
+      // switch onto an unverified WebRTC path.
+      if (payload.transport === 'relay'
+        && (tunnel.transport === 'lan' || tunnel.transport === 'p2p' || tunnel.transport === 'turn')
+        && tunnel.rtc !== undefined) {
+        const demoted = await this.demoteWebRtcToRelay(
+          tunnel,
+          tunnel.rtc,
+          new Error('Client demoted active WebRTC channel to Relay.'),
+          { notifyPeer: false },
+        )
+        if (!demoted) {
+          await this.dropTunnel(tunnel.connectionId, 'CONNECTION_FAILED')
+        }
+        return
+      }
       // Selection is immutable once Noise has bound the business channel to a
       // data plane. Late duplicate control frames must not switch it beneath
       // an authenticated connection.
@@ -1267,16 +1292,88 @@ export class HostServerConnection {
     })
   }
 
-  private async handleRtcFailed(
+  private async sendViaRtcOrDemote(
+    tunnel: PendingTunnel,
+    rtc: RtcDataChannelTransport,
+    wireFrame: Uint8Array,
+    rawCiphertext: Uint8Array = wireFrame,
+    explicitCounter?: number,
+  ): Promise<void> {
+    try {
+      await rtc.send(wireFrame)
+    } catch (error) {
+      if (this.tunnels.get(tunnel.connectionId) === tunnel && tunnel.rtc === rtc) {
+        const demoted = await this.demoteWebRtcToRelay(tunnel, rtc, asError(error))
+        if (demoted) {
+          await this.sendRelay(tunnel, rawCiphertext, explicitCounter)
+          return
+        }
+      }
+      throw error
+    }
+  }
+
+  private async demoteWebRtcToRelay(
     tunnel: PendingTunnel,
     rtc: RtcDataChannelTransport,
     error: Error,
-  ): Promise<void> {
-    if (this.tunnels.get(tunnel.connectionId) !== tunnel || tunnel.rtc !== rtc) return
+    options: { notifyPeer?: boolean } = {},
+  ): Promise<boolean> {
+    if (tunnel.demotingToRelay !== undefined) return tunnel.demotingToRelay
+    if (this.tunnels.get(tunnel.connectionId) !== tunnel || tunnel.rtc !== rtc || tunnel.channel === undefined) {
+      return false
+    }
+    if (!this.negotiatedCapabilities.includes('transport.relay')
+      || !tunnel.preferredTransports?.includes('relay')
+      || this.socket?.readyState !== 1) {
+      return false
+    }
+    const channel = tunnel.channel
+    const previousMode = tunnel.transportMode
+      ?? (tunnel.transport === 'turn' ? 'TURN' : tunnel.transport === 'lan' ? 'LAN' : 'P2P')
     const diagnostics = rtcDiagnostics(rtc)
-    if (tunnel.transport === 'lan' || tunnel.transport === 'p2p' || tunnel.transport === 'turn') {
-      this.logger.warn('webrtc data channel failed; disconnecting peer', {
+    const attemptId = `demote-${tunnel.connectionId}-${Date.now()}`
+    tunnel.rtc = undefined
+    tunnel.transport = 'relay'
+    tunnel.transportMode = undefined
+    tunnel.demoteAttemptId = attemptId
+    tunnel.drainingRtcs ??= new Set()
+    tunnel.drainingRtcs.add(rtc)
+
+    let unsubscribeDrainingClose: (() => void) | undefined
+    unsubscribeDrainingClose = rtc.onClose(() => {
+      unsubscribeDrainingClose?.()
+      unsubscribeDrainingClose = undefined
+      tunnel.drainingRtcs?.delete(rtc)
+      if (tunnel.demoteAttemptId === attemptId) tunnel.demoteAttemptId = undefined
+      channel.releaseDrainingLeg(rtc)
+      void rtc.close().catch(() => undefined)
+    })
+
+    const disposeStaleRtc = (stale: RtcDataChannelTransport) => {
+      unsubscribeDrainingClose?.()
+      unsubscribeDrainingClose = undefined
+      tunnel.drainingRtcs?.delete(stale)
+      if (tunnel.demoteAttemptId === attemptId) tunnel.demoteAttemptId = undefined
+      void stale.close().catch(() => undefined)
+    }
+
+    const demoteTask = (async (): Promise<boolean> => {
+      await channel.upgradeTransport(
+        'Relay',
+        (counter: number, ciphertext: Uint8Array) => this.sendRelay(tunnel, ciphertext, counter),
+        rtc,
+        attemptId,
+        disposeStaleRtc,
+      )
+      if (!rtc.getStats().connected) {
+        const drained = channel.confirmPreviousLegDrain(attemptId, Number(tunnel.noise.receivingCounter()))
+        if (drained && tunnel.demoteAttemptId === attemptId) tunnel.demoteAttemptId = undefined
+      }
+      this.logger.warn('webrtc data channel failed; demoting peer to relay', {
         connectionId: shortId(tunnel.connectionId),
+        from: previousMode,
+        to: 'Relay',
         reason: diagnosticReason(error),
       })
       if (diagnostics !== undefined) {
@@ -1285,11 +1382,51 @@ export class HostServerConnection {
           ...webrtcDiagnosticsLogFields(diagnostics),
         })
       }
-      await this.dropTunnel(tunnel.connectionId, 'CONNECTION_FAILED')
-      return
+      if (!await this.attachRelayDataSocket(tunnel)) return false
+      if (this.tunnels.get(tunnel.connectionId) !== tunnel || tunnel.channel !== channel) return false
+      if (options.notifyPeer !== false && this.socket?.readyState === 1) {
+        this.sendTransportSelected(tunnel, 'relay')
+      }
+      return true
+    })()
+
+    tunnel.demotingToRelay = demoteTask
+    try {
+      return await demoteTask
+    } finally {
+      if (tunnel.demotingToRelay === demoteTask) {
+        tunnel.demotingToRelay = undefined
+      }
+    }
+  }
+
+  private async handleRtcFailed(
+    tunnel: PendingTunnel,
+    rtc: RtcDataChannelTransport,
+    error: Error,
+  ): Promise<void> {
+    if (this.tunnels.get(tunnel.connectionId) !== tunnel || tunnel.rtc !== rtc) return
+    const diagnostics = rtcDiagnostics(rtc)
+    if (tunnel.transport === 'lan' || tunnel.transport === 'p2p' || tunnel.transport === 'turn') {
+      if (tunnel.channel !== undefined) {
+        if (await this.demoteWebRtcToRelay(tunnel, rtc, error)) return
+        this.logger.warn('webrtc data channel failed; disconnecting peer', {
+          connectionId: shortId(tunnel.connectionId),
+          reason: diagnosticReason(error),
+        })
+        if (diagnostics !== undefined) {
+          this.logger.debug('webrtc data channel failure diagnostics', {
+            connectionId: shortId(tunnel.connectionId),
+            ...webrtcDiagnosticsLogFields(diagnostics),
+          })
+        }
+        await this.dropTunnel(tunnel.connectionId, 'CONNECTION_FAILED')
+        return
+      }
     }
     tunnel.rtc = undefined
     tunnel.transport = 'relay'
+    tunnel.transportMode = undefined
     await rtc.close()
     this.logger.warn('webrtc negotiation failed; falling back to relay', {
       connectionId: shortId(tunnel.connectionId),
@@ -1378,11 +1515,14 @@ export class HostServerConnection {
     } satisfies TransportSelectedPayload)
   }
 
-  private async sendRelay(tunnel: PendingTunnel, ciphertext: Uint8Array): Promise<void> {
+  private async sendRelay(tunnel: PendingTunnel, ciphertext: Uint8Array, explicitCounter?: number): Promise<void> {
+    if (tunnel.dataSocketOpening !== undefined) {
+      await tunnel.dataSocketOpening
+    }
     if (this.tunnels.get(tunnel.connectionId) !== tunnel || tunnel.channel === undefined) {
       throw new Error('Relay tunnel closed')
     }
-    const counter = Number(tunnel.noise.sendingCounter() - 1n)
+    const counter = explicitCounter ?? Number(tunnel.noise.sendingCounter() - 1n)
     if (!Number.isSafeInteger(counter) || counter < 0) throw new ControlConnectionError('FRAME_TOO_LARGE', 'Noise transport counter overflowed.')
     const socket = tunnel.dataSocket ?? this.socket
     if (socket === undefined) throw new Error('Relay transport closed')
@@ -1718,7 +1858,7 @@ export class ServerNoiseChannel implements AuthenticatedPeerChannel {
   get outboundCounter(): number { return Number(this.tunnel.noise.sendingCounter()) }
 
   async upgradeTransport<T extends object = RtcDataChannelTransport>(
-    nextMode: 'LAN' | 'P2P' | 'TURN',
+    nextMode: 'LAN' | 'P2P' | 'TURN' | 'Relay',
     nextTransmit: (counter: number, ciphertext: Uint8Array) => Promise<void>,
     previousLeg?: T,
     attemptId = '',

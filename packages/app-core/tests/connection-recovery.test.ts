@@ -176,4 +176,57 @@ describe('foreground carrier recovery', () => {
       random.mockRestore()
     }
   })
+
+  it('runs bounded Relay keepalive probes in background while Android foreground service is active and recovers immediately on foreground return', async () => {
+    let keepaliveActive = true
+    recovery = new ForegroundConnectionRecovery(
+      () => state,
+      reconnect,
+      exhausted,
+      { isBackgroundKeepaliveActive: () => keepaliveActive },
+    )
+    recovery.setActive(true)
+    recovery.update()
+
+    // Transition to background while the foreground service is active, then drop offline.
+    recovery.setActive(false)
+    offline()
+
+    // Bounded background probes run at 15s, 30s, and 60s forcing Relay on 'auto'.
+    await vi.advanceTimersByTimeAsync(14_999)
+    expect(reconnect).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(reconnect).toHaveBeenCalledTimes(1)
+    expect(reconnect).toHaveBeenLastCalledWith({ forceRelay: true })
+
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(reconnect).toHaveBeenCalledTimes(2)
+    expect(reconnect).toHaveBeenLastCalledWith({ forceRelay: true })
+
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(reconnect).toHaveBeenCalledTimes(3)
+    expect(reconnect).toHaveBeenLastCalledWith({ forceRelay: true })
+
+    // No further background probes after the bounded 3-probe budget is exhausted.
+    await vi.advanceTimersByTimeAsync(300_000)
+    expect(reconnect).toHaveBeenCalledTimes(3)
+
+    // Returning to foreground immediately triggers 0ms Relay recovery.
+    recovery.setActive(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(reconnect).toHaveBeenCalledTimes(4)
+    expect(reconnect).toHaveBeenLastCalledWith({ forceRelay: true })
+
+    // When the foreground service is NOT active, backgrounding stops probes completely.
+    keepaliveActive = false
+    recovery.setActive(false)
+    await vi.advanceTimersByTimeAsync(300_000)
+    expect(reconnect).toHaveBeenCalledTimes(4)
+
+    // Returning to foreground still triggers immediate 0ms Relay recovery.
+    recovery.setActive(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(reconnect).toHaveBeenCalledTimes(5)
+    expect(reconnect).toHaveBeenLastCalledWith({ forceRelay: true })
+  })
 })

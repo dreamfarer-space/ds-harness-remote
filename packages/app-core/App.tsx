@@ -659,10 +659,19 @@ function AppNavigator() {
       () => { void stopConnectionRecovery() },
     )
     const unsubscribe = useAppStore.subscribe(() => recovery.update())
-    // The native service retains RN timers across Activity pause. Keep bounded
-    // recovery enabled while asleep, using the already running service.
-    recovery.setActive(true)
+    // Keep foreground recovery active while visible; when backgrounded, allow
+    // bounded background keepalive probes while the Android foreground service
+    // is active and re-arm for immediate Relay recovery on foreground return.
+    recovery.setActive(AppState.currentState === 'active' || AppState.currentState === undefined)
+    const appStateSub = AppState.addEventListener('change', nextState => {
+      if (nextState === 'background') {
+        recovery.setActive(false)
+      } else if (nextState === 'active') {
+        recovery.setActive(true)
+      }
+    })
     return () => {
+      appStateSub.remove()
       recovery.setActive(false)
       unsubscribe()
       void stopConnectionRecovery()

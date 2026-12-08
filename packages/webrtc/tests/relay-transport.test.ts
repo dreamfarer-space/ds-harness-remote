@@ -563,7 +563,7 @@ describe('AdaptiveTransport capability negotiation', () => {
         const connecting = transport.connect()
         const socket = FakeWebSocket.latest!
         socket.open()
-        socket.receive(helloAck({ capabilities: rtc === undefined ? ['transport.relay'] : ['transport.p2p', 'transport.relay'] }))
+        socket.receive(helloAck({ capabilities: rtc === undefined ? ['transport.relay'] : ['transport.p2p'] }))
         socket.receive(createControlFrame('connect.accepted', { connectionId: 'connection-1' }))
         if (rtc !== undefined) {
           await vi.waitFor(() => expect(rtc.channel.onopen).toBeTypeOf('function'))
@@ -1187,6 +1187,193 @@ describe('AdaptiveTransport capability negotiation', () => {
         }
       },
     })), cleanupScenario1)
+  })
+
+  it('demotes active LAN, P2P, and TURN WebRTC tunnels to Relay without disconnecting or breaking counter ordering', async () => {
+    await runScenarios([
+      { name: 'LAN', localType: 'host', remoteType: 'host', expectedMode: 'LAN' },
+      { name: 'P2P', localType: 'host', remoteType: 'srflx', expectedMode: 'P2P' },
+      { name: 'TURN', localType: 'relay', remoteType: 'host', expectedMode: 'TURN' },
+    ].map(scenario => ({
+      name: scenario.name,
+      run: async () => {
+        vi.stubGlobal('WebSocket', FakeWebSocket)
+        const closed = vi.fn()
+        const received: Uint8Array[] = []
+        const rtc = stalledRtc()
+        rtc.pc.getStats = async () => [
+          ['lc', { id: 'lc', type: 'local-candidate', candidateType: scenario.localType }],
+          ['rc', { id: 'rc', type: 'remote-candidate', candidateType: scenario.remoteType }],
+          ['cp', { type: 'candidate-pair', selected: true, localCandidateId: 'lc', remoteCandidateId: 'rc' }],
+        ]
+        const transport = createAdaptiveTransport({ rtcFactory: rtc.factory })
+        transport.onClose(closed)
+        transport.onMessage(data => received.push(data))
+        try {
+          const connecting = transport.connect()
+          const socket = FakeWebSocket.latest!
+          socket.open()
+          socket.receive(helloAck({ capabilities: ['transport.lan', 'transport.p2p', 'transport.turn', 'transport.relay'] }))
+          socket.receive(createControlFrame('connect.accepted', { connectionId: 'connection-1' }))
+          await vi.waitFor(() => expect(rtc.channel.onopen).toBeTypeOf('function'))
+          rtc.channel.readyState = 'open'
+          rtc.channel.onopen?.()
+          await connecting
+          expect(transport.getStats().mode).toBe(scenario.expectedMode)
+
+          await transport.send(new Uint8Array([1, 2, 3]))
+          await transport.send(new Uint8Array([4, 5, 6]))
+          expect(rtc.channel.send).toHaveBeenCalledTimes(2)
+
+          // Kill the active WebRTC data channel; transport must demote live to Relay.
+          ;(rtc.channel as unknown as { onclose: () => void }).onclose()
+          await vi.waitFor(() => expect(transport.getStats().mode).toBe('Relay'))
+          expect(closed).not.toHaveBeenCalled()
+          expect(transport.getStats().connected).toBe(true)
+          expect(lastSentPayload(socket, 'transport.selected')).toMatchObject({
+            connectionId: 'connection-1',
+            transport: 'relay',
+          })
+
+          // Next frame must continue monotonically at counter === 2 over Relay.
+          await transport.send(new Uint8Array([7, 8, 9]))
+          expect(lastSentPayload(socket, 'relay')).toMatchObject({
+            connectionId: 'connection-1',
+            targetDeviceId: 'host-1',
+            counter: 2,
+            ciphertext: Buffer.from(new Uint8Array([7, 8, 9])).toString('base64url'),
+          })
+
+          // Inbound Relay frames continue to be delivered to the existing session.
+          socket.receive(createControlFrame('relay', {
+            connectionId: 'connection-1',
+            targetDeviceId: 'client-1',
+            counter: 0,
+            ciphertext: Buffer.from(new Uint8Array([9, 9])).toString('base64url'),
+          }))
+          expect(received).toEqual([new Uint8Array([9, 9])])
+        } finally {
+          await transport.close()
+        }
+      },
+    })), cleanupScenario1)
+  })
+
+  it('recovers mid-send WebRTC DataChannel failure and peer-initiated Relay demotion cleanly', async () => {
+    await runScenarios(['mid-send-failure', 'peer-selected-relay'].map(mode => ({
+      name: mode,
+      run: async () => {
+        vi.stubGlobal('WebSocket', FakeWebSocket)
+        const closed = vi.fn()
+        const rtc = stalledRtc()
+        const transport = createAdaptiveTransport({ rtcFactory: rtc.factory })
+        transport.onClose(closed)
+        try {
+          const connecting = transport.connect()
+          const socket = FakeWebSocket.latest!
+          socket.open()
+          socket.receive(helloAck({ capabilities: ['transport.p2p', 'transport.relay'] }))
+          socket.receive(createControlFrame('connect.accepted', { connectionId: 'connection-1' }))
+          await vi.waitFor(() => expect(rtc.channel.onopen).toBeTypeOf('function'))
+          rtc.channel.readyState = 'open'
+          rtc.channel.onopen?.()
+          await connecting
+
+          await transport.send(new Uint8Array([10]))
+          if (mode === 'mid-send-failure') {
+            rtc.channel.send.mockImplementationOnce(() => { throw new Error('SCTP transport closed') })
+            await transport.send(new Uint8Array([20, 21]))
+            expect(transport.getStats().mode).toBe('Relay')
+            expect(closed).not.toHaveBeenCalled()
+            expect(lastSentPayload(socket, 'relay')).toMatchObject({
+              connectionId: 'connection-1',
+              counter: 1,
+              ciphertext: Buffer.from(new Uint8Array([20, 21])).toString('base64url'),
+            })
+          } else {
+            socket.receive(createControlFrame('transport.selected', {
+              connectionId: 'connection-1',
+              targetDeviceId: 'client-1',
+              transport: 'relay',
+            }))
+            await vi.waitFor(() => expect(transport.getStats().mode).toBe('Relay'))
+            expect(closed).not.toHaveBeenCalled()
+            await transport.send(new Uint8Array([30]))
+            expect(lastSentPayload(socket, 'relay')).toMatchObject({
+              connectionId: 'connection-1',
+              counter: 1,
+              ciphertext: Buffer.from(new Uint8Array([30])).toString('base64url'),
+            })
+          }
+        } finally {
+          await transport.close()
+        }
+      },
+    })), cleanupScenario1)
+  })
+
+  it('emits sanitized turn-attempt and fallback diagnostics without leaking credentials, IPs, or SDP', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('WebSocket', FakeWebSocket)
+    const diagnostics: unknown[] = []
+    const fallbacks: unknown[] = []
+    const rtc = stalledRtc()
+    const transport = createAdaptiveTransport({
+      rtcFactory: rtc.factory,
+      fetchIceServers: async () => [
+        { urls: 'stun:stun.example.com:3478' },
+        {
+          urls: ['turn:203.0.113.10:3478?transport=udp', 'turns:turn.example.com:5349?transport=tcp'],
+          username: 'secret-turn-user',
+          credential: 'super-secret-turn-password',
+        },
+      ],
+      onWebRtcDiagnostic: event => diagnostics.push(event),
+      onWebRtcFallback: (reason, info) => fallbacks.push({ reason, diagnostics: info }),
+    })
+    try {
+      const connecting = transport.connect()
+      const socket = FakeWebSocket.latest!
+      socket.open()
+      socket.receive(helloAck({
+        capabilities: ['transport.p2p', 'transport.turn', 'transport.relay'],
+        webrtcFallbackTimeoutMs: 8000,
+      }))
+      socket.receive(createControlFrame('connect.accepted', { connectionId: 'connection-1' }))
+      await vi.advanceTimersByTimeAsync(8000)
+      await connecting
+
+      expect(transport.getStats().mode).toBe('Relay')
+      const turnAttemptEvent = diagnostics.find(
+        event => typeof event === 'object' && event !== null && (event as { type?: string }).type === 'turn-attempt',
+      ) as Record<string, unknown> | undefined
+      expect(turnAttemptEvent).toMatchObject({
+        type: 'turn-attempt',
+        turnAttempt: {
+          configured: true,
+          turnServerCount: 1,
+          stunServerCount: 1,
+          iceTransportPolicy: 'all',
+          timeoutMs: 8000,
+        },
+      })
+      expect(fallbacks).toHaveLength(1)
+      expect((fallbacks[0] as { diagnostics?: { turnAttempt?: unknown } }).diagnostics?.turnAttempt).toMatchObject({
+        configured: true,
+        turnServerCount: 1,
+        stunServerCount: 1,
+        iceTransportPolicy: 'all',
+        timeoutMs: 8000,
+      })
+      const serialized = JSON.stringify({ diagnostics, fallbacks })
+      expect(serialized).not.toContain('secret-turn-user')
+      expect(serialized).not.toContain('super-secret-turn-password')
+      expect(serialized).not.toContain('203.0.113.10')
+      expect(serialized).not.toContain('v=0')
+    } finally {
+      vi.useRealTimers()
+      await transport.close()
+    }
   })
 })
 

@@ -48,6 +48,138 @@ export class RelayTransportOptions {
   webrtcConnectTimeoutMs: number = 12000;
 }
 
+export const SERVER_WEBRTC_FALLBACK_TIMEOUT_MIN_MS: number = 2000;
+export const SERVER_WEBRTC_FALLBACK_TIMEOUT_MAX_MS: number = 12000;
+export const EMPTY_ICE_WEBRTC_FALLBACK_TIMEOUT_MS: number = 4000;
+
+/** 脱敏后的 ICE 服务器计数摘要：禁止保留 URL、凭据、IP 或 SDP。 */
+export class IceServerSummary {
+  total: number = 0;
+  stunCount: number = 0;
+  turnCount: number = 0;
+  hasTurn: boolean = false;
+}
+
+export function parseServerWebrtcFallbackTimeoutMs(raw: number): number | undefined {
+  if (!Number.isFinite(raw) || Math.floor(raw) !== raw || raw <= 0) {
+    return undefined;
+  }
+  return Math.min(SERVER_WEBRTC_FALLBACK_TIMEOUT_MAX_MS, Math.max(SERVER_WEBRTC_FALLBACK_TIMEOUT_MIN_MS, raw));
+}
+
+export function resolveWebrtcFallbackTimeoutMs(
+  serverHintMs: number | undefined,
+  localDefaultMs: number,
+  hasIceServers: boolean
+): number {
+  const clampedDefault: number = Math.min(
+    SERVER_WEBRTC_FALLBACK_TIMEOUT_MAX_MS,
+    Math.max(SERVER_WEBRTC_FALLBACK_TIMEOUT_MIN_MS, localDefaultMs)
+  );
+  const baseMs: number = serverHintMs !== undefined
+    ? Math.min(SERVER_WEBRTC_FALLBACK_TIMEOUT_MAX_MS, Math.max(SERVER_WEBRTC_FALLBACK_TIMEOUT_MIN_MS, serverHintMs))
+    : clampedDefault;
+  if (!hasIceServers) {
+    return Math.min(baseMs, EMPTY_ICE_WEBRTC_FALLBACK_TIMEOUT_MS);
+  }
+  return baseMs;
+}
+
+export function summarizeIceServersForDiagnostics(iceJson: string): IceServerSummary {
+  const summary: IceServerSummary = new IceServerSummary();
+  try {
+    const parsed: Object = JSON.parse(iceJson) as Object;
+    if (!Array.isArray(parsed)) {
+      return summary;
+    }
+    const items: Object[] = parsed as Object[];
+    for (let i = 0; i < items.length; i += 1) {
+      const entry: Object = items[i];
+      if (entry === null || typeof entry !== 'object') {
+        continue;
+      }
+      const record: Record<string, Object> = entry as Record<string, Object>;
+      const urlsValue: Object | undefined = record['urls'];
+      const urlList: string[] = [];
+      if (typeof urlsValue === 'string') {
+        urlList.push(urlsValue as string);
+      } else if (Array.isArray(urlsValue)) {
+        const arr: Object[] = urlsValue as Object[];
+        for (let j = 0; j < arr.length; j += 1) {
+          if (typeof arr[j] === 'string') {
+            urlList.push(arr[j] as string);
+          }
+        }
+      }
+      if (urlList.length === 0) {
+        continue;
+      }
+      summary.total += 1;
+      let hasTurn: boolean = false;
+      let hasStun: boolean = false;
+      for (let k = 0; k < urlList.length; k += 1) {
+        const lower: string = urlList[k].trim().toLowerCase();
+        if (lower.startsWith('turn:') || lower.startsWith('turns:')) {
+          hasTurn = true;
+        } else if (lower.startsWith('stun:') || lower.startsWith('stuns:')) {
+          hasStun = true;
+        }
+      }
+      if (hasTurn) {
+        summary.turnCount += 1;
+        summary.hasTurn = true;
+      }
+      if (hasStun) {
+        summary.stunCount += 1;
+      }
+    }
+  } catch (e) {
+    // 忽略格式异常的 ICE JSON，保持全零摘要
+  }
+  return summary;
+}
+
+export function classifyFallbackReason(reason: string): string {
+  const lower: string = reason.toLowerCase();
+  if (lower.indexOf('timeout') >= 0 || lower.indexOf('超时') >= 0 || lower.indexOf('没等到') >= 0 || lower.indexOf('没打通') >= 0) {
+    return 'timeout';
+  }
+  if (lower.indexOf('offer') >= 0 && lower.indexOf('拒绝') >= 0) {
+    return 'offer-rejected';
+  }
+  if (lower.indexOf('signal.offer') >= 0) {
+    return 'signal-send-failed';
+  }
+  return 'network';
+}
+
+export function formatTurnAttemptDiagnostic(summary: IceServerSummary, timeoutMs: number): string {
+  return JSON.stringify({
+    'turnConfigured': summary.hasTurn,
+    'turnServerCount': summary.turnCount,
+    'stunServerCount': summary.stunCount,
+    'iceEmpty': summary.total === 0,
+    'timeoutMs': timeoutMs
+  });
+}
+
+export function formatTurnFallbackDiagnostic(
+  summary: IceServerSummary,
+  timeoutMs: number,
+  reason: string,
+  localCandidates: number
+): string {
+  return JSON.stringify({
+    'reason': classifyFallbackReason(reason),
+    'turnConfigured': summary.hasTurn,
+    'turnServerCount': summary.turnCount,
+    'stunServerCount': summary.stunCount,
+    'iceEmpty': summary.total === 0,
+    'timeoutMs': timeoutMs,
+    'localCandidates': localCandidates
+  });
+}
+
 /**
  * 服务器只给一个 relayEndpoint。同一集群里还有 gz-turn / turn 等候选节点。
  *
@@ -264,6 +396,7 @@ export class RelayTransport {
   public onMessageWithCounter: ((counter: number | undefined, data: Uint8Array) => void) | undefined = undefined;
   public onHandshakeStep: ((step: number, data: Uint8Array) => void) | undefined = undefined;
   public onClosed: (() => void) | undefined = undefined;
+  public onTurnDiagnostic: ((event: string, detail: string) => void) | undefined = undefined;
 
   private socket: webSocket.WebSocket | undefined = undefined;
   private dataSocket: webSocket.WebSocket | undefined = undefined;
@@ -285,6 +418,9 @@ export class RelayTransport {
   private rtcSignalTimer: number = -1;
   private rtcConnectTimer: number = -1;
   private rtcLocalCandidates: number = 0;
+  private serverWebrtcFallbackTimeoutMs: number | undefined = undefined;
+  private effectiveWebrtcTimeoutMs: number = 12000;
+  private rtcIceSummary: IceServerSummary = new IceServerSummary();
   /** 已经因为 WebRTC 失败回落过一次，避免来回抖。 */
   private rtcAttempted: boolean = false;
   /** DataChannel 实际选中的路径：'lan' | 'p2p' | 'turn'。 */
@@ -572,9 +708,10 @@ export class RelayTransport {
           logInfo('webrtc: signal.answer 收到 len=' + sdp.length + '，等 DataChannel');
           this.clearRtcSignalTimer();
           if (this.rtcConnectTimer === -1) {
+            const connectBudgetMs: number = this.effectiveWebrtcTimeoutMs;
             this.rtcConnectTimer = setTimeout(() => {
-              this.fallBackToRelay('DataChannel 没打通（' + this.options.webrtcConnectTimeoutMs + 'ms）');
-            }, this.options.webrtcConnectTimeoutMs);
+              this.fallBackToRelay('DataChannel 没打通（' + connectBudgetMs + 'ms）');
+            }, connectBudgetMs);
           }
           rtc.applyAnswer(sdp);
         }
@@ -637,6 +774,12 @@ export class RelayTransport {
       const deadBudget: number = Math.max(heartbeat * 3, 90000);
       logInfo('link heartbeat budget interval=' + heartbeat + 'ms dead=' + deadBudget + 'ms');
     }
+    const rawFallbackTimeout: number = jsonNum(frame.payload, 'webrtcFallbackTimeoutMs', 0);
+    const parsedFallbackTimeout: number | undefined = parseServerWebrtcFallbackTimeoutMs(rawFallbackTimeout);
+    if (parsedFallbackTimeout !== undefined) {
+      this.serverWebrtcFallbackTimeoutMs = parsedFallbackTimeout;
+      logInfo('webrtc fallback timeout hint=' + parsedFallbackTimeout + 'ms');
+    }
     const payload: Record<string, Object> = {
       'hostDeviceId': this.options.targetDeviceId,
       'preferredTransports': this.options.preferredTransports
@@ -650,6 +793,12 @@ export class RelayTransport {
       throw new Error('connect.accepted did not include a connectionId');
     }
     this.connectionId = connectionId;
+    const acceptedFallbackTimeout: number | undefined = parseServerWebrtcFallbackTimeoutMs(
+      jsonNum(frame.payload, 'webrtcFallbackTimeoutMs', 0)
+    );
+    if (acceptedFallbackTimeout !== undefined) {
+      this.serverWebrtcFallbackTimeoutMs = acceptedFallbackTimeout;
+    }
     const relayEndpoint = jsonStr(frame.payload, 'relayEndpoint', '');
     const relayTicket = jsonStr(frame.payload, 'relayTicket', '');
     const relayEpoch = jsonNum(frame.payload, 'relayEpoch', -1);
@@ -774,14 +923,29 @@ export class RelayTransport {
     if (rtc === undefined || this.notifiedClosed) {
       return;
     }
+    this.rtcIceSummary = summarizeIceServersForDiagnostics(iceJson);
+    const hasIceServers: boolean = this.rtcIceSummary.total > 0;
+    this.effectiveWebrtcTimeoutMs = resolveWebrtcFallbackTimeoutMs(
+      this.serverWebrtcFallbackTimeoutMs,
+      this.options.webrtcConnectTimeoutMs,
+      hasIceServers
+    );
+    const signalTimeoutMs: number = this.serverWebrtcFallbackTimeoutMs !== undefined || !hasIceServers
+      ? this.effectiveWebrtcTimeoutMs
+      : this.options.webrtcSignalTimeoutMs;
+    const attemptDiagnostic: string = formatTurnAttemptDiagnostic(this.rtcIceSummary, this.effectiveWebrtcTimeoutMs);
+    logInfo('webrtc: turn-attempt ' + attemptDiagnostic);
+    if (this.onTurnDiagnostic !== undefined) {
+      this.onTurnDiagnostic('turn-attempt', attemptDiagnostic);
+    }
     if (!rtc.beginOffer(iceJson)) {
       this.fallBackToRelay('桥拒绝开 offer');
       return;
     }
-    logInfo('webrtc: 已开 offer（ICE 配置 ' + (iceJson.length > 2 ? '有' : '空，LAN-only') + '）');
+    logInfo('webrtc: 已开 offer（ICE 配置 ' + (hasIceServers ? '有' : '空，LAN-only') + '，budget=' + signalTimeoutMs + 'ms）');
     this.rtcSignalTimer = setTimeout(() => {
-      this.fallBackToRelay('没等到 signal.answer（' + this.options.webrtcSignalTimeoutMs + 'ms）');
-    }, this.options.webrtcSignalTimeoutMs);
+      this.fallBackToRelay('没等到 signal.answer（' + signalTimeoutMs + 'ms）');
+    }, signalTimeoutMs);
     rtc.onLocalSdp = (sdp: string) => {
       try {
         const payload: Record<string, Object> = {
@@ -888,6 +1052,16 @@ export class RelayTransport {
       return;
     }
     this.clearRtcTimer();
+    const fallbackDiagnostic: string = formatTurnFallbackDiagnostic(
+      this.rtcIceSummary,
+      this.effectiveWebrtcTimeoutMs,
+      reason,
+      this.rtcLocalCandidates
+    );
+    logWarn('webrtc: turn-fallback ' + fallbackDiagnostic);
+    if (this.onTurnDiagnostic !== undefined) {
+      this.onTurnDiagnostic('turn-fallback', fallbackDiagnostic);
+    }
     const rtc = this.options.rtc;
     if (rtc !== undefined) {
       rtc.onLocalSdp = undefined;

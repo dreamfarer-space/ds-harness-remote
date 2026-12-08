@@ -90,6 +90,14 @@ export interface RtcSelectedPathTelemetry {
   availableOutgoingBitrate?: number
 }
 
+export interface RtcTurnAttemptDiagnostics {
+  configured: boolean
+  turnServerCount: number
+  stunServerCount: number
+  iceTransportPolicy: 'all' | 'relay'
+  timeoutMs: number
+}
+
 export interface RtcConnectionDiagnostics {
   role: RtcRole
   label?: string
@@ -102,6 +110,7 @@ export interface RtcConnectionDiagnostics {
   filteredLocalCandidates: RtcCandidateTelemetry
   filteredCandidatePairs: RtcCandidateTelemetry
   selectedPath?: RtcSelectedPathTelemetry
+  turnAttempt?: RtcTurnAttemptDiagnostics
 }
 
 export type RtcDiagnosticEvent =
@@ -111,6 +120,7 @@ export type RtcDiagnosticEvent =
   | { type: 'candidate-pair-filtered'; localCandidate?: RtcCandidateSummary; reason: string; diagnostics: RtcConnectionDiagnostics }
   | { type: 'state-change'; connectionState: string; iceConnectionState: string; iceGatheringState: string; diagnostics: RtcConnectionDiagnostics }
   | { type: 'selected-path'; selectedPath: RtcSelectedPathTelemetry; diagnostics: RtcConnectionDiagnostics }
+  | { type: 'turn-attempt'; turnAttempt: RtcTurnAttemptDiagnostics; diagnostics: RtcConnectionDiagnostics }
 
 export type RtcSignal =
   | { type: 'offer'; sdp: string }

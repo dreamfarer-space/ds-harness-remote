@@ -78064,6 +78064,7 @@ var AdaptiveTransport = class extends BaseTransport {
   relayAssignment;
   dataReady = false;
   dataSocketTimer;
+  demoteRelayOpening;
   isUpgradedLegActive;
   recoveryTicket;
   relayRecoveryTicket;
@@ -78086,6 +78087,7 @@ var AdaptiveTransport = class extends BaseTransport {
     this.webrtcEnabled = true;
     this.serverNegotiateTimeoutMs = void 0;
     this.dataMode = "relay";
+    this.demoteRelayOpening = void 0;
     this.isUpgradedLegActive = void 0;
     this.selected = void 0;
     this.connectedAt = void 0;
@@ -78137,9 +78139,25 @@ var AdaptiveTransport = class extends BaseTransport {
       const rtc = this.rtc;
       if (rtc === void 0)
         throw new Error("webrtc data channel is not available");
-      this.bytesSent += data2.byteLength;
-      await rtc.send(data2);
-      return;
+      try {
+        await rtc.send(data2);
+        this.bytesSent += data2.byteLength;
+        this.relayCounter += 1;
+        return;
+      } catch (error62) {
+        if (this.rtc === rtc && this.dataMode === "webrtc" && this.canDemoteWebRtcToRelay()) {
+          await this.demoteWebRtcToRelay(rtc, error62 instanceof Error ? error62 : new Error("WebRTC data channel send failed"));
+          if (this.selected !== "relay" || this.connectionId === void 0)
+            throw error62;
+        } else {
+          throw error62;
+        }
+      }
+    }
+    if (this.demoteRelayOpening !== void 0) {
+      await this.demoteRelayOpening;
+      if (this.connectionId === void 0)
+        throw new Error("adaptive transport is not connected");
     }
     const socket = this.dataSocket ?? this.socket;
     if (socket?.readyState !== WebSocket.OPEN)
@@ -78281,7 +78299,7 @@ var AdaptiveTransport = class extends BaseTransport {
           throw new Error("connect.accepted did not include a connectionId");
         }
         this.connectionId = payload.connectionId;
-        if (this.options.useServerNegotiateTimeout && typeof payload.webrtcFallbackTimeoutMs === "number") {
+        if (typeof payload.webrtcFallbackTimeoutMs === "number" && Number.isSafeInteger(payload.webrtcFallbackTimeoutMs) && payload.webrtcFallbackTimeoutMs > 0) {
           this.serverNegotiateTimeoutMs = payload.webrtcFallbackTimeoutMs;
         }
         if (payload.parallelConnections === true)
@@ -78350,8 +78368,15 @@ var AdaptiveTransport = class extends BaseTransport {
         }
         return;
       }
-      if (frame.type === "signal.offer" || frame.type === "transport.selected")
+      if (frame.type === "signal.offer")
         return;
+      if (frame.type === "transport.selected") {
+        const payload = frame.payload;
+        if (payload.connectionId === this.connectionId && payload.transport === "relay" && this.dataMode === "webrtc" && this.rtc !== void 0) {
+          void this.demoteWebRtcToRelay(this.rtc, new Error("Peer demoted active WebRTC channel to Relay"), false);
+        }
+        return;
+      }
       if (frame.type === "ping")
         this.sendControl("pong", frame.payload);
     } catch (error62) {
@@ -78462,6 +78487,8 @@ var AdaptiveTransport = class extends BaseTransport {
     throwIfAborted(signal);
     const negotiatedMs = this.options.useServerNegotiateTimeout ? Math.min(2147483647, this.serverNegotiateTimeoutMs ?? this.options.negotiateTimeoutMs ?? 8e3) : negotiateTimeout(this.serverNegotiateTimeoutMs, this.options.negotiateTimeoutMs);
     const effectiveNegotiateTimeoutMs = iceServers.length === 0 ? Math.min(negotiatedMs ?? DEFAULT_EMPTY_ICE_NEGOTIATE_TIMEOUT_MS, DEFAULT_EMPTY_ICE_NEGOTIATE_TIMEOUT_MS) : negotiatedMs;
+    const iceTransportPolicy = this.negotiatedTransports().includes("turn") && !this.negotiatedTransports().some((transport) => transport === "lan" || transport === "p2p") ? "relay" : "all";
+    const turnAttempt = summarizeTurnAttempt(iceServers, iceTransportPolicy, effectiveNegotiateTimeoutMs ?? 8e3);
     this.options.onWebRtcStarted?.(effectiveNegotiateTimeoutMs ?? 8e3);
     const rtc = new RtcDataChannelTransport({
       role: "initiator",
@@ -78469,19 +78496,26 @@ var AdaptiveTransport = class extends BaseTransport {
       iceServers,
       // A TURN-only attempt must constrain ICE itself. Otherwise a faster
       // direct pair wins, then gets rejected as an unnegotiated transport.
-      iceTransportPolicy: this.negotiatedTransports().includes("turn") && !this.negotiatedTransports().some((transport) => transport === "lan" || transport === "p2p") ? "relay" : "all",
+      iceTransportPolicy,
       onSignal: (signal2) => this.sendRtcSignal(signal2),
       negotiateTimeoutMs: effectiveNegotiateTimeoutMs,
       label: `client->${this.options.targetDeviceId}`,
       onDiagnostic: (event2) => {
-        this.lastRtcDiagnostics = event2.diagnostics;
+        const enrichedDiagnostics = { ...event2.diagnostics, turnAttempt };
+        this.lastRtcDiagnostics = enrichedDiagnostics;
         try {
-          this.options.onWebRtcDiagnostic?.(event2);
+          this.options.onWebRtcDiagnostic?.({ ...event2, diagnostics: enrichedDiagnostics });
         } catch {
         }
       }
     });
     this.rtc = rtc;
+    const initialDiagnostics = { ...rtc.diagnostics(), turnAttempt };
+    this.lastRtcDiagnostics = initialDiagnostics;
+    try {
+      this.options.onWebRtcDiagnostic?.({ type: "turn-attempt", turnAttempt, diagnostics: initialDiagnostics });
+    } catch {
+    }
     rtc.onMessage((data2) => {
       if (this.lease && !this.lease.valid())
         return;
@@ -78492,18 +78526,14 @@ var AdaptiveTransport = class extends BaseTransport {
     });
     rtc.onClose(() => {
       if (this.rtc === rtc && this.dataMode === "webrtc") {
-        const transport = this.selected;
-        this.failConnection(new Error("Active WebRTC channel closed"), {
-          reason: "webrtc-closed",
-          ...transport === "lan" || transport === "p2p" || transport === "turn" ? { transport } : {}
-        });
+        void this.demoteWebRtcToRelay(rtc, new Error("Active WebRTC channel closed"));
       }
     });
     try {
       await rtc.connect(signal);
     } catch (error62) {
       throwIfAborted(signal);
-      this.lastRtcDiagnostics = rtc.diagnostics();
+      this.lastRtcDiagnostics = { ...rtc.diagnostics(), turnAttempt };
       await rtc.close();
       if (this.rtc === rtc)
         this.rtc = void 0;
@@ -78511,8 +78541,64 @@ var AdaptiveTransport = class extends BaseTransport {
       throw error62;
     }
     throwIfAborted(signal);
-    this.lastRtcDiagnostics = rtc.diagnostics();
+    this.lastRtcDiagnostics = { ...rtc.diagnostics(), turnAttempt };
     return { transport: rtc.selectedTransport() ?? "p2p", relayUrl: rtc.selectedRelayUrl() };
+  }
+  canDemoteWebRtcToRelay() {
+    return !this.options.failOnWebRtcFallback && this.connectionId !== void 0 && this.lifetime !== void 0 && this.negotiatedTransports().includes("relay") && this.socket?.readyState === WebSocket.OPEN;
+  }
+  async demoteWebRtcToRelay(rtc, reason, notifyPeer = true) {
+    if (this.rtc !== rtc || this.dataMode !== "webrtc")
+      return;
+    const previousTransport = this.selected;
+    const transportDiagnostic = previousTransport === "lan" || previousTransport === "p2p" || previousTransport === "turn" ? { transport: previousTransport } : {};
+    if (!this.canDemoteWebRtcToRelay()) {
+      this.failConnection(reason, { reason: "webrtc-closed", ...transportDiagnostic });
+      return;
+    }
+    const lifetime2 = this.lifetime;
+    const connectionId = this.connectionId;
+    const existingTurnAttempt = this.lastRtcDiagnostics?.turnAttempt;
+    const diagnostics = {
+      ...rtc.diagnostics(),
+      ...existingTurnAttempt === void 0 ? {} : { turnAttempt: existingTurnAttempt }
+    };
+    this.lastRtcDiagnostics = diagnostics;
+    this.rtc = void 0;
+    this.dataMode = "relay";
+    this.selected = "relay";
+    void rtc.close().catch(() => void 0);
+    try {
+      this.options.onWebRtcFallback?.(reason, diagnostics);
+    } catch {
+    }
+    const finishDemote = async () => {
+      if (this.relayAssignment !== void 0 && !this.dataReady) {
+        await this.openDataSocket(this.relayAssignment);
+      }
+      if (this.lifetime !== lifetime2 || this.connectionId !== connectionId)
+        return;
+      if (notifyPeer && this.socket?.readyState === WebSocket.OPEN) {
+        this.sendControl("transport.selected", {
+          connectionId,
+          targetDeviceId: this.options.targetDeviceId,
+          transport: "relay"
+        });
+      }
+    };
+    const opening = finishDemote();
+    this.demoteRelayOpening = opening;
+    try {
+      await opening;
+    } catch (error62) {
+      if (this.lifetime === lifetime2) {
+        this.failConnection(error62 instanceof Error ? error62 : new Error("Relay failover failed"), { reason: "webrtc-closed", ...transportDiagnostic });
+      }
+    } finally {
+      if (this.demoteRelayOpening === opening) {
+        this.demoteRelayOpening = void 0;
+      }
+    }
   }
   markSecureReady() {
     const ticket = this.dataMode === "webrtc" ? this.recoveryTicket : this.dataReady && this.dataSocket?.readyState === WebSocket.OPEN ? this.relayRecoveryTicket : void 0;
@@ -78878,6 +78964,7 @@ var AdaptiveTransport = class extends BaseTransport {
     this.socket = void 0;
     this.dataSocket = void 0;
     this.dataReady = false;
+    this.demoteRelayOpening = void 0;
     this.isUpgradedLegActive = void 0;
     if (this.dataSocketTimer !== void 0) {
       clearTimeout(this.dataSocketTimer);
@@ -78934,6 +79021,35 @@ function socketState(readyState) {
   if (readyState === 2)
     return "closing";
   return "closed";
+}
+function summarizeTurnAttempt(iceServers, iceTransportPolicy, timeoutMs) {
+  let turnServerCount = 0;
+  let stunServerCount = 0;
+  for (const server of iceServers) {
+    const urls = Array.isArray(server.urls) ? server.urls : [server.urls];
+    let hasTurn = false;
+    let hasStun = false;
+    for (const raw of urls) {
+      if (typeof raw !== "string")
+        continue;
+      const lower = raw.trim().toLowerCase();
+      if (lower.startsWith("turn:") || lower.startsWith("turns:"))
+        hasTurn = true;
+      else if (lower.startsWith("stun:") || lower.startsWith("stuns:"))
+        hasStun = true;
+    }
+    if (hasTurn)
+      turnServerCount += 1;
+    if (hasStun)
+      stunServerCount += 1;
+  }
+  return {
+    configured: turnServerCount > 0,
+    turnServerCount,
+    stunServerCount,
+    iceTransportPolicy,
+    timeoutMs
+  };
 }
 function negotiateTimeout(serverMs, localMs) {
   if (localMs !== void 0)
@@ -119355,7 +119471,7 @@ var HostServerConnection = class {
     const viaWebRtc = tunnel.rtc !== void 0 && (tunnel.transport === "lan" || tunnel.transport === "p2p" || tunnel.transport === "turn");
     if (!viaWebRtc && tunnel.transport === "negotiating") tunnel.transport = "relay";
     const mode2 = viaWebRtc ? tunnel.transportMode ?? (tunnel.transport === "turn" ? "TURN" : tunnel.transport === "lan" ? "LAN" : "P2P") : "Relay";
-    const transmit = viaWebRtc ? (ciphertext) => tunnel.rtc.send(ciphertext) : (ciphertext) => this.sendRelay(tunnel, ciphertext);
+    const transmit = viaWebRtc ? (ciphertext) => this.sendViaRtcOrDemote(tunnel, tunnel.rtc, ciphertext) : (ciphertext) => this.sendRelay(tunnel, ciphertext);
     const channel = new ServerNoiseChannel(tunnel, transmit, async () => {
       if (this.tunnels.get(tunnel.connectionId) !== tunnel) return;
       this.notifyTunnelClosed(tunnel);
@@ -119408,12 +119524,12 @@ var HostServerConnection = class {
         tunnel.transportMode = upgradedMode;
         rtc.onClose(() => {
           if (this.tunnels.get(tunnel.connectionId) === tunnel && tunnel.rtc === rtc) {
-            void this.dropTunnel(tunnel.connectionId, "CONNECTION_FAILED");
+            void this.handleRtcFailed(tunnel, rtc, new Error("Upgraded WebRTC data channel closed."));
           }
         });
-        rtc.onError(() => {
+        rtc.onError((error62) => {
           if (this.tunnels.get(tunnel.connectionId) === tunnel && tunnel.rtc === rtc) {
-            void this.dropTunnel(tunnel.connectionId, "CONNECTION_FAILED");
+            void this.handleRtcFailed(tunnel, rtc, error62 instanceof Error ? error62 : new Error("Upgraded WebRTC data channel failed."));
           }
         });
         if (drainingRtc !== void 0) {
@@ -119432,7 +119548,7 @@ var HostServerConnection = class {
         }
         const endCounter = drainingRtc !== void 0 ? await channel.upgradeTransport(
           upgradedMode,
-          (counter, ciphertext) => rtc.send(wrapUpgradedTransportFrame(counter, ciphertext)),
+          (counter, ciphertext) => this.sendViaRtcOrDemote(tunnel, rtc, wrapUpgradedTransportFrame(counter, ciphertext), ciphertext, counter),
           drainingRtc,
           attemptId,
           (stale) => {
@@ -119444,7 +119560,7 @@ var HostServerConnection = class {
           adoptOptions?.awaitPeerCloseBeforeDispose
         ) : await channel.upgradeTransport(
           upgradedMode,
-          (counter, ciphertext) => rtc.send(wrapUpgradedTransportFrame(counter, ciphertext)),
+          (counter, ciphertext) => this.sendViaRtcOrDemote(tunnel, rtc, wrapUpgradedTransportFrame(counter, ciphertext), ciphertext, counter),
           drainingDataSocket,
           attemptId,
           drainingDataSocket === void 0 ? void 0 : (stale) => {
@@ -119513,6 +119629,10 @@ var HostServerConnection = class {
       return;
     }
     try {
+      if (tunnel.demoteAttemptId !== void 0) {
+        const drained = tunnel.channel.confirmPreviousLegDrain(tunnel.demoteAttemptId, payload.counter);
+        if (drained) tunnel.demoteAttemptId = void 0;
+      }
       tunnel.channel.receive(payload.counter, fromBase64Url(payload.ciphertext));
     } catch (error62) {
       await tunnel.channel.close();
@@ -119606,6 +119726,18 @@ var HostServerConnection = class {
       return;
     }
     if (tunnel.channel !== void 0) {
+      if (payload.transport === "relay" && (tunnel.transport === "lan" || tunnel.transport === "p2p" || tunnel.transport === "turn") && tunnel.rtc !== void 0) {
+        const demoted = await this.demoteWebRtcToRelay(
+          tunnel,
+          tunnel.rtc,
+          new Error("Client demoted active WebRTC channel to Relay."),
+          { notifyPeer: false }
+        );
+        if (!demoted) {
+          await this.dropTunnel(tunnel.connectionId, "CONNECTION_FAILED");
+        }
+        return;
+      }
       if (tunnel.transport !== payload.transport) {
         this.logger.warn("late transport selection ignored", {
           connectionId: shortId3(tunnel.connectionId),
@@ -119719,12 +119851,70 @@ var HostServerConnection = class {
       void this.dropTunnel(tunnel.connectionId, "SECURE_CHANNEL_FAILED");
     });
   }
-  async handleRtcFailed(tunnel, rtc, error62) {
-    if (this.tunnels.get(tunnel.connectionId) !== tunnel || tunnel.rtc !== rtc) return;
+  async sendViaRtcOrDemote(tunnel, rtc, wireFrame, rawCiphertext = wireFrame, explicitCounter) {
+    try {
+      await rtc.send(wireFrame);
+    } catch (error62) {
+      if (this.tunnels.get(tunnel.connectionId) === tunnel && tunnel.rtc === rtc) {
+        const demoted = await this.demoteWebRtcToRelay(tunnel, rtc, asError2(error62));
+        if (demoted) {
+          await this.sendRelay(tunnel, rawCiphertext, explicitCounter);
+          return;
+        }
+      }
+      throw error62;
+    }
+  }
+  async demoteWebRtcToRelay(tunnel, rtc, error62, options = {}) {
+    if (tunnel.demotingToRelay !== void 0) return tunnel.demotingToRelay;
+    if (this.tunnels.get(tunnel.connectionId) !== tunnel || tunnel.rtc !== rtc || tunnel.channel === void 0) {
+      return false;
+    }
+    if (!this.negotiatedCapabilities.includes("transport.relay") || !tunnel.preferredTransports?.includes("relay") || this.socket?.readyState !== 1) {
+      return false;
+    }
+    const channel = tunnel.channel;
+    const previousMode = tunnel.transportMode ?? (tunnel.transport === "turn" ? "TURN" : tunnel.transport === "lan" ? "LAN" : "P2P");
     const diagnostics = rtcDiagnostics(rtc);
-    if (tunnel.transport === "lan" || tunnel.transport === "p2p" || tunnel.transport === "turn") {
-      this.logger.warn("webrtc data channel failed; disconnecting peer", {
+    const attemptId = `demote-${tunnel.connectionId}-${Date.now()}`;
+    tunnel.rtc = void 0;
+    tunnel.transport = "relay";
+    tunnel.transportMode = void 0;
+    tunnel.demoteAttemptId = attemptId;
+    tunnel.drainingRtcs ??= /* @__PURE__ */ new Set();
+    tunnel.drainingRtcs.add(rtc);
+    let unsubscribeDrainingClose;
+    unsubscribeDrainingClose = rtc.onClose(() => {
+      unsubscribeDrainingClose?.();
+      unsubscribeDrainingClose = void 0;
+      tunnel.drainingRtcs?.delete(rtc);
+      if (tunnel.demoteAttemptId === attemptId) tunnel.demoteAttemptId = void 0;
+      channel.releaseDrainingLeg(rtc);
+      void rtc.close().catch(() => void 0);
+    });
+    const disposeStaleRtc = (stale) => {
+      unsubscribeDrainingClose?.();
+      unsubscribeDrainingClose = void 0;
+      tunnel.drainingRtcs?.delete(stale);
+      if (tunnel.demoteAttemptId === attemptId) tunnel.demoteAttemptId = void 0;
+      void stale.close().catch(() => void 0);
+    };
+    const demoteTask = (async () => {
+      await channel.upgradeTransport(
+        "Relay",
+        (counter, ciphertext) => this.sendRelay(tunnel, ciphertext, counter),
+        rtc,
+        attemptId,
+        disposeStaleRtc
+      );
+      if (!rtc.getStats().connected) {
+        const drained = channel.confirmPreviousLegDrain(attemptId, Number(tunnel.noise.receivingCounter()));
+        if (drained && tunnel.demoteAttemptId === attemptId) tunnel.demoteAttemptId = void 0;
+      }
+      this.logger.warn("webrtc data channel failed; demoting peer to relay", {
         connectionId: shortId3(tunnel.connectionId),
+        from: previousMode,
+        to: "Relay",
         reason: diagnosticReason3(error62)
       });
       if (diagnostics !== void 0) {
@@ -119733,11 +119923,45 @@ var HostServerConnection = class {
           ...webrtcDiagnosticsLogFields2(diagnostics)
         });
       }
-      await this.dropTunnel(tunnel.connectionId, "CONNECTION_FAILED");
-      return;
+      if (!await this.attachRelayDataSocket(tunnel)) return false;
+      if (this.tunnels.get(tunnel.connectionId) !== tunnel || tunnel.channel !== channel) return false;
+      if (options.notifyPeer !== false && this.socket?.readyState === 1) {
+        this.sendTransportSelected(tunnel, "relay");
+      }
+      return true;
+    })();
+    tunnel.demotingToRelay = demoteTask;
+    try {
+      return await demoteTask;
+    } finally {
+      if (tunnel.demotingToRelay === demoteTask) {
+        tunnel.demotingToRelay = void 0;
+      }
+    }
+  }
+  async handleRtcFailed(tunnel, rtc, error62) {
+    if (this.tunnels.get(tunnel.connectionId) !== tunnel || tunnel.rtc !== rtc) return;
+    const diagnostics = rtcDiagnostics(rtc);
+    if (tunnel.transport === "lan" || tunnel.transport === "p2p" || tunnel.transport === "turn") {
+      if (tunnel.channel !== void 0) {
+        if (await this.demoteWebRtcToRelay(tunnel, rtc, error62)) return;
+        this.logger.warn("webrtc data channel failed; disconnecting peer", {
+          connectionId: shortId3(tunnel.connectionId),
+          reason: diagnosticReason3(error62)
+        });
+        if (diagnostics !== void 0) {
+          this.logger.debug("webrtc data channel failure diagnostics", {
+            connectionId: shortId3(tunnel.connectionId),
+            ...webrtcDiagnosticsLogFields2(diagnostics)
+          });
+        }
+        await this.dropTunnel(tunnel.connectionId, "CONNECTION_FAILED");
+        return;
+      }
     }
     tunnel.rtc = void 0;
     tunnel.transport = "relay";
+    tunnel.transportMode = void 0;
     await rtc.close();
     this.logger.warn("webrtc negotiation failed; falling back to relay", {
       connectionId: shortId3(tunnel.connectionId),
@@ -119823,11 +120047,14 @@ var HostServerConnection = class {
       transport
     });
   }
-  async sendRelay(tunnel, ciphertext) {
+  async sendRelay(tunnel, ciphertext, explicitCounter) {
+    if (tunnel.dataSocketOpening !== void 0) {
+      await tunnel.dataSocketOpening;
+    }
     if (this.tunnels.get(tunnel.connectionId) !== tunnel || tunnel.channel === void 0) {
       throw new Error("Relay tunnel closed");
     }
-    const counter = Number(tunnel.noise.sendingCounter() - 1n);
+    const counter = explicitCounter ?? Number(tunnel.noise.sendingCounter() - 1n);
     if (!Number.isSafeInteger(counter) || counter < 0) throw new ControlConnectionError("FRAME_TOO_LARGE", "Noise transport counter overflowed.");
     const socket = tunnel.dataSocket ?? this.socket;
     if (socket === void 0) throw new Error("Relay transport closed");

@@ -50,8 +50,14 @@ function nativeModule(rn: typeof import('react-native')): ForegroundServiceModul
   return native
 }
 
+let serviceActive = false
+
 /** iOS/web/Node skip this Android-only service; Android requires a rebuilt native module. */
 export const foregroundService = {
+  isActive(): boolean {
+    const rn = reactNative()
+    return rn?.Platform.OS === 'android' && serviceActive
+  },
   notifyTask(hostId: string, sessionId: string, title: string, body: string): void {
     const rn = reactNative()
     if (rn?.Platform.OS !== 'android') return
@@ -90,11 +96,16 @@ export const foregroundService = {
       if (!await rn.PermissionsAndroid.check(permission)) await rn.PermissionsAndroid.request(permission)
     }
     await native.start()
+    serviceActive = true
   },
   async stop(): Promise<void> {
     const rn = reactNative()
     if (rn?.Platform.OS !== 'android') return
-    await nativeModule(rn).stop()
+    try {
+      await nativeModule(rn).stop()
+    } finally {
+      serviceActive = false
+    }
   },
   async setStatus(status: 'connecting' | 'connected' | 'reconnecting', hostName = '', hostId = ''): Promise<void> {
     const rn = reactNative()

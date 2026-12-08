@@ -35,6 +35,7 @@ import {
   type RtcDiagnosticEvent,
   type RtcSelectedTransport,
   type RtcSignal,
+  type RtcTurnAttemptDiagnostics,
 } from './rtc-data-channel.js'
 import { BaseTransport } from './transport.js'
 import { fromBase64Url, toBase64Url } from './util.js'
@@ -138,6 +139,7 @@ export class AdaptiveTransport extends BaseTransport {
   private relayAssignment?: RelayAssignment
   private dataReady = false
   private dataSocketTimer?: ReturnType<typeof setTimeout>
+  private demoteRelayOpening?: Promise<void>
   private isUpgradedLegActive?: () => boolean
   private recoveryTicket?: string
   private relayRecoveryTicket?: string
@@ -162,6 +164,7 @@ export class AdaptiveTransport extends BaseTransport {
     this.webrtcEnabled = true
     this.serverNegotiateTimeoutMs = undefined
     this.dataMode = 'relay'
+    this.demoteRelayOpening = undefined
     this.isUpgradedLegActive = undefined
     this.selected = undefined
     this.connectedAt = undefined
@@ -208,9 +211,23 @@ export class AdaptiveTransport extends BaseTransport {
     if (this.dataMode === 'webrtc') {
       const rtc = this.rtc
       if (rtc === undefined) throw new Error('webrtc data channel is not available')
-      this.bytesSent += data.byteLength
-      await rtc.send(data)
-      return
+      try {
+        await rtc.send(data)
+        this.bytesSent += data.byteLength
+        this.relayCounter += 1
+        return
+      } catch (error) {
+        if (this.rtc === rtc && this.dataMode === 'webrtc' && this.canDemoteWebRtcToRelay()) {
+          await this.demoteWebRtcToRelay(rtc, error instanceof Error ? error : new Error('WebRTC data channel send failed'))
+          if (this.selected !== 'relay' || this.connectionId === undefined) throw error
+        } else {
+          throw error
+        }
+      }
+    }
+    if (this.demoteRelayOpening !== undefined) {
+      await this.demoteRelayOpening
+      if (this.connectionId === undefined) throw new Error('adaptive transport is not connected')
     }
     const socket = this.dataSocket ?? this.socket
     if (socket?.readyState !== WebSocket.OPEN) throw new Error('adaptive transport is not connected')
@@ -357,7 +374,9 @@ export class AdaptiveTransport extends BaseTransport {
           throw new Error('connect.accepted did not include a connectionId')
         }
         this.connectionId = payload.connectionId
-        if (this.options.useServerNegotiateTimeout && typeof payload.webrtcFallbackTimeoutMs === 'number') {
+        if (typeof payload.webrtcFallbackTimeoutMs === 'number'
+          && Number.isSafeInteger(payload.webrtcFallbackTimeoutMs)
+          && payload.webrtcFallbackTimeoutMs > 0) {
           this.serverNegotiateTimeoutMs = payload.webrtcFallbackTimeoutMs
         }
         if (payload.parallelConnections === true) this.options.onParallelConnections?.()
@@ -421,7 +440,17 @@ export class AdaptiveTransport extends BaseTransport {
         }
         return
       }
-      if (frame.type === 'signal.offer' || frame.type === 'transport.selected') return
+      if (frame.type === 'signal.offer') return
+      if (frame.type === 'transport.selected') {
+        const payload = frame.payload as Partial<TransportSelectedPayload>
+        if (payload.connectionId === this.connectionId
+          && payload.transport === 'relay'
+          && this.dataMode === 'webrtc'
+          && this.rtc !== undefined) {
+          void this.demoteWebRtcToRelay(this.rtc, new Error('Peer demoted active WebRTC channel to Relay'), false)
+        }
+        return
+      }
       if (frame.type === 'ping') this.sendControl('pong', frame.payload)
     } catch (error) {
       const failure = error instanceof Error ? error : new Error('Invalid adaptive control frame')
@@ -541,6 +570,11 @@ export class AdaptiveTransport extends BaseTransport {
     const effectiveNegotiateTimeoutMs = iceServers.length === 0
       ? Math.min(negotiatedMs ?? DEFAULT_EMPTY_ICE_NEGOTIATE_TIMEOUT_MS, DEFAULT_EMPTY_ICE_NEGOTIATE_TIMEOUT_MS)
       : negotiatedMs
+    const iceTransportPolicy = this.negotiatedTransports().includes('turn')
+      && !this.negotiatedTransports().some(transport => transport === 'lan' || transport === 'p2p')
+      ? 'relay'
+      : 'all'
+    const turnAttempt = summarizeTurnAttempt(iceServers, iceTransportPolicy, effectiveNegotiateTimeoutMs ?? 8_000)
     this.options.onWebRtcStarted?.(effectiveNegotiateTimeoutMs ?? 8_000)
     const rtc = new RtcDataChannelTransport({
       role: 'initiator',
@@ -548,19 +582,22 @@ export class AdaptiveTransport extends BaseTransport {
       iceServers,
       // A TURN-only attempt must constrain ICE itself. Otherwise a faster
       // direct pair wins, then gets rejected as an unnegotiated transport.
-      iceTransportPolicy: this.negotiatedTransports().includes('turn')
-        && !this.negotiatedTransports().some(transport => transport === 'lan' || transport === 'p2p')
-        ? 'relay'
-        : 'all',
+      iceTransportPolicy,
       onSignal: signal => this.sendRtcSignal(signal),
       negotiateTimeoutMs: effectiveNegotiateTimeoutMs,
       label: `client->${this.options.targetDeviceId}`,
       onDiagnostic: event => {
-        this.lastRtcDiagnostics = event.diagnostics
-        try { this.options.onWebRtcDiagnostic?.(event) } catch { /* diagnostics must not block negotiation */ }
+        const enrichedDiagnostics = { ...event.diagnostics, turnAttempt }
+        this.lastRtcDiagnostics = enrichedDiagnostics
+        try { this.options.onWebRtcDiagnostic?.({ ...event, diagnostics: enrichedDiagnostics }) } catch { /* diagnostics must not block negotiation */ }
       },
     })
     this.rtc = rtc
+    const initialDiagnostics = { ...rtc.diagnostics(), turnAttempt }
+    this.lastRtcDiagnostics = initialDiagnostics
+    try {
+      this.options.onWebRtcDiagnostic?.({ type: 'turn-attempt', turnAttempt, diagnostics: initialDiagnostics })
+    } catch { /* diagnostics must not block negotiation */ }
     rtc.onMessage(data => {
       if (this.lease && !this.lease.valid()) return
       this.bytesReceived += data.byteLength
@@ -572,26 +609,92 @@ export class AdaptiveTransport extends BaseTransport {
       // transport switches to Relay. That is not a loss of the established
       // Adaptive transport, so only surface closes from an active WebRTC path.
       if (this.rtc === rtc && this.dataMode === 'webrtc') {
-        const transport = this.selected
-        this.failConnection(new Error('Active WebRTC channel closed'), {
-          reason: 'webrtc-closed',
-          ...(transport === 'lan' || transport === 'p2p' || transport === 'turn' ? { transport } : {}),
-        })
+        void this.demoteWebRtcToRelay(rtc, new Error('Active WebRTC channel closed'))
       }
     })
     try {
       await rtc.connect(signal)
     } catch (error) {
       throwIfAborted(signal)
-      this.lastRtcDiagnostics = rtc.diagnostics()
+      this.lastRtcDiagnostics = { ...rtc.diagnostics(), turnAttempt }
       await rtc.close()
       if (this.rtc === rtc) this.rtc = undefined
       throwIfAborted(signal)
       throw error
     }
     throwIfAborted(signal)
-    this.lastRtcDiagnostics = rtc.diagnostics()
+    this.lastRtcDiagnostics = { ...rtc.diagnostics(), turnAttempt }
     return { transport: rtc.selectedTransport() ?? 'p2p', relayUrl: rtc.selectedRelayUrl() }
+  }
+
+  private canDemoteWebRtcToRelay(): boolean {
+    return !this.options.failOnWebRtcFallback
+      && this.connectionId !== undefined
+      && this.lifetime !== undefined
+      && this.negotiatedTransports().includes('relay')
+      && this.socket?.readyState === WebSocket.OPEN
+  }
+
+  private async demoteWebRtcToRelay(
+    rtc: RtcDataChannelTransport,
+    reason: Error,
+    notifyPeer = true,
+  ): Promise<void> {
+    if (this.rtc !== rtc || this.dataMode !== 'webrtc') return
+    const previousTransport = this.selected
+    const transportDiagnostic = previousTransport === 'lan' || previousTransport === 'p2p' || previousTransport === 'turn'
+      ? { transport: previousTransport }
+      : {}
+    if (!this.canDemoteWebRtcToRelay()) {
+      this.failConnection(reason, { reason: 'webrtc-closed', ...transportDiagnostic })
+      return
+    }
+    const lifetime = this.lifetime
+    const connectionId = this.connectionId!
+    const existingTurnAttempt = this.lastRtcDiagnostics?.turnAttempt
+    const diagnostics = {
+      ...rtc.diagnostics(),
+      ...(existingTurnAttempt === undefined ? {} : { turnAttempt: existingTurnAttempt }),
+    }
+    this.lastRtcDiagnostics = diagnostics
+    this.rtc = undefined
+    this.dataMode = 'relay'
+    this.selected = 'relay'
+    void rtc.close().catch(() => undefined)
+    try {
+      this.options.onWebRtcFallback?.(reason, diagnostics)
+    } catch { /* diagnostics must not block failover */ }
+
+    const finishDemote = async (): Promise<void> => {
+      if (this.relayAssignment !== undefined && !this.dataReady) {
+        await this.openDataSocket(this.relayAssignment)
+      }
+      if (this.lifetime !== lifetime || this.connectionId !== connectionId) return
+      if (notifyPeer && this.socket?.readyState === WebSocket.OPEN) {
+        this.sendControl('transport.selected', {
+          connectionId,
+          targetDeviceId: this.options.targetDeviceId,
+          transport: 'relay',
+        } satisfies TransportSelectedPayload)
+      }
+    }
+
+    const opening = finishDemote()
+    this.demoteRelayOpening = opening
+    try {
+      await opening
+    } catch (error) {
+      if (this.lifetime === lifetime) {
+        this.failConnection(
+          error instanceof Error ? error : new Error('Relay failover failed'),
+          { reason: 'webrtc-closed', ...transportDiagnostic },
+        )
+      }
+    } finally {
+      if (this.demoteRelayOpening === opening) {
+        this.demoteRelayOpening = undefined
+      }
+    }
   }
 
   markSecureReady(): void {
@@ -944,6 +1047,7 @@ export class AdaptiveTransport extends BaseTransport {
     this.socket = undefined
     this.dataSocket = undefined
     this.dataReady = false
+    this.demoteRelayOpening = undefined
     this.isUpgradedLegActive = undefined
     if (this.dataSocketTimer !== undefined) {
       clearTimeout(this.dataSocketTimer)
@@ -1024,6 +1128,35 @@ function socketState(readyState: number | undefined): AdaptiveConnectionDetails[
   if (readyState === 1) return 'open'
   if (readyState === 2) return 'closing'
   return 'closed'
+}
+
+function summarizeTurnAttempt(
+  iceServers: readonly RtcIceServer[],
+  iceTransportPolicy: 'all' | 'relay',
+  timeoutMs: number,
+): RtcTurnAttemptDiagnostics {
+  let turnServerCount = 0
+  let stunServerCount = 0
+  for (const server of iceServers) {
+    const urls = Array.isArray(server.urls) ? server.urls : [server.urls]
+    let hasTurn = false
+    let hasStun = false
+    for (const raw of urls) {
+      if (typeof raw !== 'string') continue
+      const lower = raw.trim().toLowerCase()
+      if (lower.startsWith('turn:') || lower.startsWith('turns:')) hasTurn = true
+      else if (lower.startsWith('stun:') || lower.startsWith('stuns:')) hasStun = true
+    }
+    if (hasTurn) turnServerCount += 1
+    if (hasStun) stunServerCount += 1
+  }
+  return {
+    configured: turnServerCount > 0,
+    turnServerCount,
+    stunServerCount,
+    iceTransportPolicy,
+    timeoutMs,
+  }
 }
 
 function negotiateTimeout(serverMs: number | undefined, localMs: number | undefined): number | undefined {

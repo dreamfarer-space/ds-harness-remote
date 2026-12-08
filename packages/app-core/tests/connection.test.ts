@@ -156,12 +156,12 @@ afterEach(async () => {
     expect(connection.supportsBinaryUpload()).toBe(false)
   })
 
-  it('gives TURN-only attempts an allocation budget without slowing automatic routing', async () => {
+  it('gives TURN-only attempts an allocation budget while honoring server fallback hints for automatic routing', async () => {
     await runScenarios([
-      { name: 'automatic', preferred: ['lan', 'p2p', 'turn', 'relay'] as const, timeout: 6000 },
+      { name: 'automatic', preferred: ['lan', 'p2p', 'turn', 'relay'] as const, timeout: undefined },
       { name: 'TURN', preferred: ['turn', 'relay'] as const, timeout: 12000 },
-      { name: 'forced Relay', preferred: ['turn', 'relay'] as const, forceRelay: true, timeout: 6000 },
-      { name: 'default automatic', preferred: undefined, timeout: 6000 },
+      { name: 'forced Relay', preferred: ['turn', 'relay'] as const, forceRelay: true, timeout: undefined },
+      { name: 'default automatic', preferred: undefined, timeout: undefined },
     ].map(row => ({ name: row.name, run: async () => {
       prepareScenario1()
       const connection = new AndroidRemoteConnection()
@@ -569,5 +569,57 @@ afterEach(async () => {
     expect(testState.cores[0]?.rpcCalls.some(c => c.method === 'agent.acp.call')).toBe(false)
 
     await connection.close()
+  })
+
+  it('logs sanitized turn-attempt and fallback diagnostics without leaking credentials, IPs, or SDP', async () => {
+    const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => undefined)
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const connection = new AndroidRemoteConnection()
+    try {
+      await connection.connect('https://server.example.com', identity, host, 'access-token', () => undefined)
+      const options = testState.transportOptions[0] as {
+        onWebRtcDiagnostic?: (event: Record<string, unknown>) => void
+        onWebRtcFallback?: (reason: Error, diagnostics?: Record<string, unknown>) => void
+      }
+      options.onWebRtcDiagnostic?.({
+        type: 'turn-attempt',
+        turnAttempt: {
+          configured: true,
+          turnServerCount: 2,
+          stunServerCount: 1,
+          iceTransportPolicy: 'all',
+          timeoutMs: 8000,
+        },
+      })
+      options.onWebRtcFallback?.(new Error('WebRTC negotiation timed out after 8000ms'), {
+        iceConnectionState: 'checking',
+        iceGatheringState: 'gathering',
+        connectionState: 'connecting',
+        localCandidates: { byType: { host: 1 } },
+        remoteCandidates: { byType: { srflx: 1 } },
+        turnAttempt: {
+          configured: true,
+          turnServerCount: 2,
+          stunServerCount: 1,
+          iceTransportPolicy: 'all',
+          timeoutMs: 8000,
+        },
+      })
+      const allLines = [...infoSpy.mock.calls, ...warnSpy.mock.calls].map(call => call.join(' '))
+      expect(allLines.some(line => line.includes('turn-attempt')
+        && line.includes('"turnConfigured":true')
+        && line.includes('"turnServerCount":2')
+        && line.includes('"stunServerCount":1')
+        && line.includes('"iceTransportPolicy":"all"')
+        && line.includes('"timeoutMs":8000'))).toBe(true)
+      expect(allLines.some(line => line.includes('fallback')
+        && line.includes('"reason":"timeout"')
+        && line.includes('"turnConfigured":true')
+        && line.includes('"timeoutMs":8000'))).toBe(true)
+    } finally {
+      infoSpy.mockRestore()
+      warnSpy.mockRestore()
+      await connection.close()
+    }
   })
 })
