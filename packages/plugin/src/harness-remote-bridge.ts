@@ -41,7 +41,6 @@ import type { LocalTypertGateway, TypertRpcResult } from './typert-gateway-contr
 import { isMessageFilePath, MessageFileAttachments, type MessageFileAttachment } from './message-file-attachment.js'
 import { CodexWorkspaceBridge } from './codex-workspace-bridge.js'
 import { BOT_REMOTE_OPERATION_SET, sanitizeBotRequestBody, sanitizeBotResponseJson } from './plugin-route-bridge.js'
-import { compareVersions } from './version-compare.js'
 import { createTransferSchemas, PeerTransferStore } from './virtual-peer-transfer.js'
 import { extractSessionIdFromGatewayPayload } from './session-history-cache.js'
 import {
@@ -265,6 +264,7 @@ export const WORKSPACE_FILE_READ_ENDPOINTS = new Set([
   'workspaceFiles/read',
   'workspaceFiles/readBytes',
   'workspaceFiles/readAll',
+  'workspaceFiles/readRelated',
   'workspaceFiles/stat',
 ])
 
@@ -503,7 +503,7 @@ export class HarnessRemoteBridge {
         nativePayload = await this.resolveMessageFilePayload(nativePayload, params.endpoint, signal)
       } else if (this.resolveWorkspaceRoot !== undefined
         && (WORKSPACE_FILE_READ_ENDPOINTS.has(params.endpoint) || OFFICE_RENDER_ENDPOINTS.has(params.endpoint)
-          || (params.endpoint === 'workspaceFiles/list' && this.requiresWorkspaceTreeContainment()))) {
+          || params.endpoint === 'workspaceFiles/list')) {
         nativePayload = await this.assertNativeWorkspaceFileCall(params.endpoint, nativePayload, signal)
       }
       if (params.endpoint === 'session/prompt') {
@@ -809,37 +809,42 @@ export class HarnessRemoteBridge {
     if (this.streams.size >= MAX_ACTIVE_STREAMS) {
       throw new RpcError('RATE_LIMITED', 'Too many Harness Remote streams are open.', undefined, true)
     }
+    if (this.lifetime.signal.aborted) {
+      this.lifetime.signal.throwIfAborted()
+    }
     const controller = new AbortController()
+    const signal = AbortSignal.any([this.lifetime.signal, controller.signal])
     this.streams.set(params.streamId, { controller })
     let source: AsyncIterable<unknown>
     try {
       let payload = normalizeWorkspaceChangesPayload(params.endpoint, params.payload, this.harnessVersion)
       const messageFileWatch = params.endpoint === 'workspaceFiles/changes' && isMessageFilePath(requestArgs(params.payload).path)
       if (messageFileWatch) {
-        payload = await this.resolveMessageFilePayload(params.payload, params.endpoint, controller.signal)
+        payload = await this.resolveMessageFilePayload(params.payload, params.endpoint, signal)
       }
-      const virtualSource = await this.codexWorkspace?.open(params.endpoint, params.payload, controller.signal)
+      const virtualSource = await this.codexWorkspace?.open(params.endpoint, params.payload, signal)
       if (virtualSource === undefined && params.endpoint === 'workspaceFiles/changes' && !messageFileWatch
-        && this.resolveWorkspaceRoot !== undefined && this.requiresWorkspaceTreeContainment()) {
-        payload = await this.assertNativeWorkspaceFileCall(params.endpoint, payload, controller.signal)
+        && this.resolveWorkspaceRoot !== undefined) {
+        payload = await this.assertNativeWorkspaceFileCall(params.endpoint, payload, signal)
       }
+      signal.throwIfAborted()
       source = virtualSource ?? await (params.endpoint === 'terminal/follow' && this.terminalCarrier !== undefined
-          ? this.terminalCarrier.open(params.payload, controller.signal)
-          : this.gateway.open(params.endpoint, payload, controller.signal))
-      controller.signal.throwIfAborted()
+          ? this.terminalCarrier.open(params.payload, signal)
+          : this.gateway.open(params.endpoint, payload, signal))
+      signal.throwIfAborted()
     } catch (error) {
       this.streams.delete(params.streamId)
       controller.abort()
       throw error
     }
-    if (params.endpoint === '$events') source = this.remoteEventsWithFallback(source, controller.signal)
+    if (params.endpoint === '$events') source = this.remoteEventsWithFallback(source, signal)
     if (params.endpoint === 'terminal/watch') source = this.terminal.watch(params.payload, source)
     const historyFollow = params.endpoint === 'session/follow'
     const sessionId = historyFollow ? journalSessionId(params.payload) : undefined
     void this.pump(
       params.streamId,
       source,
-      controller.signal,
+      signal,
       historyFollow,
       params.transferFrames,
       params.endpoint === '$events',
@@ -1155,8 +1160,13 @@ export class HarnessRemoteBridge {
     signal: AbortSignal,
   ): Promise<unknown> {
     const rootPayload = isRecord(payload) ? payload : {}
-    const args = requestArgs(payload)
-    if ((endpoint === 'workspaceFiles/list' || endpoint === 'workspaceFiles/changes') && typeof args.path !== 'string') {
+    // Validate the actual Typert argument envelope; never authorize a nested
+    // request alias while forwarding different top-level arguments to the gateway.
+    const args = isRecord(rootPayload.args) ? rootPayload.args : rootPayload
+    const legacyPathlessChanges = endpoint === 'workspaceFiles/changes'
+      && !requiresWorkspaceChangePath(this.harnessVersion)
+      && !Object.hasOwn(args, 'path')
+    if (!legacyPathlessChanges && (endpoint === 'workspaceFiles/list' || endpoint === 'workspaceFiles/changes') && typeof args.path !== 'string') {
       throw new RpcError('INVALID_MESSAGE', 'A workspace path is required.')
     }
     const sessionId = typeof args.workspaceFileScopeId === 'string'
@@ -1172,6 +1182,9 @@ export class HarnessRemoteBridge {
     const sessionWorkspace = await this.resolveWorkspaceRootForSession(sessionId, signal)
     if (!sessionWorkspace) {
       throw workspaceFileFailure('WORKSPACE_UNAVAILABLE', 'The workspace is unavailable.', 'authority-unavailable')
+    }
+    if (legacyPathlessChanges) {
+      return payload
     }
 
     const options = isRecord(args.options) ? args.options : undefined
@@ -1340,14 +1353,37 @@ export class HarnessRemoteBridge {
         throw workspaceFileFailure('WORKSPACE_PATH_DENIED', 'The workspace root is invalid or a symlink.', 'root-invalid')
       }
 
-      // Alpha.3's native tree follows workspace links outside the root. For
-      // Remote listings and watches, dispatch only the verified in-root path.
+      // For Remote listings and watches across all Harness versions, confine
+      // targets to the physical workspace root and dispatch only the verified
+      // canonical in-root path.
       if (endpoint === 'workspaceFiles/list' || endpoint === 'workspaceFiles/changes') {
-        const canonicalRel = relative(root, await realpath(candidate))
+        const canonical = await realpath(candidate)
+        if (process.platform === 'win32') {
+          const rootDrive = parse(root).root.toLowerCase()
+          const canonicalDrive = parse(canonical).root.toLowerCase()
+          if (rootDrive !== canonicalDrive) {
+            throw workspaceFileFailure('WORKSPACE_PATH_DENIED', 'The requested workspace path is outside the workspace.', 'outside-root')
+          }
+        }
+        const canonicalRel = relative(root, canonical)
         if (isPathOutside(canonicalRel)) {
           throw workspaceFileFailure('WORKSPACE_PATH_DENIED', 'The requested workspace path is outside the workspace.', 'outside-root')
         }
-        return canonicalRel === '' ? '.' : process.platform === 'win32' ? canonicalRel.replaceAll('\\', '/') : canonicalRel
+        const safeRel = canonicalRel === '' ? '.' : (process.platform === 'win32' ? canonicalRel.replaceAll('\\', '/') : canonicalRel)
+        const dispatchedCandidate = resolve(root, safeRel)
+        const dispatchedCanonical = await realpath(dispatchedCandidate)
+        if (process.platform === 'win32') {
+          const rootDrive = parse(root).root.toLowerCase()
+          const dispatchedDrive = parse(dispatchedCanonical).root.toLowerCase()
+          if (rootDrive !== dispatchedDrive) {
+            throw workspaceFileFailure('WORKSPACE_PATH_DENIED', 'The requested workspace path is outside the workspace.', 'outside-root')
+          }
+        }
+        const dispatchedRel = relative(root, dispatchedCanonical)
+        if (isPathOutside(dispatchedRel)) {
+          throw workspaceFileFailure('WORKSPACE_PATH_DENIED', 'The requested workspace path is outside the workspace.', 'outside-root')
+        }
+        return safeRel
       }
 
       const rel = relative(root, candidate)
@@ -1412,10 +1448,6 @@ export class HarnessRemoteBridge {
       const reason = (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'not-found' as const : 'io' as const
       throw workspaceFileFailure('WORKSPACE_PATH_DENIED', 'The requested workspace path is unavailable.', reason)
     }
-  }
-
-  private requiresWorkspaceTreeContainment(): boolean {
-    return compareVersions(this.harnessVersion?.trim().replace(/^dsh-/, '') ?? '', '0.2.3-alpha.3') >= 0
   }
 
 }
@@ -1649,8 +1681,10 @@ function isDshV02OrNewer(version: string | undefined): boolean {
 function requiresWorkspaceChangePath(version: string | undefined): boolean {
   const match = /^(?:dsh-)?v?(\d+)\.(\d+)\.(\d+)(?:-|$)/u.exec(version?.trim() ?? '')
   if (match === null) return false
-  return Number(match[1]) === 0
-    && ((Number(match[2]) === 1 && Number(match[3]) >= 7) || Number(match[2]) === 2)
+  const major = Number(match[1])
+  const minor = Number(match[2])
+  const patch = Number(match[3])
+  return major > 0 || (major === 0 && (minor > 1 || (minor === 1 && patch >= 7)))
 }
 
 export async function dispatchCommandForHost(
