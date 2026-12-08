@@ -1,0 +1,50 @@
+name: Sync upstream in-flight registry (fork-only)
+
+on:
+  schedule:
+    # Run every 4 hours off the top of the hour to keep `.stitch/UPSTREAM_IN_FLIGHT.md` fresh.
+    - cron: '17 */4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream-in-flight
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    # Fork-only guard: never run on upstream or other forks accidentally.
+    if: github.repository == 'dreamfarer-space/ds-harness-remote'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out fork main
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24.22.3
+
+      - name: Generate upstream in-flight registry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UPSTREAM_REPO: liguobao/ds-harness-remote
+        run: node .stitch/sync-upstream-in-flight.mjs
+
+      - name: Commit updated registry if changed
+        run: |
+          if git diff --quiet -- .stitch/UPSTREAM_IN_FLIGHT.md && [ -z "$(git ls-files --others --exclude-standard -- .stitch/UPSTREAM_IN_FLIGHT.md)" ]; then
+            echo "No changes in .stitch/UPSTREAM_IN_FLIGHT.md"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .stitch/UPSTREAM_IN_FLIGHT.md
+          git commit -m "chore(stitch): refresh upstream in-flight PR registry [skip ci]"
+          git push origin HEAD:main
