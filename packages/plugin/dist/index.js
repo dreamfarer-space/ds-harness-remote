@@ -75180,6 +75180,39 @@ defineMethod("transform", [
 var DEFAULT_REMOTE_SERVER_URL = "https://dsh.r2049.cn";
 var DEFAULT_DETACHED_APPROVAL_GRACE_SEC = 300;
 var MAX_DETACHED_APPROVAL_GRACE_SEC = 600;
+var DEFAULT_SECURITY_PROFILE = "restricted";
+var SECURITY_PROFILE_DEFAULTS = {
+  restricted: {
+    terminal: false,
+    remoteTools: false,
+    localAgents: false,
+    clientMode: false
+  },
+  developer: {
+    terminal: true,
+    remoteTools: false,
+    localAgents: true,
+    clientMode: true
+  },
+  full: {
+    terminal: true,
+    remoteTools: true,
+    localAgents: true,
+    clientMode: true
+  }
+};
+function allowsClientMode(config2) {
+  return SECURITY_PROFILE_DEFAULTS[config2.securityProfile].clientMode || config2.role === "client" || config2.role === "both";
+}
+function parseSecurityProfileEnv(value) {
+  if (value === void 0) return void 0;
+  const normalized = value.trim();
+  if (normalized === "") return void 0;
+  if (normalized === "restricted" || normalized === "developer" || normalized === "full") {
+    return normalized;
+  }
+  throw new TypeError(`DSH_SECURITY_PROFILE must be restricted, developer, or full (got: ${normalized})`);
+}
 function clampDetachedApprovalGraceSec(value) {
   if (value === void 0 || !Number.isFinite(value)) return DEFAULT_DETACHED_APPROVAL_GRACE_SEC;
   return Math.min(MAX_DETACHED_APPROVAL_GRACE_SEC, Math.max(0, Math.floor(value)));
@@ -75187,6 +75220,7 @@ function clampDetachedApprovalGraceSec(value) {
 var entryConfigSchema = Schema.object({
   enabled: Schema.boolean(),
   role: Schema.union(["host", "client", "both"]),
+  securityProfile: Schema.union(["restricted", "developer", "full"]),
   serverUrl: Schema.string(),
   httpServerAllowlist: Schema.array(Schema.string()),
   deviceName: Schema.string(),
@@ -75233,6 +75267,7 @@ var reconnectSchema = external_exports.union([
 var configSchema = external_exports.object({
   enabled: external_exports.boolean().optional(),
   role: external_exports.enum(["host", "client", "both"]).optional(),
+  securityProfile: external_exports.enum(["restricted", "developer", "full"]).optional(),
   serverUrl: external_exports.string().url().optional(),
   httpServerAllowlist: external_exports.array(external_exports.string().trim().min(1).max(128)).max(64).optional(),
   deviceName: external_exports.string().trim().min(1).max(80).optional(),
@@ -75258,12 +75293,15 @@ var configSchema = external_exports.object({
 }).strict();
 function resolveConfig(input4 = {}, env = process.env) {
   const parsed = configSchema.parse(input4);
+  const securityProfile = parsed.securityProfile ?? parseSecurityProfileEnv(env.DSH_SECURITY_PROFILE) ?? DEFAULT_SECURITY_PROFILE;
+  const profileDefaults = SECURITY_PROFILE_DEFAULTS[securityProfile];
   const configuredCursorBackend = parsed.acp?.backends?.find((item) => item.id === "cursor");
   const legacyCursorEnabled = parsed.acp?.backend === "cursor" ? parsed.acp.enabled : void 0;
   const cursorEnabled = configuredCursorBackend?.enabled ?? parsed.cursor?.enabled ?? legacyCursorEnabled ?? false;
   const codexBackend = parsed.acp?.backends?.find((item) => item.id === "codex");
-  const codexEnabled = codexBackend?.enabled ?? parsed.codex?.enabled ?? true;
-  const acpEnabled = parsed.acp?.enabled ?? true;
+  const codexEnabled = codexBackend?.enabled ?? parsed.codex?.enabled ?? profileDefaults.localAgents;
+  const hasExplicitEnabledAgent = codexEnabled || cursorEnabled || (parsed.acp?.backends?.some((item) => item.enabled === true) ?? false);
+  const acpEnabled = parsed.acp?.enabled ?? (profileDefaults.localAgents || hasExplicitEnabledAgent);
   const reconnect = typeof parsed.reconnect === "object" ? parsed.reconnect : {};
   const configuredServerUrl = parsed.serverUrl ?? env.DSH_REMOTE_SERVER;
   const httpServerAllowlist = normalizeHttpServerAllowlist(
@@ -75275,15 +75313,17 @@ function resolveConfig(input4 = {}, env = process.env) {
   if (maxDelayMs < initialDelayMs) {
     throw new TypeError("reconnect.maxDelayMs must be greater than or equal to reconnect.initialDelayMs");
   }
+  const terminalEnabled = parsed.terminal?.enabled ?? (env.DSH_REMOTE_TERMINAL_ENABLED === void 0 ? profileDefaults.terminal : env.DSH_REMOTE_TERMINAL_ENABLED === "true");
   return {
     enabled: parsed.enabled ?? true,
     role: parsed.role ?? "host",
+    securityProfile,
     ...serverUrl === void 0 ? {} : { serverUrl },
     httpServerAllowlist,
     deviceName: parsed.deviceName ?? env.DSH_REMOTE_DEVICE_NAME ?? hostname3(),
     hostControl: { enabled: parsed.hostControl?.enabled ?? true },
-    terminal: { enabled: parsed.terminal?.enabled ?? (env.DSH_REMOTE_TERMINAL_ENABLED === void 0 || env.DSH_REMOTE_TERMINAL_ENABLED === "true") },
-    remoteTools: { enabled: parsed.remoteTools?.enabled ?? true },
+    terminal: { enabled: terminalEnabled },
+    remoteTools: { enabled: parsed.remoteTools?.enabled ?? profileDefaults.remoteTools },
     sidebar: { entry: parsed.sidebar?.entry === "compact" ? "compact" : "standard" },
     loopback: { ports: [...new Set(parsed.loopback?.ports ?? [])] },
     forceRelay: parsed.forceRelay ?? false,
@@ -75314,7 +75354,7 @@ function resolveConfig(input4 = {}, env = process.env) {
         const cwd2 = configured?.cwd ?? legacy?.cwd;
         return {
           id: id7,
-          enabled: configured?.enabled ?? legacy?.enabled ?? (id7 === "codex" ? codexEnabled : id7 === "cursor" ? cursorEnabled : id7 === "pi" ? true : id7 === "claude" ? true : id7 === "opencode" ? true : id7 === "hermes" || id7 === "kimi" ? false : parsed.acp !== void 0),
+          enabled: configured?.enabled ?? legacy?.enabled ?? (id7 === "codex" ? codexEnabled : id7 === "cursor" ? cursorEnabled : id7 === "pi" || id7 === "claude" || id7 === "opencode" ? profileDefaults.localAgents : id7 === "hermes" || id7 === "kimi" ? false : profileDefaults.localAgents && parsed.acp !== void 0),
           command: configured?.command ?? legacy?.command ?? cursorCommand ?? defaults[id7] ?? id7,
           args: id7 === "codex" ? ["app-server"] : configured?.args ?? legacy?.args ?? (id7 === "pi" || id7 === "claude" ? [] : ["acp"]),
           ...cwd2 === void 0 ? {} : { cwd: cwd2 }
@@ -115271,6 +115311,7 @@ var PluginControlRuntime = class {
         return ok3(view);
       }
       if (endpoint === "settings.development.set") return ok3(await this.setDevelopment(payload));
+      if (endpoint === "settings.securityProfile.set") return ok3(await this.setSecurityProfile(payload));
       if (endpoint === "settings.appearance.set") return ok3(await this.setAppearance(payload));
       if (endpoint === "settings.get") return ok3(await this.settingsView());
       if (endpoint === "settings.configure") return ok3(await this.configure(payload));
@@ -115640,14 +115681,60 @@ var PluginControlRuntime = class {
     const next = resolveConfig({
       ...current,
       logLevel: value.debugLogging === void 0 ? current.logLevel : value.debugLogging ? "debug" : "info",
-      terminal: { enabled: value.terminalEnabled === void 0 ? current.terminal?.enabled ?? true : value.terminalEnabled },
-      remoteTools: { enabled: value.remoteToolsEnabled === void 0 ? current.remoteTools?.enabled ?? true : value.remoteToolsEnabled },
+      terminal: { enabled: value.terminalEnabled === void 0 ? current.terminal?.enabled ?? false : value.terminalEnabled },
+      remoteTools: { enabled: value.remoteToolsEnabled === void 0 ? current.remoteTools?.enabled ?? false : value.remoteToolsEnabled },
       loopback: { ports: value.ports === void 0 ? current.loopback?.ports ?? [] : value.ports }
     });
     await this.settings.replace(editableConfig(next));
+    this.config = next;
     if (value.terminalEnabled !== void 0) this.host?.setTerminalEnabled?.(value.terminalEnabled);
     if (value.ports !== void 0) this.host?.setLoopbackPorts?.(value.ports);
     return this.settingsView();
+  }
+  async setSecurityProfile(payload) {
+    if (this.settings === void 0) {
+      throw new ClientModeError("SETTINGS_UNAVAILABLE", "DSH user settings are unavailable in this profile.");
+    }
+    const securityProfile = record11(payload).securityProfile;
+    if (securityProfile !== "restricted" && securityProfile !== "developer" && securityProfile !== "full") {
+      throw new ClientModeError("INVALID_MESSAGE", "Security profile must be restricted, developer, or full.");
+    }
+    const previous = resolveConfig(this.settings.get());
+    const next = resolveConfig(resetProfileCapabilities(previous, securityProfile));
+    const remoteToolsChanged = (previous.remoteTools?.enabled ?? false) !== (next.remoteTools?.enabled ?? false);
+    const clientModeChanged = next.serverUrl !== void 0 && this.client !== void 0 !== allowsClientMode(next);
+    if (clientModeChanged && this.switchServer !== void 0) {
+      if (this.serverSwitchFlight !== void 0) {
+        throw new ClientModeError("SERVER_SWITCH_BUSY", "A Server switch is already in progress.");
+      }
+      const flight = (async () => {
+        await this.logoutFlight;
+        await this.settings.replace(editableConfig(next));
+        try {
+          const runtimes = await this.switchServer(next);
+          this.client = runtimes.client;
+          this.host = runtimes.host;
+          this.config = next;
+          this.clearStartupFailure();
+        } catch (error62) {
+          this.config = next;
+          this.setStartupFailure(error62);
+          throw error62;
+        }
+        return { ...await this.settingsView(), applies: remoteToolsChanged ? "restart" : "live" };
+      })();
+      this.serverSwitchFlight = flight;
+      try {
+        return await flight;
+      } finally {
+        if (this.serverSwitchFlight === flight) this.serverSwitchFlight = void 0;
+      }
+    }
+    await this.settings.replace(editableConfig(next));
+    this.config = next;
+    this.host?.setTerminalEnabled?.(next.terminal.enabled);
+    await this.host?.setAgentBackends?.(next);
+    return { ...await this.settingsView(), applies: remoteToolsChanged || clientModeChanged ? "restart" : "live" };
   }
   async setAppearance(payload) {
     if (this.settings === void 0) throw new ClientModeError("SETTINGS_UNAVAILABLE", "DSH user settings are unavailable in this profile.");
@@ -115946,7 +116033,7 @@ var PluginControlRuntime = class {
     if (!merged.ok || !isRecord28(merged.value)) return merged;
     return ok3({
       ...merged.value,
-      remoteToolsEnabled: this.currentEditableConfig().remoteTools?.enabled !== false
+      remoteToolsEnabled: this.currentEditableConfig().remoteTools?.enabled === true
     });
   }
   hostOnlyStatus() {
@@ -115987,10 +116074,25 @@ function commandAvailable(command) {
 function isStorageUnavailableFailure(error62) {
   return error62 instanceof IdentityInvalidError && (error62.code === "STORAGE_CONFLICT" || error62.code === "IDENTITY_LOCKED");
 }
+var BUILTIN_ACP_BACKENDS = /* @__PURE__ */ new Set(["codex", "cursor", "antigravity", "pi", "claude", "opencode", "hermes", "kimi"]);
+function resetProfileCapabilities(current, securityProfile) {
+  const base = editableConfig(current);
+  const { terminal: _terminal, remoteTools: _remoteTools, codex: _codex, cursor: _cursor, acp: _acp, ...preserved } = base;
+  const customBackends = (current.acp?.backends ?? []).filter((item) => !BUILTIN_ACP_BACKENDS.has(item.id) || item.cwd !== void 0).map(({ enabled: _enabled, ...rest }) => rest);
+  const acpBackends = customBackends.length > 0 && !customBackends.some((item) => item.id === "antigravity") ? [...customBackends, { id: "antigravity", enabled: false }] : customBackends;
+  return {
+    ...preserved,
+    securityProfile,
+    codex: { binary: current.codex.binary },
+    cursor: { binary: current.cursor.binary },
+    ...acpBackends.length > 0 ? { acp: { backends: acpBackends } } : {}
+  };
+}
 function editableConfig(config2) {
   return {
     enabled: config2.enabled,
     role: config2.role,
+    securityProfile: config2.securityProfile,
     ...config2.serverUrl === void 0 ? {} : { serverUrl: config2.serverUrl },
     httpServerAllowlist: config2.httpServerAllowlist,
     terminal: config2.terminal,
@@ -123232,6 +123334,7 @@ var HostPluginRuntime = class {
       await Promise.all([this.codex.reconfigure(config2.codex), this.acp.reconfigure(config2.acp ?? { enabled: false, backends: [] })]);
       if (codexChanged) await this.codexWorkspaceState.dispose();
       this.config.codex = config2.codex;
+      this.config.acp = config2.acp;
     });
     this.backendUpdate = update;
     return update;
@@ -123252,13 +123355,22 @@ var HostPluginRuntime = class {
       fingerprint: this.identity.fingerprint,
       server: this.config.serverUrl ?? "not configured"
     });
-    const timedOut = await waitForStartupGrace(this.codex.start(), this.codexStartupGraceMs);
-    if (timedOut) {
-      this.logger.info("Codex initialization continuing in background after startup grace");
+    if (this.config.codex.enabled) {
+      const timedOut = await waitForStartupGrace(this.codex.start(), this.codexStartupGraceMs);
+      if (timedOut) {
+        this.logger.info("Codex initialization continuing in background after startup grace");
+      }
+    } else {
+      this.logger.info("Codex disabled by configuration; skipping startup");
     }
-    void this.acp.start().catch(() => {
-      this.logger.warn("ACP background initialization failed", { code: "ACP_START_FAILED" });
-    });
+    const hasEnabledAcpBackend = this.config.acp?.enabled === true && this.config.acp.backends.some((backend) => backend.id !== "codex" && backend.enabled);
+    if (hasEnabledAcpBackend) {
+      void this.acp.start().catch(() => {
+        this.logger.warn("ACP background initialization failed", { code: "ACP_START_FAILED" });
+      });
+    } else {
+      this.logger.info("ACP backends disabled by configuration; skipping startup");
+    }
     let attentionHarnessVersion = this.harnessVersion;
     if (this.serverApi !== void 0) {
       this.harnessVersion = await this.readHarnessVersion();
@@ -125017,7 +125129,7 @@ async function activate(ctx, readConfig, entryId, requireRemoteEvents = false) {
         }
       );
       let nextClientRuntime;
-      if (nextConfig.serverUrl !== void 0 && connection !== void 0) {
+      if (nextConfig.serverUrl !== void 0 && connection !== void 0 && allowsClientMode(nextConfig)) {
         const clientIdentities = new IdentityStore({
           directory: serverStorageDirectory(defaultIdentityDirectory, nextConfig.serverUrl, "client"),
           role: "client"
@@ -125133,6 +125245,10 @@ async function activate(ctx, readConfig, entryId, requireRemoteEvents = false) {
           if (clientRuntime !== void 0) {
             await clientRuntime.start();
             clientActive = true;
+          } else if (!allowsClientMode(config2)) {
+            logger2.info("client remote mode disabled by security profile; running in Host-only mode", {
+              securityProfile: config2.securityProfile
+            });
           } else {
             logger2.warn("client remote mode is unavailable", {
               serverConfigured: config2.serverUrl !== void 0,
@@ -125161,7 +125277,9 @@ async function activate(ctx, readConfig, entryId, requireRemoteEvents = false) {
       await logStore.flush();
     };
   }, "ds-harness-remote lifecycle");
-  if (config2.remoteTools?.enabled) installRemoteDiscoveryTools(ctx, () => closed || !clientActive ? void 0 : clientRuntime);
+  if (allowsClientMode(config2) && config2.remoteTools?.enabled) {
+    installRemoteDiscoveryTools(ctx, () => closed || !clientActive ? void 0 : clientRuntime);
+  }
 }
 function mountControlEffect(ctx, control, connection, logStore, logger2, label) {
   ctx.effect(() => {

@@ -1896,6 +1896,7 @@ function config(): ResolvedConfig {
     loopback: { ports: [] },
     enabled: true,
     role: 'both',
+    securityProfile: 'restricted',
     serverUrl: 'https://dsh.r2049.cn',
     deviceName: 'Local Harness',
     forceRelay: false,

@@ -381,6 +381,7 @@ function hostConnection(
       loopback: { ports: [] },
       enabled: true,
       role: 'host',
+      securityProfile: 'restricted',
       serverUrl: baseUrl,
       deviceName: 'Host',
       forceRelay: true,

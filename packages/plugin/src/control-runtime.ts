@@ -2,7 +2,7 @@ import { hostname } from 'node:os'
 import { existsSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import type { ControlResult } from './control-result.js'
-import { resolveConfig, type Config, type ConfigInput, type ResolvedConfig } from './config.js'
+import { allowsClientMode, resolveConfig, type Config, type ConfigInput, type ResolvedConfig, type SecurityProfile } from './config.js'
 import {
   ClientModeError,
   type ClientModeRuntime,
@@ -178,6 +178,7 @@ export class PluginControlRuntime {
         return ok(view)
       }
       if (endpoint === 'settings.development.set') return ok(await this.setDevelopment(payload))
+      if (endpoint === 'settings.securityProfile.set') return ok(await this.setSecurityProfile(payload))
       if (endpoint === 'settings.appearance.set') return ok(await this.setAppearance(payload))
       if (endpoint === 'settings.get') return ok(await this.settingsView())
       if (endpoint === 'settings.configure') return ok(await this.configure(payload))
@@ -570,14 +571,61 @@ export class PluginControlRuntime {
     const current = editableConfig(resolveConfig(this.settings.get()))
     const next = resolveConfig({ ...current,
       logLevel: value.debugLogging === undefined ? current.logLevel : value.debugLogging ? 'debug' : 'info',
-      terminal: { enabled: value.terminalEnabled === undefined ? (current.terminal?.enabled ?? true) : value.terminalEnabled },
-      remoteTools: { enabled: value.remoteToolsEnabled === undefined ? (current.remoteTools?.enabled ?? true) : value.remoteToolsEnabled },
+      terminal: { enabled: value.terminalEnabled === undefined ? (current.terminal?.enabled ?? false) : value.terminalEnabled },
+      remoteTools: { enabled: value.remoteToolsEnabled === undefined ? (current.remoteTools?.enabled ?? false) : value.remoteToolsEnabled },
       loopback: { ports: value.ports === undefined ? (current.loopback?.ports ?? []) : value.ports },
     })
     await this.settings.replace(editableConfig(next))
+    this.config = next
     if (value.terminalEnabled !== undefined) this.host?.setTerminalEnabled?.(value.terminalEnabled)
     if (value.ports !== undefined) this.host?.setLoopbackPorts?.(value.ports)
     return this.settingsView()
+  }
+
+  private async setSecurityProfile(payload: unknown): Promise<PluginSettingsView> {
+    if (this.settings === undefined) {
+      throw new ClientModeError('SETTINGS_UNAVAILABLE', 'DSH user settings are unavailable in this profile.')
+    }
+    const securityProfile = record(payload).securityProfile
+    if (securityProfile !== 'restricted' && securityProfile !== 'developer' && securityProfile !== 'full') {
+      throw new ClientModeError('INVALID_MESSAGE', 'Security profile must be restricted, developer, or full.')
+    }
+    const previous = resolveConfig(this.settings.get())
+    const next = resolveConfig(resetProfileCapabilities(previous, securityProfile))
+    const remoteToolsChanged = (previous.remoteTools?.enabled ?? false) !== (next.remoteTools?.enabled ?? false)
+    const clientModeChanged = next.serverUrl !== undefined && (this.client !== undefined) !== allowsClientMode(next)
+    if (clientModeChanged && this.switchServer !== undefined) {
+      if (this.serverSwitchFlight !== undefined) {
+        throw new ClientModeError('SERVER_SWITCH_BUSY', 'A Server switch is already in progress.')
+      }
+      const flight = (async () => {
+        await this.logoutFlight
+        await this.settings!.replace(editableConfig(next))
+        try {
+          const runtimes = await this.switchServer!(next)
+          this.client = runtimes.client
+          this.host = runtimes.host
+          this.config = next
+          this.clearStartupFailure()
+        } catch (error) {
+          this.config = next
+          this.setStartupFailure(error)
+          throw error
+        }
+        return { ...await this.settingsView(), applies: remoteToolsChanged ? 'restart' as const : 'live' as const }
+      })()
+      this.serverSwitchFlight = flight
+      try {
+        return await flight
+      } finally {
+        if (this.serverSwitchFlight === flight) this.serverSwitchFlight = undefined
+      }
+    }
+    await this.settings.replace(editableConfig(next))
+    this.config = next
+    this.host?.setTerminalEnabled?.(next.terminal.enabled)
+    await this.host?.setAgentBackends?.(next)
+    return { ...await this.settingsView(), applies: remoteToolsChanged || clientModeChanged ? 'restart' : 'live' }
   }
 
   private async setAppearance(payload: unknown): Promise<PluginSettingsView> {
@@ -911,7 +959,7 @@ export class PluginControlRuntime {
     if (!merged.ok || !isRecord(merged.value)) return merged
     return ok({
       ...merged.value,
-      remoteToolsEnabled: this.currentEditableConfig().remoteTools?.enabled !== false,
+      remoteToolsEnabled: this.currentEditableConfig().remoteTools?.enabled === true,
     })
   }
 
@@ -960,10 +1008,31 @@ function isStorageUnavailableFailure(error: unknown): boolean {
     && (error.code === 'STORAGE_CONFLICT' || error.code === 'IDENTITY_LOCKED')
 }
 
+const BUILTIN_ACP_BACKENDS = new Set(['codex', 'cursor', 'antigravity', 'pi', 'claude', 'opencode', 'hermes', 'kimi'])
+
+function resetProfileCapabilities(current: ResolvedConfig, securityProfile: SecurityProfile): Config {
+  const base = editableConfig(current)
+  const { terminal: _terminal, remoteTools: _remoteTools, codex: _codex, cursor: _cursor, acp: _acp, ...preserved } = base
+  const customBackends = (current.acp?.backends ?? [])
+    .filter(item => !BUILTIN_ACP_BACKENDS.has(item.id) || item.cwd !== undefined)
+    .map(({ enabled: _enabled, ...rest }) => rest)
+  const acpBackends = customBackends.length > 0 && !customBackends.some(item => item.id === 'antigravity')
+    ? [...customBackends, { id: 'antigravity', enabled: false }]
+    : customBackends
+  return {
+    ...preserved,
+    securityProfile,
+    codex: { binary: current.codex.binary },
+    cursor: { binary: current.cursor.binary },
+    ...(acpBackends.length > 0 ? { acp: { backends: acpBackends } } : {}),
+  }
+}
+
 function editableConfig(config: ResolvedConfig): Config {
   return {
     enabled: config.enabled,
     role: config.role,
+    securityProfile: config.securityProfile,
     ...(config.serverUrl === undefined ? {} : { serverUrl: config.serverUrl }),
     httpServerAllowlist: config.httpServerAllowlist,
     terminal: config.terminal,

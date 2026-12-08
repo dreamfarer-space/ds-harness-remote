@@ -1160,6 +1160,7 @@ function config(): ResolvedConfig {
     loopback: { ports: [] },
     enabled: true,
     role: 'host',
+    securityProfile: 'restricted',
     serverUrl: undefined,
     deviceName: 'Host',
     forceRelay: true,

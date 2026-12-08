@@ -7,6 +7,53 @@ export const DEFAULT_REMOTE_SERVER_URL = 'https://dsh.r2049.cn'
 export const DEFAULT_DETACHED_APPROVAL_GRACE_SEC = 300
 export const MAX_DETACHED_APPROVAL_GRACE_SEC = 600
 
+export type SecurityProfile = 'restricted' | 'developer' | 'full'
+export const DEFAULT_SECURITY_PROFILE: SecurityProfile = 'restricted'
+
+export interface SecurityProfileDefaults {
+  terminal: boolean
+  remoteTools: boolean
+  localAgents: boolean
+  clientMode: boolean
+}
+
+export const SECURITY_PROFILE_DEFAULTS: Record<SecurityProfile, SecurityProfileDefaults> = {
+  restricted: {
+    terminal: false,
+    remoteTools: false,
+    localAgents: false,
+    clientMode: false,
+  },
+  developer: {
+    terminal: true,
+    remoteTools: false,
+    localAgents: true,
+    clientMode: true,
+  },
+  full: {
+    terminal: true,
+    remoteTools: true,
+    localAgents: true,
+    clientMode: true,
+  },
+}
+
+export function allowsClientMode(config: Pick<ResolvedConfig, 'securityProfile' | 'role'>): boolean {
+  return SECURITY_PROFILE_DEFAULTS[config.securityProfile].clientMode
+    || config.role === 'client'
+    || config.role === 'both'
+}
+
+function parseSecurityProfileEnv(value: string | undefined): SecurityProfile | undefined {
+  if (value === undefined) return undefined
+  const normalized = value.trim()
+  if (normalized === '') return undefined
+  if (normalized === 'restricted' || normalized === 'developer' || normalized === 'full') {
+    return normalized
+  }
+  throw new TypeError(`DSH_SECURITY_PROFILE must be restricted, developer, or full (got: ${normalized})`)
+}
+
 export function clampDetachedApprovalGraceSec(value: number | undefined): number {
   if (value === undefined || !Number.isFinite(value)) return DEFAULT_DETACHED_APPROVAL_GRACE_SEC
   return Math.min(MAX_DETACHED_APPROVAL_GRACE_SEC, Math.max(0, Math.floor(value)))
@@ -15,6 +62,7 @@ export function clampDetachedApprovalGraceSec(value: number | undefined): number
 export interface Config {
   enabled?: boolean
   role?: 'host' | 'client' | 'both'
+  securityProfile?: SecurityProfile
   serverUrl?: string
   /** Additional hosts or CIDR ranges that may use HTTP for a self-hosted Server. */
   httpServerAllowlist?: string[]
@@ -83,6 +131,7 @@ export interface ResolvedAcpConfig {
 export interface ResolvedConfig {
   enabled: boolean
   role: 'host' | 'client' | 'both'
+  securityProfile: SecurityProfile
   serverUrl?: string
   httpServerAllowlist: string[]
   deviceName: string
@@ -123,6 +172,7 @@ export type ConfigInput = Config | VolatileSnapshot<Config>
 export const entryConfigSchema: s<Config> = s.object({
   enabled: s.boolean(),
   role: s.union(['host', 'client', 'both'] as const),
+  securityProfile: s.union(['restricted', 'developer', 'full'] as const),
   serverUrl: s.string(),
   httpServerAllowlist: s.array(s.string()),
   deviceName: s.string(),
@@ -181,6 +231,7 @@ const reconnectSchema = z.union([
 const configSchema = z.object({
   enabled: z.boolean().optional(),
   role: z.enum(['host', 'client', 'both']).optional(),
+  securityProfile: z.enum(['restricted', 'developer', 'full']).optional(),
   serverUrl: z.string().url().optional(),
   httpServerAllowlist: z.array(z.string().trim().min(1).max(128)).max(64).optional(),
   deviceName: z.string().trim().min(1).max(80).optional(),
@@ -207,6 +258,8 @@ const configSchema = z.object({
 
 export function resolveConfig(input: ConfigInput = {}, env: NodeJS.ProcessEnv = process.env): ResolvedConfig {
   const parsed = configSchema.parse(input)
+  const securityProfile = parsed.securityProfile ?? parseSecurityProfileEnv(env.DSH_SECURITY_PROFILE) ?? DEFAULT_SECURITY_PROFILE
+  const profileDefaults = SECURITY_PROFILE_DEFAULTS[securityProfile]
   const configuredCursorBackend = parsed.acp?.backends?.find(item => item.id === 'cursor')
   const legacyCursorEnabled = parsed.acp?.backend === 'cursor' ? parsed.acp.enabled : undefined
   const cursorEnabled = configuredCursorBackend?.enabled
@@ -214,8 +267,11 @@ export function resolveConfig(input: ConfigInput = {}, env: NodeJS.ProcessEnv = 
     ?? legacyCursorEnabled
     ?? false
   const codexBackend = parsed.acp?.backends?.find(item => item.id === 'codex')
-  const codexEnabled = codexBackend?.enabled ?? parsed.codex?.enabled ?? true
-  const acpEnabled = parsed.acp?.enabled ?? true
+  const codexEnabled = codexBackend?.enabled ?? parsed.codex?.enabled ?? profileDefaults.localAgents
+  const hasExplicitEnabledAgent = codexEnabled
+    || cursorEnabled
+    || (parsed.acp?.backends?.some(item => item.enabled === true) ?? false)
+  const acpEnabled = parsed.acp?.enabled ?? (profileDefaults.localAgents || hasExplicitEnabledAgent)
   const reconnect = typeof parsed.reconnect === 'object' ? parsed.reconnect : {}
   const configuredServerUrl = parsed.serverUrl ?? env.DSH_REMOTE_SERVER
   const httpServerAllowlist = normalizeHttpServerAllowlist(
@@ -227,15 +283,18 @@ export function resolveConfig(input: ConfigInput = {}, env: NodeJS.ProcessEnv = 
   if (maxDelayMs < initialDelayMs) {
     throw new TypeError('reconnect.maxDelayMs must be greater than or equal to reconnect.initialDelayMs')
   }
+  const terminalEnabled = parsed.terminal?.enabled
+    ?? (env.DSH_REMOTE_TERMINAL_ENABLED === undefined ? profileDefaults.terminal : env.DSH_REMOTE_TERMINAL_ENABLED === 'true')
   return {
     enabled: parsed.enabled ?? true,
     role: parsed.role ?? 'host',
+    securityProfile,
     ...(serverUrl === undefined ? {} : { serverUrl }),
     httpServerAllowlist,
     deviceName: parsed.deviceName ?? env.DSH_REMOTE_DEVICE_NAME ?? hostname(),
     hostControl: { enabled: parsed.hostControl?.enabled ?? true },
-    terminal: { enabled: parsed.terminal?.enabled ?? (env.DSH_REMOTE_TERMINAL_ENABLED === undefined || env.DSH_REMOTE_TERMINAL_ENABLED === 'true') },
-    remoteTools: { enabled: parsed.remoteTools?.enabled ?? true },
+    terminal: { enabled: terminalEnabled },
+    remoteTools: { enabled: parsed.remoteTools?.enabled ?? profileDefaults.remoteTools },
     sidebar: { entry: parsed.sidebar?.entry === 'compact' ? 'compact' : 'standard' },
     loopback: { ports: [...new Set(parsed.loopback?.ports ?? [])] },
     forceRelay: parsed.forceRelay ?? false,
@@ -270,8 +329,11 @@ export function resolveConfig(input: ConfigInput = {}, env: NodeJS.ProcessEnv = 
           id,
           enabled: configured?.enabled ?? legacy?.enabled
             // Hermes and Kimi opt in explicitly: a Host without them installed must not spawn them by default.
-            ?? (id === 'codex' ? codexEnabled : id === 'cursor' ? cursorEnabled : id === 'pi' ? true : id === 'claude' ? true
-              : id === 'opencode' ? true : id === 'hermes' || id === 'kimi' ? false : parsed.acp !== undefined),
+            ?? (id === 'codex' ? codexEnabled
+              : id === 'cursor' ? cursorEnabled
+              : id === 'pi' || id === 'claude' || id === 'opencode' ? profileDefaults.localAgents
+              : id === 'hermes' || id === 'kimi' ? false
+              : profileDefaults.localAgents && parsed.acp !== undefined),
           command: configured?.command ?? legacy?.command ?? cursorCommand ?? defaults[id] ?? id,
           args: id === 'codex' ? ['app-server'] : configured?.args ?? legacy?.args
             ?? (id === 'pi' || id === 'claude' ? [] : ['acp']),

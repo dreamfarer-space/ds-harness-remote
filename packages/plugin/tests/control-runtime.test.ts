@@ -38,14 +38,85 @@ describe('PluginControlRuntime settings setup', () => {
   it('reflects live remoteToolsEnabled updates in status after settings.development.set', async () => {
     const settings = settingsBinding({})
     const handler = register(new PluginControlRuntime(resolveConfig(settings.get()), await temporaryDirectory(), settings, undefined, undefined))
-    expect(await handler('status', {}, signal())).toMatchObject({ ok: true, value: { remoteToolsEnabled: true } })
-    expect(await handler('settings.development.set', { remoteToolsEnabled: false }, signal())).toMatchObject({
-      ok: true,
-      value: { config: { remoteTools: { enabled: false } } },
-    })
     expect(await handler('status', {}, signal())).toMatchObject({ ok: true, value: { remoteToolsEnabled: false } })
-    expect(await handler('settings.development.set', { remoteToolsEnabled: true }, signal())).toMatchObject({ ok: true })
+    expect(await handler('settings.development.set', { remoteToolsEnabled: true }, signal())).toMatchObject({
+      ok: true,
+      value: { config: { remoteTools: { enabled: true } } },
+    })
     expect(await handler('status', {}, signal())).toMatchObject({ ok: true, value: { remoteToolsEnabled: true } })
+    expect(await handler('settings.development.set', { remoteToolsEnabled: false }, signal())).toMatchObject({ ok: true })
+    expect(await handler('status', {}, signal())).toMatchObject({ ok: true, value: { remoteToolsEnabled: false } })
+  })
+
+  it('persists securityProfile and switches profile capabilities cleanly', async () => {
+    const settings = settingsBinding({ serverUrl: 'https://dsh.r2049.cn' })
+    const setTerminalEnabled = vi.fn()
+    const setAgentBackends = vi.fn(async () => undefined)
+    const host = {
+      hostStatus: () => ({ configured: true, online: false, reconnecting: false, authorized: false, accountRequired: true, connectedClients: [] }),
+      setTerminalEnabled,
+      setAgentBackends,
+    } as unknown as HostAuthorizationControl
+    const fakeClient = {
+      handleControl: vi.fn(async () => ({ ok: true as const, value: { mode: 'local', available: true } })),
+    } as unknown as ClientModeRuntime
+    const switchServer = vi.fn(async (cfg: ReturnType<typeof resolveConfig>) => ({
+      client: cfg.securityProfile === 'restricted' ? undefined : fakeClient,
+      host,
+    }))
+    const handler = register(new PluginControlRuntime(resolveConfig(settings.get()), await temporaryDirectory(), settings, undefined, host, switchServer))
+
+    expect(await handler('settings.securityProfile.set', { securityProfile: 'invalid' }, signal())).toMatchObject({ ok: false })
+
+    // restricted -> developer: enables terminal & local agents, keeps remoteTools off, enables client mode via switchServer
+    expect(await handler('settings.securityProfile.set', { securityProfile: 'developer' }, signal())).toMatchObject({
+      ok: true,
+      value: {
+        applies: 'live',
+        config: {
+          securityProfile: 'developer',
+          terminal: { enabled: true },
+          remoteTools: { enabled: false },
+          codex: { enabled: true },
+          acp: { enabled: true },
+        },
+      },
+    })
+    expect(switchServer).toHaveBeenCalledTimes(1)
+    expect(settings.get().securityProfile).toBe('developer')
+
+    // developer -> full: enables remoteTools (applies: restart)
+    expect(await handler('settings.securityProfile.set', { securityProfile: 'full' }, signal())).toMatchObject({
+      ok: true,
+      value: {
+        applies: 'restart',
+        config: {
+          securityProfile: 'full',
+          terminal: { enabled: true },
+          remoteTools: { enabled: true },
+          codex: { enabled: true },
+        },
+      },
+    })
+    expect(setTerminalEnabled).toHaveBeenCalledWith(true)
+    expect(setAgentBackends).toHaveBeenCalled()
+
+    // full -> restricted: disables terminal, remoteTools, codex, acp, and tears down client mode via switchServer
+    expect(await handler('settings.securityProfile.set', { securityProfile: 'restricted' }, signal())).toMatchObject({
+      ok: true,
+      value: {
+        applies: 'restart',
+        config: {
+          securityProfile: 'restricted',
+          terminal: { enabled: false },
+          remoteTools: { enabled: false },
+          codex: { enabled: false },
+          acp: { enabled: false },
+        },
+      },
+    })
+    expect(switchServer).toHaveBeenCalledTimes(2)
+    expect(settings.get().securityProfile).toBe('restricted')
   })
 
   it('keeps pairing on local Host control and refuses Host-only role escalation', async () => {

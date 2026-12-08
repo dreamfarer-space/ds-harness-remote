@@ -199,6 +199,7 @@ export interface UiWorkspaceClientServiceLike {
 interface PluginSettings {
   enabled?: boolean
   role?: 'host' | 'client' | 'both'
+  securityProfile?: 'restricted' | 'developer' | 'full'
   serverUrl?: string
   terminal?: { enabled?: boolean }
   hostControl?: { enabled?: boolean }

@@ -1,28 +1,78 @@
 import { describe, expect, it } from 'vitest'
-import { normalizeServerUrl, resolveConfig } from '../src/config.js'
+import { allowsClientMode, normalizeServerUrl, resolveConfig } from '../src/config.js'
 
 describe('plugin config', () => {
-  it('applies safe defaults', () => {
-    expect(resolveConfig({}, {})).toMatchObject({
+  it('applies restricted safe defaults', () => {
+    const resolved = resolveConfig({}, {})
+    expect(resolved).toMatchObject({
       enabled: true,
       role: 'host',
+      securityProfile: 'restricted',
       hostControl: { enabled: true },
-      terminal: { enabled: true },
-      remoteTools: { enabled: true },
+      terminal: { enabled: false },
+      remoteTools: { enabled: false },
       forceRelay: false,
       reconnect: { enabled: true, initialDelayMs: 4_000, maxDelayMs: 30_000, jitter: 0.2 },
-      codex: { enabled: true, binary: 'codex' },
+      codex: { enabled: false, binary: 'codex' },
       cursor: { enabled: false, binary: 'agent' },
+      acp: { enabled: false },
     })
-    expect(resolveConfig({}, { DSH_REMOTE_TERMINAL_ENABLED: 'false' }).terminal.enabled).toBe(false)
+    expect(resolved.acp?.backends.every(backend => backend.enabled === false)).toBe(true)
+    expect(allowsClientMode(resolved)).toBe(false)
+    expect(resolveConfig({}, { DSH_REMOTE_TERMINAL_ENABLED: 'true' }).terminal.enabled).toBe(true)
+    expect(resolveConfig({ securityProfile: 'developer' }, { DSH_REMOTE_TERMINAL_ENABLED: 'false' }).terminal.enabled).toBe(false)
   })
 
-  it('keeps Remote Tools enabled by default while allowing an explicit opt-out', () => {
-    expect(resolveConfig({}, {}).remoteTools?.enabled).toBe(true)
-    expect(resolveConfig({ remoteTools: { enabled: false } }, {}).remoteTools?.enabled).toBe(false)
+  it('resolves developer and full security profiles and supports DSH_SECURITY_PROFILE env', () => {
+    const dev = resolveConfig({ securityProfile: 'developer' }, {})
+    expect(dev).toMatchObject({
+      securityProfile: 'developer',
+      terminal: { enabled: true },
+      remoteTools: { enabled: false },
+      codex: { enabled: true },
+      acp: { enabled: true },
+    })
+    expect(allowsClientMode(dev)).toBe(true)
+    expect(dev.acp?.backends.find(item => item.id === 'pi')?.enabled).toBe(true)
+    expect(dev.acp?.backends.find(item => item.id === 'claude')?.enabled).toBe(true)
+    expect(dev.acp?.backends.find(item => item.id === 'opencode')?.enabled).toBe(true)
+    expect(dev.acp?.backends.find(item => item.id === 'cursor')?.enabled).toBe(false)
+    expect(dev.acp?.backends.find(item => item.id === 'hermes')?.enabled).toBe(false)
+    expect(dev.acp?.backends.find(item => item.id === 'kimi')?.enabled).toBe(false)
+    expect(dev.acp?.backends.find(item => item.id === 'antigravity')?.enabled).toBe(false)
+    expect(resolveConfig({ securityProfile: 'developer', remoteTools: { enabled: true } }, {}).remoteTools?.enabled).toBe(true)
+    expect(resolveConfig({ securityProfile: 'developer', terminal: { enabled: false } }, {}).terminal.enabled).toBe(false)
+
+    const full = resolveConfig({ securityProfile: 'full' }, {})
+    expect(full).toMatchObject({
+      securityProfile: 'full',
+      terminal: { enabled: true },
+      remoteTools: { enabled: true },
+      codex: { enabled: true },
+      acp: { enabled: true },
+    })
+    expect(allowsClientMode(full)).toBe(true)
+
+    expect(resolveConfig({}, { DSH_SECURITY_PROFILE: 'developer' })).toMatchObject({
+      securityProfile: 'developer',
+      terminal: { enabled: true },
+      remoteTools: { enabled: false },
+    })
+    expect(resolveConfig({ securityProfile: 'restricted' }, { DSH_SECURITY_PROFILE: 'full' })).toMatchObject({
+      securityProfile: 'restricted',
+      terminal: { enabled: false },
+      remoteTools: { enabled: false },
+    })
+    expect(() => resolveConfig({}, { DSH_SECURITY_PROFILE: 'invalid' })).toThrow(/DSH_SECURITY_PROFILE/)
   })
 
-  it('allows the default-on Codex domain to be disabled and rejects obsolete workspace filters', () => {
+  it('keeps Remote Tools disabled under restricted/developer while allowing explicit overrides', () => {
+    expect(resolveConfig({}, {}).remoteTools?.enabled).toBe(false)
+    expect(resolveConfig({ remoteTools: { enabled: true } }, {}).remoteTools?.enabled).toBe(true)
+    expect(resolveConfig({ securityProfile: 'full', remoteTools: { enabled: false } }, {}).remoteTools?.enabled).toBe(false)
+  })
+
+  it('allows explicit Codex overrides on restricted installs and rejects obsolete workspace filters', () => {
     expect(resolveConfig({ codex: { enabled: false } }, {})).toMatchObject({
       codex: { enabled: false, binary: 'codex' },
     })
@@ -31,7 +81,9 @@ describe('plugin config', () => {
       binary: '/opt/codex/bin/codex',
     } }, {})).toMatchObject({
       codex: { enabled: true, binary: '/opt/codex/bin/codex' },
+      acp: { enabled: true },
     })
+    expect(resolveConfig({ codex: { enabled: true } }, {}).acp?.backends.find(item => item.id === 'pi')?.enabled).toBe(false)
     expect(() => resolveConfig({ codex: { enabled: true, allowedRoots: ['/workspace'] } } as never)).toThrow()
   })
 

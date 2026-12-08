@@ -21,23 +21,76 @@ if (( $# )); then
   explicit_token=1
 fi
 [[ -z "$explicit_token" || -n "${registration_token//[[:space:]]/}" ]] || fail 'An explicit registration Token cannot be empty.'
+DSH_SECURITY_PROFILE=${DSH_SECURITY_PROFILE:-restricted}
+case "$DSH_SECURITY_PROFILE" in
+  restricted|developer|full) ;;
+  *) fail 'DSH_SECURITY_PROFILE must be restricted, developer, or full.' ;;
+esac
 os=$(uname -s)
 [[ "$os" = Linux || "$os" = Darwin ]] || fail 'Only Linux and macOS are supported.'
-if [[ "$os" = Linux ]]; then
-  [[ $EUID = 0 ]] || fail 'Linux installation requires root (including with autostart disabled).'
-fi
-DSH_INSTALL_ROOT=${DSH_INSTALL_ROOT:-/opt/ds-harness-remote}
-DSH_SYSTEMD_DIR=${DSH_SYSTEMD_DIR:-/etc/systemd/system}
-[[ "$DSH_INSTALL_ROOT" = /* && "$DSH_SYSTEMD_DIR" = /* ]] || fail 'Installation and systemd directories must be absolute.'
+DSH_SYSTEMD_SCOPE=${DSH_SYSTEMD_SCOPE:-}
+DSH_SERVICE_USER=${DSH_SERVICE_USER:-}
 autostart=0
 if [[ "$os" = Linux ]]; then
   autostart=${DSH_REMOTE_AUTOSTART:-1}
   [[ "$autostart" = 0 || "$autostart" = 1 ]] || fail 'DSH_REMOTE_AUTOSTART must be 0 or 1.'
-  [[ "${DSH_SERVICE_USER:-root}" = root ]] || fail 'Only DSH_SERVICE_USER=root is supported; nonroot ownership must be configured manually.'
+  if [[ -z "$DSH_SYSTEMD_SCOPE" ]]; then
+    if [[ $EUID = 0 ]]; then DSH_SYSTEMD_SCOPE=system; else DSH_SYSTEMD_SCOPE=user; fi
+  fi
+  [[ "$DSH_SYSTEMD_SCOPE" = system || "$DSH_SYSTEMD_SCOPE" = user ]] || fail 'DSH_SYSTEMD_SCOPE must be system or user.'
+  if [[ "$DSH_SYSTEMD_SCOPE" = system ]]; then
+    [[ $EUID = 0 ]] || fail 'System-wide Linux installation requires root (or set DSH_SYSTEMD_SCOPE=user).'
+    DSH_INSTALL_ROOT=${DSH_INSTALL_ROOT:-/opt/ds-harness-remote}
+    DSH_SYSTEMD_DIR=${DSH_SYSTEMD_DIR:-/etc/systemd/system}
+    DSH_SERVICE_USER=${DSH_SERVICE_USER:-dsh-remote}
+    [[ "$DSH_SERVICE_USER" =~ ^[a-z_][a-z0-9_-]*[$]?$ ]] || fail 'Invalid DSH_SERVICE_USER.'
+  else
+    [[ $EUID != 0 ]] || fail 'DSH_SYSTEMD_SCOPE=user must be run as a non-root user.'
+    current_user=$(id -un)
+    DSH_SERVICE_USER=${DSH_SERVICE_USER:-$current_user}
+    [[ "$DSH_SERVICE_USER" = "$current_user" ]] || fail 'DSH_SYSTEMD_SCOPE=user only supports the current user.'
+    DSH_INSTALL_ROOT=${DSH_INSTALL_ROOT:-${XDG_DATA_HOME:-$HOME/.local/share}/ds-harness-remote}
+    DSH_SYSTEMD_DIR=${DSH_SYSTEMD_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user}
+  fi
+else
+  DSH_SYSTEMD_SCOPE=${DSH_SYSTEMD_SCOPE:-user}
+  DSH_SERVICE_USER=${DSH_SERVICE_USER:-$(id -un)}
+  DSH_INSTALL_ROOT=${DSH_INSTALL_ROOT:-/opt/ds-harness-remote}
+  DSH_SYSTEMD_DIR=${DSH_SYSTEMD_DIR:-/etc/systemd/system}
+fi
+[[ "$DSH_INSTALL_ROOT" = /* && "$DSH_SYSTEMD_DIR" = /* ]] || fail 'Installation and systemd directories must be absolute.'
+if [[ "$os" = Linux ]]; then
   if [[ "$autostart" = 1 ]]; then
     command -v systemctl >/dev/null || fail 'systemctl is required; containers may set DSH_REMOTE_AUTOSTART=0.'
-    systemctl show-environment >/dev/null 2>&1 || fail 'A running systemd system manager is required; containers may set DSH_REMOTE_AUTOSTART=0.'
-    say 'WARNING: the managed service runs as root. Remote Host tools and terminals have root privileges. Web binds only to 127.0.0.1.'
+    if [[ "$DSH_SYSTEMD_SCOPE" = user ]]; then
+      systemctl --user show-environment >/dev/null 2>&1 || fail 'A running systemd --user manager is required; containers may set DSH_REMOTE_AUTOSTART=0.'
+    else
+      systemctl show-environment >/dev/null 2>&1 || fail 'A running systemd system manager is required; containers may set DSH_REMOTE_AUTOSTART=0.'
+    fi
+  fi
+  if [[ "$DSH_SYSTEMD_SCOPE" = system ]]; then
+    if [[ "$DSH_SERVICE_USER" = root ]]; then
+      if [[ "$autostart" = 1 ]]; then
+        say 'WARNING: the managed service runs as root. Remote Host tools and terminals have root privileges. Web binds only to 127.0.0.1.'
+      fi
+    else
+      if ! id -u "$DSH_SERVICE_USER" >/dev/null 2>&1; then
+        command -v useradd >/dev/null || fail "Service user ${DSH_SERVICE_USER} does not exist and useradd is unavailable."
+        nologin_shell=/usr/sbin/nologin
+        if [[ ! -x "$nologin_shell" ]]; then nologin_shell=/sbin/nologin; fi
+        if [[ ! -x "$nologin_shell" ]]; then nologin_shell=/bin/false; fi
+        say "Creating dedicated service user ${DSH_SERVICE_USER}."
+        mkdir -p "$DSH_INSTALL_ROOT"
+        chmod 755 "$DSH_INSTALL_ROOT"
+        useradd --system --create-home --home-dir "$DSH_INSTALL_ROOT/home" --shell "$nologin_shell" "$DSH_SERVICE_USER"
+      fi
+      service_home=$(getent passwd "$DSH_SERVICE_USER" | cut -d: -f6)
+      [[ -n "$service_home" && "$service_home" = /* ]] || fail "Could not determine home directory for ${DSH_SERVICE_USER}."
+      mkdir -p "$service_home"
+      chown "$DSH_SERVICE_USER" "$service_home"
+      export HOME="$service_home"
+      export DSH_HOME="${DSH_HOME:-$service_home/.dsh}"
+    fi
   fi
 fi
 DSH_COMMAND=${DSH_COMMAND:-}
@@ -112,11 +165,12 @@ const { pathToFileURL } = require('node:url');
 const { execFileSync, spawnSync } = require('node:child_process');
 function abort(message) { const error = new Error(message); error.installerSafe = true; throw error; }
 (async () => {
-  const [command, profile, mode, autostart, systemdDir] = process.argv.slice(1);
+  const [command, profile, mode, autostart, systemdDir, systemdScope, serviceUser, securityProfile] = process.argv.slice(1);
   const req = createRequire(path.join(process.cwd(), 'package.json'));
   const home = fs.realpathSync(path.resolve(process.cwd(), '../..'));
   if (path.basename(process.cwd()) !== profile || path.basename(path.dirname(process.cwd())) !== 'profiles') abort('Unexpected profile working directory');
   process.env.DSH_HOME = home;
+  const systemctlArgs = (...args) => (systemdScope === 'user' ? ['--user', ...args] : args);
   const unit = `ds-harness-remote-${profile}.service`;
   const unitPath = path.join(systemdDir, unit);
   const marker = `# ds-harness-remote managed home=${JSON.stringify(home)}`;
@@ -127,27 +181,47 @@ function abort(message) { const error = new Error(message); error.installerSafe 
     const legacyPath = path.join(systemdDir, legacyUnit);
     let legacy; try { legacy = fs.lstatSync(legacyPath); } catch(e) { if(e.code !== 'ENOENT') throw e; }
     if (legacy?.isFile() && !legacy.isSymbolicLink() && fs.readFileSync(legacyPath, 'utf8').split('\n').includes(`# dsh-remote managed home=${JSON.stringify(home)}`)) {
-      const active = spawnSync('systemctl', ['is-active', '--quiet', legacyUnit]);
-      const enabled = spawnSync('systemctl', ['is-enabled', '--quiet', legacyUnit]);
+      const active = spawnSync('systemctl', systemctlArgs('is-active', '--quiet', legacyUnit));
+      const enabled = spawnSync('systemctl', systemctlArgs('is-enabled', '--quiet', legacyUnit));
       if (active.error || enabled.error || ![0, 3, 4].includes(active.status) || ![0, 1, 3, 4].includes(enabled.status)) abort('Could not inspect the old managed Remote service; no migration was attempted');
-      if (active.status === 0 || enabled.status === 0) abort(`Stop and disable the old managed service before upgrading: systemctl disable --now ${legacyUnit}`);
+      const scopeFlag = systemdScope === 'user' ? ' --user' : '';
+      if (active.status === 0 || enabled.status === 0) abort(`Stop and disable the old managed service before upgrading: systemctl${scopeFlag} disable --now ${legacyUnit}`);
     }
     let st; try { st = fs.lstatSync(unitPath); } catch(e) { if(e.code !== 'ENOENT') throw e; }
     if (st && (!st.isFile() || st.isSymbolicLink() || !fs.readFileSync(unitPath, 'utf8').split('\n').includes(marker))) abort('Refusing unmanaged, symlinked or other-home systemd unit; inspect it, stop/disable it and migrate manually, or set DSH_REMOTE_AUTOSTART=0');
-    const fragment = execFileSync('systemctl', ['show', unit, '--property=FragmentPath', '--value'], {encoding:'utf8'}).trim();
+    const fragment = execFileSync('systemctl', systemctlArgs('show', unit, '--property=FragmentPath', '--value'), {encoding:'utf8'}).trim();
     if (fragment && (!st || fragment !== unitPath)) abort('Refusing another systemd unit with this name');
   }
   if (autostart === '1') checkOwner();
   if (mode === 'owner') return;
+  const includeReq = createRequire(req.resolve('@deepseek-ai/cordis-plugin-include/package.json'));
+  const yaml = includeReq('js-yaml');
+  class Expression { constructor(source) { this.source = source; } }
+  const schema = yaml.DEFAULT_SCHEMA.extend([new yaml.Type('tag:yaml.org,2002:js', {kind:'scalar', instanceOf: Expression, construct: source => new Expression(source), represent: value => value.source})]);
+  if (mode === 'profile') {
+    const patchPath = path.join(process.cwd(), 'cordis.patch.yml');
+    let patches = [];
+    if (fs.existsSync(patchPath)) {
+      const loaded = yaml.load(fs.readFileSync(patchPath, 'utf8'), {schema});
+      if (loaded !== undefined && loaded !== null) {
+        if (!Array.isArray(loaded)) abort('Unexpected profile cordis.patch.yml format');
+        patches = loaded;
+      }
+    }
+    const existing = patches.find(item => item && typeof item === 'object' && item.id === 'ds-harness-remote');
+    if (existing) {
+      existing.config = {...(existing.config && typeof existing.config === 'object' ? existing.config : {}), securityProfile};
+    } else {
+      patches.push({id: 'ds-harness-remote', config: {securityProfile}});
+    }
+    fs.writeFileSync(patchPath, yaml.dump(patches, {schema, noRefs: true}), 'utf8');
+    return;
+  }
   const pkgPath = req.resolve('ds-harness-remote/package.json');
   const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
   const entry = pkg.exports?.['.']?.import || pkg.main;
   if (typeof entry !== 'string') abort('Remote package has no import entry');
   const remote = await import(pathToFileURL(path.resolve(path.dirname(pkgPath), entry)).href);
-  const includeReq = createRequire(req.resolve('@deepseek-ai/cordis-plugin-include/package.json'));
-  const yaml = includeReq('js-yaml');
-  class Expression { constructor(source) { this.source = source; } }
-  const schema = yaml.DEFAULT_SCHEMA.extend([new yaml.Type('tag:yaml.org,2002:js', {kind:'scalar', construct: source => new Expression(source)})]);
   const dump = execFileSync(command, ['--profile', profile, '--dump-config'], {encoding:'utf8', stdio:['ignore','pipe','pipe']});
   const tree = yaml.load(dump, {schema});
   const entries = [];
@@ -209,7 +283,7 @@ function abort(message) { const error = new Error(message); error.installerSafe 
     if(typeof value !== 'string' || /[\x00-\x1f\x7f]/.test(value)) abort('Unsafe service value');
     return '"'+value.replace(/\\/g,'\\\\').replace(/"/g,'\\"').replace(/%/g,'%%').replace(/\$/g, exec ? '$$$$' : '$')+'"';
   }
-  const env = {HOME:process.env.HOME, DSH_HOME:home, PATH:process.env.PATH, DSH_REMOTE_SERVER:config.serverUrl, DSH_REMOTE_DEVICE_NAME:config.deviceName};
+  const env = {HOME:process.env.HOME, DSH_HOME:home, PATH:process.env.PATH, DSH_REMOTE_SERVER:config.serverUrl, DSH_REMOTE_DEVICE_NAME:config.deviceName, DSH_SECURITY_PROFILE:securityProfile};
   for (const key of ['DSH_REMOTE_TERMINAL_ENABLED', 'DSH_REMOTE_CURSOR_BINARY', 'DSH_REMOTE_ACP_BINARY']) {
     if (process.env[key] !== undefined) env[key] = process.env[key];
   }
@@ -217,7 +291,35 @@ function abort(message) { const error = new Error(message); error.installerSafe 
   // Reject paths the unit parser would trim or treat as line continuation.
   if(home.trim() !== home || /[\\\x00-\x1f\x7f]/.test(home)) abort('Unsupported service working directory');
   const workingDirectory = home.replace(/%/g, '%%');
-  const contents = [marker,'[Unit]','Description=DeepSeek Harness Remote Host','After=network-online.target','Wants=network-online.target','[Service]','Type=simple','User=root',`WorkingDirectory=${workingDirectory}`,...Object.entries(env).map(([key,value])=>`Environment=${quote(key+'='+value)}`),`ExecStart=${[command,'--profile',profile,'--no-open','--host','127.0.0.1'].map(x=>quote(x,true)).join(' ')}`,'Restart=on-failure','RestartSec=5','StandardOutput=null','StandardError=null','[Install]','WantedBy=multi-user.target',''].join('\n');
+  const readWritePaths = [workingDirectory];
+  if (typeof process.env.HOME === 'string' && process.env.HOME !== home && process.env.HOME.trim() === process.env.HOME && !/[\\\x00-\x1f\x7f]/.test(process.env.HOME)) {
+    readWritePaths.push(process.env.HOME.replace(/%/g, '%%'));
+  }
+  const contents = [
+    marker,
+    '[Unit]',
+    'Description=DeepSeek Harness Remote Host',
+    'After=network-online.target',
+    'Wants=network-online.target',
+    '[Service]',
+    'Type=simple',
+    ...(systemdScope === 'system' ? [`User=${serviceUser}`] : []),
+    `WorkingDirectory=${workingDirectory}`,
+    'NoNewPrivileges=yes',
+    'ProtectSystem=strict',
+    'PrivateTmp=yes',
+    'CapabilityBoundingSet=',
+    ...readWritePaths.map(p => `ReadWritePaths=${p}`),
+    ...Object.entries(env).map(([key,value])=>`Environment=${quote(key+'='+value)}`),
+    `ExecStart=${[command,'--profile',profile,'--no-open','--host','127.0.0.1'].map(x=>quote(x,true)).join(' ')}`,
+    'Restart=on-failure',
+    'RestartSec=5',
+    'StandardOutput=null',
+    'StandardError=null',
+    '[Install]',
+    `WantedBy=${systemdScope === 'user' ? 'default.target' : 'multi-user.target'}`,
+    '',
+  ].join('\n');
   fs.mkdirSync(systemdDir, {recursive:true});
   // Refuse a link swap or concurrent fresh creation; never truncate before verifying.
   let previous;
@@ -232,31 +334,35 @@ function abort(message) { const error = new Error(message); error.installerSafe 
     fs.writeFileSync(fd, contents);
     fs.fchmodSync(fd, 0o644);
   } finally { fs.closeSync(fd); }
-  execFileSync('systemctl',['daemon-reload'],{stdio:'inherit'});
-  execFileSync('systemctl',['enable',unit],{stdio:'inherit'});
-  execFileSync('systemctl',['restart',unit],{stdio:'inherit'});
-  execFileSync('systemctl',['is-active','--quiet',unit],{stdio:'inherit'});
+  execFileSync('systemctl',systemctlArgs('daemon-reload'),{stdio:'inherit'});
+  execFileSync('systemctl',systemctlArgs('enable',unit),{stdio:'inherit'});
+  execFileSync('systemctl',systemctlArgs('restart',unit),{stdio:'inherit'});
+  execFileSync('systemctl',systemctlArgs('is-active','--quiet',unit),{stdio:'inherit'});
   process.stdout.write(`Managed service ${unit} is active; Host online status has not been verified.\n`);
 })().catch(error => {
   const message = error?.installerSafe ? error.message : 'Profile setup or registration failed; check dependencies, configuration and Token validity. No secret or server response is printed.';
   process.stderr.write('[dsh-plugin] ' + message + '\n'); process.exitCode=1;
 });
 NODE
-run_helper() { "$DSH_COMMAND" plugin --profile "$DSH_PROFILE" exec node -e "$helper" "$DSH_COMMAND" "$DSH_PROFILE" "$1" "$autostart" "$DSH_SYSTEMD_DIR"; }
+run_helper() { "$DSH_COMMAND" plugin --profile "$DSH_PROFILE" exec node -e "$helper" "$DSH_COMMAND" "$DSH_PROFILE" "$1" "$autostart" "$DSH_SYSTEMD_DIR" "$DSH_SYSTEMD_SCOPE" "$DSH_SERVICE_USER" "$DSH_SECURITY_PROFILE"; }
 # Check service ownership before changing packages, then capabilities before redemption.
 if [[ "$autostart" = 1 ]]; then run_helper owner; fi
-say "Installing ds-harness-remote@${REMOTE_VERSION} into profile ${DSH_PROFILE} using ${DSH_COMMAND}"
+say "Installing ds-harness-remote@${REMOTE_VERSION} into profile ${DSH_PROFILE} using ${DSH_COMMAND} (security profile: ${DSH_SECURITY_PROFILE})"
 "$DSH_COMMAND" plugin --profile "$DSH_PROFILE" add -w "ds-harness-remote@${REMOTE_VERSION}"
 if [[ "$INTELLIGENT_UI" = 1 ]]; then
   # Same profile as Remote, before any service restart picks up the new bundles.
   say "Installing deepseek-harness-intelligent-ui@${INTELLIGENT_UI_VERSION} into profile ${DSH_PROFILE}"
   "$DSH_COMMAND" plugin --profile "$DSH_PROFILE" add -w "deepseek-harness-intelligent-ui@${INTELLIGENT_UI_VERSION}"
 fi
+run_helper profile
 if [[ -n "$explicit_token" || "$autostart" = 1 ]]; then
   run_helper preflight
   printf '%s' "$registration_token" | run_helper register
 fi
 unset registration_token
+if [[ "$os" = Linux && "$DSH_SYSTEMD_SCOPE" = system && "$DSH_SERVICE_USER" != root && -n "${DSH_HOME:-}" && -d "$DSH_HOME" ]]; then
+  chown -R "$DSH_SERVICE_USER" "$DSH_HOME"
+fi
 if [[ "$autostart" = 1 ]]; then
   run_helper service
 else

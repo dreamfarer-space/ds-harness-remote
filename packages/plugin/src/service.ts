@@ -370,6 +370,7 @@ export class HostPluginRuntime {
       await Promise.all([this.codex.reconfigure(config.codex), this.acp.reconfigure(config.acp ?? { enabled: false, backends: [] })])
       if (codexChanged) await this.codexWorkspaceState.dispose()
       this.config.codex = config.codex
+      this.config.acp = config.acp
     })
     this.backendUpdate = update
     return update
@@ -392,13 +393,23 @@ export class HostPluginRuntime {
       fingerprint: this.identity.fingerprint,
       server: this.config.serverUrl ?? 'not configured',
     })
-    const timedOut = await waitForStartupGrace(this.codex.start(), this.codexStartupGraceMs)
-    if (timedOut) {
-      this.logger.info('Codex initialization continuing in background after startup grace')
+    if (this.config.codex.enabled) {
+      const timedOut = await waitForStartupGrace(this.codex.start(), this.codexStartupGraceMs)
+      if (timedOut) {
+        this.logger.info('Codex initialization continuing in background after startup grace')
+      }
+    } else {
+      this.logger.info('Codex disabled by configuration; skipping startup')
     }
-    void this.acp.start().catch(() => {
-      this.logger.warn('ACP background initialization failed', { code: 'ACP_START_FAILED' })
-    })
+    const hasEnabledAcpBackend = this.config.acp?.enabled === true
+      && this.config.acp.backends.some(backend => backend.id !== 'codex' && backend.enabled)
+    if (hasEnabledAcpBackend) {
+      void this.acp.start().catch(() => {
+        this.logger.warn('ACP background initialization failed', { code: 'ACP_START_FAILED' })
+      })
+    } else {
+      this.logger.info('ACP backends disabled by configuration; skipping startup')
+    }
     let attentionHarnessVersion = this.harnessVersion
     if (this.serverApi !== undefined) {
       this.harnessVersion = await this.readHarnessVersion()

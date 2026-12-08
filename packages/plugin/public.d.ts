@@ -3,6 +3,7 @@ import type { Context, Volatile } from '@deepseek-ai/cordis'
 export interface Config {
   enabled?: boolean
   role?: 'host' | 'client' | 'both'
+  securityProfile?: 'restricted' | 'developer' | 'full'
   serverUrl?: string
   deviceName?: string
   terminal?: { enabled?: boolean }

@@ -61,6 +61,7 @@ describe('Cordis plugin lifecycle', () => {
     vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('offline fixture') }))
     const config: Config = {
       ...disabledAgentDomains,
+      securityProfile: 'full',
       serverUrl: 'https://legacy.example.com',
       loopback: { ports: [8080] },
       acp: { enabled: true },
@@ -106,7 +107,7 @@ describe('Cordis plugin lifecycle', () => {
     const dshHome = await mkdtemp(join(tmpdir(), 'dsh-remote-server-switch-'))
     directories.push(dshHome)
     vi.stubEnv('DSH_HOME', dshHome)
-    let config: Config = { ...disabledAgentDomains, serverUrl: 'https://old.example.com' }
+    let config: Config = { ...disabledAgentDomains, securityProfile: 'full', serverUrl: 'https://old.example.com' }
     let handler!: ControlRouteHandler
     let oldRequestSignal: AbortSignal | null | undefined
     const requests: string[] = []
@@ -406,7 +407,7 @@ describe('Cordis plugin lifecycle', () => {
       refreshTokenExpiresAt: Date.now() + 600_000,
     })
 
-    let config: Config = { ...disabledAgentDomains, serverUrl }
+    let config: Config = { ...disabledAgentDomains, securityProfile: 'full', serverUrl }
     let handler!: ControlRouteHandler
     const ctx = new Context()
     ctx.provide('settings', { register: () => ({
@@ -460,7 +461,7 @@ describe('Cordis plugin lifecycle', () => {
       { status: 401 },
     )))
 
-    let config: Config = { ...disabledAgentDomains, serverUrl: 'https://old.example.com' }
+    let config: Config = { ...disabledAgentDomains, securityProfile: 'full', serverUrl: 'https://old.example.com' }
     let handler: ControlRouteHandler | undefined
     const registeredTools: string[] = []
     const foreignHostService = { apiVersion: 1 }
@@ -526,6 +527,81 @@ describe('Cordis plugin lifecycle', () => {
       await ctx.fiber.dispose()
     }
   }, 15_000)
+
+  it('runs restricted fresh installs in Host-only mode without ClientModeRuntime or Remote Tools', async () => {
+    const dshHome = await mkdtemp(join(tmpdir(), 'dsh-remote-restricted-host-only-'))
+    directories.push(dshHome)
+    vi.stubEnv('DSH_HOME', dshHome)
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(
+      { error: { code: 'AUTHORIZATION_REQUIRED', message: 'Sign in required' } },
+      { status: 401 },
+    )))
+
+    const registeredTools: string[] = []
+    let handler: ControlRouteHandler | undefined
+    const ctx = new Context()
+    ctx.provide('settings', settings({ serverUrl: 'https://restricted.example.com' }))
+    ctx.provide('typertGateway', typertGateway())
+    ctx.provide('connection', { rpc: { handle: (_channel: string, value: ControlRouteHandler) => {
+      handler = value
+      return async () => undefined
+    } } } as never)
+    ctx.provide('tools', {
+      register: (tool: { name: string }) => {
+        registeredTools.push(tool.name)
+        return () => undefined
+      },
+    } as never)
+
+    const fiber = await ctx.plugin(remotePlugin, { serverUrl: 'https://restricted.example.com' })
+    try {
+      await vi.waitFor(() => {
+        expect(handler).toBeDefined()
+        expect(ctx.dsHarnessRemote.currentIdentity()).toBeDefined()
+      }, LIFECYCLE_WAIT_OPTIONS)
+      expect(ctx.get('dsHarnessRemoteClient')).toBeUndefined()
+      expect(registeredTools).toEqual([])
+      expect(await handler!('status', {}, new AbortController().signal)).toMatchObject({
+        ok: true,
+        value: {
+          mode: 'local',
+          available: false,
+          remoteToolsEnabled: false,
+          hostAuthorizationAvailable: true,
+        },
+      })
+    } finally {
+      await fiber.dispose()
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('skips Codex and ACP initialization in HostPluginRuntime.start when disabled by restricted profile', async () => {
+    const { HostPluginRuntime } = await import('../src/service.js')
+    const { CodexRemoteDomain } = await import('../src/codex/domain.js')
+    const { AcpRemoteGateway } = await import('../src/acp/gateway.js')
+    const { resolveConfig } = await import('../src/config.js')
+    const { SafeLogger } = await import('../src/logging.js')
+
+    const dshHome = await mkdtemp(join(tmpdir(), 'dsh-remote-service-guard-'))
+    directories.push(dshHome)
+    const codexStart = vi.spyOn(CodexRemoteDomain.prototype, 'start')
+    const acpStart = vi.spyOn(AcpRemoteGateway.prototype, 'start')
+    const runtime = new HostPluginRuntime(
+      resolveConfig({}, {}),
+      new remotePlugin.IdentityStore({ directory: dshHome, role: 'host' }),
+      new SafeLogger({ debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined }, 'error'),
+    )
+    try {
+      await runtime.start()
+      expect(codexStart).not.toHaveBeenCalled()
+      expect(acpStart).not.toHaveBeenCalled()
+    } finally {
+      codexStart.mockRestore()
+      acpStart.mockRestore()
+      await runtime.close()
+    }
+  })
 
   it('surfaces pre-registration startup failures on control status, settings, and HostLogStore', async () => {
     const dshHome = await mkdtemp(join(tmpdir(), 'dsh-remote-prereg-failure-'))

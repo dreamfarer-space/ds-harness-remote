@@ -6,6 +6,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { SettingsForms } from '@deepseek-ai/dsh-settings'
 import { ClientModeRuntime, type HostConnectionHandle } from './client-runtime.js'
 import {
+  allowsClientMode,
   Config,
   entryConfigSchema,
   resolveConfig,
@@ -411,7 +412,7 @@ async function activate(
       )
 
       let nextClientRuntime: ClientModeRuntime | undefined
-      if (nextConfig.serverUrl !== undefined && connection !== undefined) {
+      if (nextConfig.serverUrl !== undefined && connection !== undefined && allowsClientMode(nextConfig)) {
         const clientIdentities = new IdentityStore({
           directory: serverStorageDirectory(defaultIdentityDirectory, nextConfig.serverUrl, 'client'),
           role: 'client',
@@ -540,6 +541,10 @@ async function activate(
           if (clientRuntime !== undefined) {
             await clientRuntime.start()
             clientActive = true
+          } else if (!allowsClientMode(config)) {
+            logger.info('client remote mode disabled by security profile; running in Host-only mode', {
+              securityProfile: config.securityProfile,
+            })
           } else {
             logger.warn('client remote mode is unavailable', {
               serverConfigured: config.serverUrl !== undefined,
@@ -570,7 +575,9 @@ async function activate(
       await logStore.flush()
     }
   }, 'ds-harness-remote lifecycle')
-  if (config.remoteTools?.enabled) installRemoteDiscoveryTools(ctx, () => closed || !clientActive ? undefined : clientRuntime)
+  if (allowsClientMode(config) && config.remoteTools?.enabled) {
+    installRemoteDiscoveryTools(ctx, () => closed || !clientActive ? undefined : clientRuntime)
+  }
 }
 
 function mountControlEffect(

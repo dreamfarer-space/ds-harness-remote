@@ -45,9 +45,10 @@ The DeepSeek Harness desktop edition is supported. Install the latest release:
 - Create workspaces, configure models, and switch conversation models with the same smooth workflow as local use.
 - No public listening port or public IP is required on the Harness Host. Connect from anywhere with internet access over a bidirectional end-to-end encrypted channel.
 - Prefer P2P connections, use TURN relay nodes worldwide, and fall back to multiple Server Relays when needed.
-- Access workspace files, read-only previews, remote terminals, and authorized local development-service previews through the native Harness sidebar.
-- Remote Tool context injection supports Host and workspace discovery, Harness session creation and management, history reading, waiting for execution, interruption requests, and authorized file transfers. [Details](packages/plugin/README.md#remote-agent-tools).
-- Alongside DeepSeek Harness, access native workspaces for Codex, Cursor, Google Antigravity, Pi, OpenCode, Claude Code, Harness Agent, and other tools through ACP integrations, with remote file browsing and terminals.
+- Fresh installations start in the **`restricted` security profile** (Host-only mode with remote terminals, cross-host Remote Tools, and Codex/ACP adapters disabled by default). Switch to `developer` (remote terminals + local agent adapters) or `full` (bidirectional control + Remote Tools) in Remote settings or via `DSH_SECURITY_PROFILE`.
+- Access workspace files, read-only previews, and opt-in remote terminals and authorized local development-service previews through the native Harness sidebar.
+- Optional Remote Tool context injection (`full` profile or explicit `remoteTools.enabled: true`) supports Host and workspace discovery, Harness session creation and management, history reading, waiting for execution, interruption requests, and authorized file transfers. [Details](packages/plugin/README.md#remote-agent-tools).
+- Alongside DeepSeek Harness, opt in (`developer` / `full` profile or per-backend settings) to native workspaces for Codex, Cursor, Google Antigravity, Pi, OpenCode, Claude Code, Harness Agent, and other tools through ACP integrations, with remote file browsing and terminals.
 - Clients are available across Android, iOS, Web, and native DSH.
 - Multiple clients can connect to the same Harness Host simultaneously, with RPC calls and streams isolated per connection.
 
@@ -204,8 +205,9 @@ See [Network and transport](docs/network.md) for the topology, control and data 
 - On LAN and P2P paths, data bypasses the Server except for connection coordination. TURN uses the open-source coturn server; Relay mode forwards traffic over WebSocket.
 - Session traffic is end-to-end encrypted. The service relays ciphertext without storing session plaintext or device private keys.
 - Same-account devices connect without extra confirmation; see [device trust and permissions](docs/end-to-end-encryption.md#2-设备身份与信任).
-- [Remote Tools injection](docs/remote-tools.md) — optional `remote_*` session tools; enabled by default and configurable in detailed Remote settings.
-- Interactive terminals use the Host-local `terminal.enabled` switch (on by default). They run as the Host user, independently of Agent approvals.
+- Capability profiles (`securityProfile`) default to `restricted` on fresh installs, keeping the Host in Host-only mode with remote terminals, Remote Tools, and Codex/ACP adapters off until you opt into `developer`, `full`, or explicit per-feature settings.
+- [Remote Tools injection](docs/remote-tools.md) — optional `remote_*` session tools; disabled by default under `restricted` and `developer`, enabled under `full` or via `remoteTools.enabled: true`.
+- Interactive terminals use the Host-local `terminal.enabled` switch (off by default under `restricted`; on under `developer` and `full`). They run as the Host user, independently of Agent approvals.
 - General tool RPC and remote desktop are not exposed.
 - The workspace picker lists folders only and returns bounded, read-only directory metadata.
 - Remote file preview cannot write, delete, upload, execute, or open a path in an external application.
@@ -239,9 +241,9 @@ Harness `0.1.1-rc.2` ApiProxy support has been removed from the Host plugin, its
 
 CodeX/ACP keep their independent data planes, and Desktop projections use Typert in memory.
 
-**Why does the Linux installer require root?**
+**Does the Linux installer require root?**
 
-It configures a systemd system service, so the Host, Agent tools and remote terminals run with root privileges. Only expose it to trusted accounts.
+No. Running `scripts/install.sh` as a non-root user automatically installs a hardened `systemd --user` service (`DSH_SYSTEMD_SCOPE=user`). When run as root, it defaults to a dedicated non-root `dsh-remote` service user (`DSH_SERVICE_USER`) with systemd sandboxing (`NoNewPrivileges=yes`, `ProtectSystem=strict`, `PrivateTmp=yes`, `CapabilityBoundingSet=`) and `DSH_SECURITY_PROFILE=restricted`.
 
 **Can I install the iOS app directly?**
 

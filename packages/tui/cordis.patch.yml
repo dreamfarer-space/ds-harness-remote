@@ -35,4 +35,5 @@
       config:
         enabled: true
         role: host
+        securityProfile: restricted
         serverUrl: https://dsh.r2049.cn
