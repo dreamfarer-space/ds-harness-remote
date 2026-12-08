@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
 import { SerialSend } from '../src/serial-send.js'
-import { paceRelayFragments, waitForRelayCapacity } from '../src/websocket-backpressure.js'
+import {
+  paceRelayFragments,
+  paceRelayFrame,
+  RELAY_BACKPRESSURE_LIMIT_BYTES,
+  waitForRelayCapacity,
+} from '../src/websocket-backpressure.js'
 
 describe('Relay backpressure and ordered encrypted sending', () => {
   it('serializes concurrent sends and bounds pending bytes', async () => {
@@ -29,6 +34,49 @@ describe('Relay backpressure and ordered encrypted sending', () => {
       relay = false
       await expect(frames.next()).resolves.toEqual({ done: false, value: frame })
       await expect(frames.next()).resolves.toMatchObject({ done: true })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('paces large Relay frames ahead of waitForRelayCapacity on a draining socket and fails closed on disconnect', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    try {
+      const socket = { readyState: 1, bufferedAmount: 0 }
+      let peakBuffered = 0
+      const frameBytes = 48 * 1024
+      const wireBytes = Math.ceil((frameBytes * 4) / 3)
+
+      // Simulate a Relay socket draining 16 KiB every 10ms while 12 large frames are sent.
+      const drain = setInterval(() => {
+        socket.bufferedAmount = Math.max(0, socket.bufferedAmount - 16 * 1024)
+      }, 10)
+      try {
+        const sending = (async () => {
+          for (let index = 0; index < 12; index += 1) {
+            await paceRelayFrame(socket, frameBytes)
+            expect(socket.bufferedAmount).toBeLessThanOrEqual(RELAY_BACKPRESSURE_LIMIT_BYTES)
+            await waitForRelayCapacity(socket)
+            socket.bufferedAmount += wireBytes
+            peakBuffered = Math.max(peakBuffered, socket.bufferedAmount)
+          }
+        })()
+        await vi.advanceTimersByTimeAsync(2_000)
+        await sending
+        expect(peakBuffered).toBeLessThanOrEqual(RELAY_BACKPRESSURE_LIMIT_BYTES)
+      } finally {
+        clearInterval(drain)
+      }
+
+      // Bounded stall fallback: non-draining buffer below 512 KiB releases after maxStallMs.
+      socket.bufferedAmount = 300 * 1024
+      const stalled = paceRelayFrame(socket, frameBytes, { maxStallMs: 30, pollMs: 10 })
+      await vi.advanceTimersByTimeAsync(40)
+      await stalled
+
+      // Closed socket fails closed immediately.
+      socket.readyState = 3
+      await expect(paceRelayFrame(socket, frameBytes)).rejects.toThrow(/closed/)
     } finally {
       vi.useRealTimers()
     }

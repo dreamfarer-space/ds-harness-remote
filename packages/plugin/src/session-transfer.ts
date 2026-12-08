@@ -55,6 +55,14 @@ interface TransferWorkspace {
   attachSession(id: string): Promise<void>
 }
 
+export interface WorkspaceRegistryLike {
+  get(id: string): TransferWorkspace | undefined
+  readonly archivedSessionIds?: ReadonlySet<string> | Iterable<string>
+  getArchivedSessionIds?(): ReadonlySet<string> | Iterable<string>
+  listArchivedSessionIds?(): ReadonlySet<string> | Iterable<string>
+  snapshot?(): { readonly archivedSessionIds?: ReadonlySet<string> | Iterable<string> }
+}
+
 export interface TransferServices {
   query?: TransferQuery
   persistence?: TransferPersistence
@@ -65,7 +73,7 @@ export interface TransferServices {
       meta: Pick<TargetHeader, 'cwd' | 'createdAt' | 'isSeeded'>
     }): { header: TargetHeader }
   }
-  workspaces?: { get(id: string): TransferWorkspace | undefined }
+  workspaces?: WorkspaceRegistryLike
 }
 
 type CommitResult = { sessionId: string, workspaceAttached: boolean }

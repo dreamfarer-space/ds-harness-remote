@@ -76767,9 +76767,44 @@ var DirectPreferredRace = class {
 };
 
 // packages/webrtc/dist/websocket-backpressure.js
+var RELAY_BACKPRESSURE_LIMIT_BYTES = 512 * 1024;
+var RELAY_PACE_SOFT_WATER_BYTES = 256 * 1024;
+async function paceRelayFrame(socket, frameBytes, options = {}) {
+  if (socket.readyState !== 1)
+    throw new Error("Relay transport closed");
+  const softWaterBytes = options.softWaterBytes ?? RELAY_PACE_SOFT_WATER_BYTES;
+  const highWaterBytes = options.highWaterBytes ?? RELAY_BACKPRESSURE_LIMIT_BYTES;
+  const pollMs = options.pollMs ?? 10;
+  const maxStallMs = options.maxStallMs ?? 250;
+  const maxWaitMs = options.maxWaitMs ?? 1e4;
+  const estimatedWireBytes = Math.ceil(Math.max(0, frameBytes) * 4 / 3);
+  let buffered = socket.bufferedAmount ?? 0;
+  if (buffered + estimatedWireBytes <= softWaterBytes || buffered > highWaterBytes) {
+    return;
+  }
+  const started = Date.now();
+  let lastProgressAt = started;
+  let lowestBuffered = buffered;
+  while (buffered + estimatedWireBytes > softWaterBytes && buffered <= highWaterBytes) {
+    if (socket.readyState !== 1)
+      throw new Error("Relay transport closed");
+    const now = Date.now();
+    if (now - started >= maxWaitMs || now - lastProgressAt >= maxStallMs) {
+      break;
+    }
+    await new Promise((resolve12) => setTimeout(resolve12, pollMs));
+    if (socket.readyState !== 1)
+      throw new Error("Relay transport closed");
+    buffered = socket.bufferedAmount ?? 0;
+    if (buffered < lowestBuffered) {
+      lowestBuffered = buffered;
+      lastProgressAt = Date.now();
+    }
+  }
+}
 async function waitForRelayCapacity(socket) {
   const started = Date.now();
-  while ((socket.bufferedAmount ?? 0) > 512 * 1024) {
+  while ((socket.bufferedAmount ?? 0) > RELAY_BACKPRESSURE_LIMIT_BYTES) {
     if (socket.readyState !== 1 || Date.now() - started > 1e4)
       throw new Error("Relay consumer is too slow or disconnected");
     await new Promise((resolve12) => setTimeout(resolve12, 10));
@@ -119831,6 +119866,7 @@ var HostServerConnection = class {
     if (!Number.isSafeInteger(counter) || counter < 0) throw new ControlConnectionError("FRAME_TOO_LARGE", "Noise transport counter overflowed.");
     const socket = tunnel.dataSocket ?? this.socket;
     if (socket === void 0) throw new Error("Relay transport closed");
+    await paceRelayFrame(socket, ciphertext.byteLength);
     await waitForRelayCapacity(socket);
     if (this.tunnels.get(tunnel.connectionId) !== tunnel || tunnel.channel === void 0) {
       throw new Error("Relay tunnel closed");
@@ -120181,7 +120217,7 @@ var ServerNoiseChannel = class {
         if (this.tunnel.lease && !this.tunnel.lease.valid()) throw new Error("Control lease expired");
         if (this.closed) throw new Error("Secure channel closed");
         const frames = this.outgoing.encode(encoded);
-        const paced = encoded.byteLength > MAX_SECURE_MESSAGE_BYTES ? paceRelayFragments(frames, () => this.mode === "Relay") : frames;
+        const paced = frames.length > 1 ? paceRelayFragments(frames, () => this.mode === "Relay") : frames;
         for await (const plaintext of paced) {
           if (this.closed) throw new Error("Secure channel closed");
           const ciphertext = this.tunnel.noise.encrypt(plaintext);
@@ -120623,14 +120659,39 @@ function filterSessionProjections(session2) {
     }
   };
 }
-function trimSessionCatalogRows(endpoint, items) {
-  if (endpoint !== "session/list" || items.length <= SESSION_LIST_ROW_BUDGET) return items;
-  const roots = items.filter(isListableRemoteSession);
-  const kept = roots.length > 0 ? roots : items;
+function readArchivedSessionIds(workspaces) {
+  if (workspaces === void 0) return void 0;
+  try {
+    const raw = workspaces.archivedSessionIds ?? workspaces.getArchivedSessionIds?.() ?? workspaces.listArchivedSessionIds?.() ?? workspaces.snapshot?.()?.archivedSessionIds;
+    if (raw === void 0) return void 0;
+    const ids = /* @__PURE__ */ new Set();
+    for (const id7 of raw) {
+      if (typeof id7 === "string" && id7.length > 0) ids.add(id7);
+    }
+    return ids;
+  } catch {
+    return void 0;
+  }
+}
+function isArchivedSession(session2, archivedSessionIds) {
+  if (!isRecord30(session2)) return false;
+  if (session2.archived === true) return true;
+  if (archivedSessionIds === void 0 || archivedSessionIds.size === 0) return false;
+  if (typeof session2.sessionId === "string" && archivedSessionIds.has(session2.sessionId)) return true;
+  if (typeof session2.id === "string" && archivedSessionIds.has(session2.id)) return true;
+  if (typeof session2.parentSessionId === "string" && archivedSessionIds.has(session2.parentSessionId)) return true;
+  return false;
+}
+function trimSessionCatalogRows(endpoint, items, archivedSessionIds) {
+  if (endpoint !== "session/list") return items;
+  const active2 = items.filter((session2) => !isArchivedSession(session2, archivedSessionIds));
+  if (active2.length <= SESSION_LIST_ROW_BUDGET) return active2;
+  const roots = active2.filter((session2) => isListableRemoteSession(session2, archivedSessionIds));
+  const kept = roots.length > 0 ? roots : active2;
   return kept.length <= SESSION_LIST_ROW_BUDGET ? kept : kept.slice().sort((left, right) => updatedAtOf(right) - updatedAtOf(left)).slice(0, SESSION_LIST_ROW_BUDGET);
 }
-function isListableRemoteSession(session2) {
-  return isRecord30(session2) && session2.parentSessionId === void 0 && session2.origin === void 0;
+function isListableRemoteSession(session2, archivedSessionIds) {
+  return isRecord30(session2) && session2.parentSessionId === void 0 && session2.origin === void 0 && !isArchivedSession(session2, archivedSessionIds);
 }
 function updatedAtOf(session2) {
   return isRecord30(session2) && typeof session2.updatedAt === "number" ? session2.updatedAt : 0;
@@ -120641,12 +120702,13 @@ function withSessionRowTitle(session2) {
   const title = isRecord30(values) ? values.title : void 0;
   return typeof title === "string" && title !== "" ? { ...session2, title } : session2;
 }
-function filterSessionListProjections(resultOrEndpoint, maybeResult) {
+function filterSessionListProjections(resultOrEndpoint, maybeResultOrArchived, maybeArchived) {
   const endpoint = typeof resultOrEndpoint === "string" ? resultOrEndpoint : void 0;
-  const result = endpoint === void 0 ? resultOrEndpoint : maybeResult;
+  const result = endpoint === void 0 ? resultOrEndpoint : maybeResultOrArchived;
+  const archivedSessionIds = endpoint === void 0 ? maybeResultOrArchived : maybeArchived;
   if (endpoint !== void 0 && endpoint !== "session/list" && endpoint !== "session/search") return result;
   if (!result || !result.ok) return result;
-  const filterList = (items) => trimSessionCatalogRows(endpoint, items).map(filterSessionProjections).map(withSessionRowTitle);
+  const filterList = (items) => trimSessionCatalogRows(endpoint, items, archivedSessionIds).map(filterSessionProjections).map(withSessionRowTitle);
   if (isRecord30(result.value)) {
     let changed = false;
     const updated = { ...result.value };
@@ -120702,11 +120764,13 @@ var HostSessionListCache = class {
     this.scanTimeoutMs = options.scanTimeoutMs ?? DEFAULT_SESSION_LIST_SCAN_TIMEOUT_MS;
     this.now = options.now ?? (() => Date.now());
     this.monotonicNow = options.monotonicNow ?? (() => performance.now());
+    this.getArchivedSessionIds = options.getArchivedSessionIds;
   }
   ttlMs;
   scanTimeoutMs;
   now;
   monotonicNow;
+  getArchivedSessionIds;
   lifetime = new AbortController();
   activeScans = /* @__PURE__ */ new Set();
   scanGateway;
@@ -120864,9 +120928,15 @@ var HostSessionListCache = class {
   readValidCache(key) {
     const entry = this.cached.get(key);
     if (entry === void 0) return void 0;
-    if (entry.expiresAt > this.now()) return entry;
-    this.cached.delete(key);
-    return void 0;
+    if (entry.expiresAt <= this.now()) {
+      this.cached.delete(key);
+      return void 0;
+    }
+    if (this.getArchivedSessionIds !== void 0 && !archivedSetsEqual(entry.archivedSessionIds, this.getArchivedSessionIds())) {
+      this.cached.delete(key);
+      return void 0;
+    }
+    return entry;
   }
   ensureGateway() {
     if (this.closed || this.localGateway?.supportsCarrier !== true) {
@@ -120943,14 +121013,17 @@ var HostSessionListCache = class {
       const rawRows = extractSessionRows(rawResult);
       const scannedCount = rawRows.length;
       const workspaceRoots = buildWorkspaceRoots(rawRows);
-      const filteredResult = filterSessionListProjections("session/list", rawResult);
+      const liveArchived = this.getArchivedSessionIds?.();
+      const archivedSessionIds = liveArchived === void 0 ? void 0 : new Set(liveArchived);
+      const filteredResult = filterSessionListProjections("session/list", rawResult, archivedSessionIds);
       const returnedCount = countSessionListRows(filteredResult);
       const outcome = {
         filteredResult,
         workspaceRoots,
         scannedCount,
         returnedCount,
-        scanDurationMs
+        scanDurationMs,
+        archivedSessionIds
       };
       if (!this.closed && rawResult.ok === true && scanEpoch > this.minValidEpoch && this.ttlMs > 0) {
         this.cached.set(key, {
@@ -120974,6 +121047,16 @@ var HostSessionListCache = class {
     return scan;
   }
 };
+function archivedSetsEqual(left, right) {
+  const leftSize = left?.size ?? 0;
+  const rightSize = right?.size ?? 0;
+  if (leftSize !== rightSize) return false;
+  if (leftSize === 0) return true;
+  for (const id7 of left) {
+    if (!right.has(id7)) return false;
+  }
+  return true;
+}
 function buildWorkspaceRoots(rows) {
   const roots = /* @__PURE__ */ new Map();
   for (const row of rows) {
@@ -121260,7 +121343,7 @@ var PUBLIC_SCHEDULE_ERRORS = {
 };
 var allowedEndpoints = new Set(HARNESS_REMOTE_ALLOWLIST);
 var HarnessRemoteBridge = class {
-  constructor(gateway, publish, logger2, harnessVersion, terminal = new TerminalPolicy(() => false, "", /* @__PURE__ */ new Map()), codexWorkspace, resolveWorkspaceRoot, schedule, uploadAttachment, attachmentHostPath, forwardedEventsObserver, sessionListCache, turnDiff, workspaceReadTransport) {
+  constructor(gateway, publish, logger2, harnessVersion, terminal = new TerminalPolicy(() => false, "", /* @__PURE__ */ new Map()), codexWorkspace, resolveWorkspaceRoot, schedule, uploadAttachment, attachmentHostPath, forwardedEventsObserver, sessionListCache, turnDiff, workspaceReadTransport, getArchivedSessionIds) {
     this.gateway = gateway;
     this.publish = publish;
     this.logger = logger2;
@@ -121275,7 +121358,14 @@ var HarnessRemoteBridge = class {
     this.sessionListCache = sessionListCache;
     this.turnDiff = turnDiff;
     this.workspaceReadTransport = workspaceReadTransport;
+    this.getArchivedSessionIds = getArchivedSessionIds;
     this.terminalCarrier = usesDuplexTerminal(harnessVersion) ? new TerminalCarrierCompat(gateway) : void 0;
+    if (this.sessionListCache === void 0 && this.gateway.supportsCarrier === true) {
+      this.fallbackSessionListCoalescer = new HostSessionListCache(
+        { ...this.gateway, createPeer: void 0 },
+        { ttlMs: 0, getArchivedSessionIds: this.getArchivedSessionIds }
+      );
+    }
   }
   compactHistoryEnabled = false;
   lifetime = new AbortController();
@@ -121295,6 +121385,7 @@ var HarnessRemoteBridge = class {
   messageFiles = new MessageFileAttachments();
   warnedMissingRemoteEvents = false;
   terminalCarrier;
+  fallbackSessionListCoalescer;
   async call(input4, binaryWorkspaceRead = false) {
     let params = callSchema2.parse(input4);
     if ((params.endpoint === "remoteUploads/upload" || params.endpoint === "remoteImages/upload") && this.uploadAttachment !== void 0) {
@@ -121411,12 +121502,13 @@ var HarnessRemoteBridge = class {
           await raceTurnStarting(this.turnDiff, promptSessionId);
         }
       }
+      const sessionListCoordinator = this.sessionListCache ?? this.fallbackSessionListCoalescer;
       if (invalidatesSessionList) {
-        this.sessionListCache?.invalidate();
+        sessionListCoordinator?.invalidate();
         dispatchedInvalidatingCall = true;
       }
       let sessionListLookup;
-      let nativeResult = params.endpoint === "commands/execute" ? await dispatchCommandForHost(this.gateway, params.payload, signal, this.harnessVersion) : this.terminalCarrier !== void 0 && (params.endpoint === "terminal/write" || params.endpoint === "terminal/resize") ? await this.terminalCarrier.call(params.endpoint, nativePayload, signal) : params.endpoint === "session/list" && this.sessionListCache !== void 0 && isDefaultSessionListPayload(nativePayload) ? (sessionListLookup = await this.sessionListCache.get(nativePayload, signal)).result : await this.dispatchWithOfficeFallback(params.endpoint, nativePayload, signal);
+      let nativeResult = params.endpoint === "commands/execute" ? await dispatchCommandForHost(this.gateway, params.payload, signal, this.harnessVersion) : this.terminalCarrier !== void 0 && (params.endpoint === "terminal/write" || params.endpoint === "terminal/resize") ? await this.terminalCarrier.call(params.endpoint, nativePayload, signal) : params.endpoint === "session/list" && sessionListCoordinator !== void 0 && isDefaultSessionListPayload(nativePayload) ? (sessionListLookup = await sessionListCoordinator.get(nativePayload, signal)).result : await this.dispatchWithOfficeFallback(params.endpoint, nativePayload, signal);
       if (promptSessionId !== void 0 && !nativeResult.ok) {
         this.turnDiff?.onTurnEnded(promptSessionId, "failed");
       }
@@ -121456,7 +121548,7 @@ var HarnessRemoteBridge = class {
       if (params.endpoint === "directoryPicker/list" && result.ok && isRecord31(result.value)) {
         return { ...result, value: { ...result.value, canCreateDirectory: true } };
       }
-      const filteredResult = sessionListLookup !== void 0 ? result : filterSessionListProjections(params.endpoint, result);
+      const filteredResult = sessionListLookup !== void 0 ? result : filterSessionListProjections(params.endpoint, result, this.getArchivedSessionIds?.());
       if (params.endpoint === "session/list") {
         const cache = sessionListLookup?.cache ?? "miss";
         const logFields = {
@@ -121504,7 +121596,7 @@ var HarnessRemoteBridge = class {
       throw error62;
     } finally {
       if (dispatchedInvalidatingCall) {
-        this.sessionListCache?.invalidate();
+        (this.sessionListCache ?? this.fallbackSessionListCoalescer)?.invalidate();
       }
       clearTimeout(timer2);
     }
@@ -121759,7 +121851,11 @@ var HarnessRemoteBridge = class {
     this.workspaceDownloads.closeAll();
     this.messageFiles.clear();
     for (const [, stream] of streams) stream.controller.abort(reason);
-    await Promise.all([this.gateway.dispose?.(), this.codexWorkspace?.closeAll()]);
+    await Promise.all([
+      this.fallbackSessionListCoalescer?.close(),
+      this.gateway.dispose?.(),
+      this.codexWorkspace?.closeAll()
+    ]);
   }
   async checkPluginManagement(endpoint, payload) {
     if (endpoint === "pluginManager/updateBundle") {
@@ -122985,7 +123081,8 @@ var HostPluginRuntime = class {
     this.terminalEnabled = config2.terminal.enabled;
     this.loopbackPorts = [...config2.loopback.ports];
     for (const port of this.loopbackPorts) this.webServicePolicies.set(port, new AbortController());
-    this.sessionListCache = localGateway?.supportsCarrier === true ? new HostSessionListCache(localGateway) : void 0;
+    const readArchivedSessions = transferServices === void 0 ? void 0 : () => readArchivedSessionIds(transferServices().workspaces);
+    this.sessionListCache = localGateway?.supportsCarrier === true ? new HostSessionListCache(localGateway, { getArchivedSessionIds: readArchivedSessions }) : void 0;
     const lookupHarnessSessionRoot = this.sessionListCache === void 0 ? void 0 : (sessionId, signal) => this.sessionListCache.resolveWorkspaceRoot(sessionId, signal);
     this.turnDiffGitHost = new WorkspaceGitHost(resolveSessionWorkspaceRoot(
       localGateway,
@@ -123094,7 +123191,8 @@ var HostPluginRuntime = class {
         this.attention.createHarnessBridgeObserver(),
         this.sessionListCache,
         this.turnDiff,
-        { mode: context.transportMode, member: context.memberRelayUpload }
+        { mode: context.transportMode, member: context.memberRelayUpload },
+        readArchivedSessions
       ) : void 0;
       const codex = this.codex.createPeer(
         context,

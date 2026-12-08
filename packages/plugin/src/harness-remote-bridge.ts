@@ -46,13 +46,13 @@ import { extractSessionIdFromGatewayPayload } from './session-history-cache.js'
 import {
   countSessionListRows,
   filterSessionListProjections,
+  HostSessionListCache,
   isDefaultSessionListPayload,
-  type HostSessionListCache,
   type SessionListLookupResult,
 } from './session-list-cache.js'
 import { raceTurnStarting, type TurnDiffLifecycleObserver } from './workspace-turn-diff.js'
 
-export { filterSessionListProjections } from './session-list-cache.js'
+export { filterSessionListProjections, isListableRemoteSession } from './session-list-cache.js'
 
 type PublishRemoteFrame = (
   event: 'harness.remote.frame' | 'harness.remote.stream.closed',
@@ -370,6 +370,7 @@ export class HarnessRemoteBridge {
   private warnedMissingRemoteEvents = false
 
   private readonly terminalCarrier: TerminalCarrierCompat | undefined
+  private readonly fallbackSessionListCoalescer?: HostSessionListCache
 
   constructor(
     private readonly gateway: LocalTypertGateway,
@@ -386,8 +387,15 @@ export class HarnessRemoteBridge {
     private readonly sessionListCache?: HostSessionListCache,
     private readonly turnDiff?: TurnDiffLifecycleObserver,
     private readonly workspaceReadTransport?: { mode?: () => string | undefined; member?: () => boolean },
+    private readonly getArchivedSessionIds?: () => ReadonlySet<string> | undefined,
   ) {
     this.terminalCarrier = usesDuplexTerminal(harnessVersion) ? new TerminalCarrierCompat(gateway) : undefined
+    if (this.sessionListCache === undefined && this.gateway.supportsCarrier === true) {
+      this.fallbackSessionListCoalescer = new HostSessionListCache(
+        { ...this.gateway, createPeer: undefined },
+        { ttlMs: 0, getArchivedSessionIds: this.getArchivedSessionIds },
+      )
+    }
   }
 
   async call(input: unknown, binaryWorkspaceRead = false): Promise<TypertRpcResult> {
@@ -510,8 +518,9 @@ export class HarnessRemoteBridge {
           await raceTurnStarting(this.turnDiff, promptSessionId)
         }
       }
+      const sessionListCoordinator = this.sessionListCache ?? this.fallbackSessionListCoalescer
       if (invalidatesSessionList) {
-        this.sessionListCache?.invalidate()
+        sessionListCoordinator?.invalidate()
         dispatchedInvalidatingCall = true
       }
       let sessionListLookup: SessionListLookupResult | undefined
@@ -519,8 +528,8 @@ export class HarnessRemoteBridge {
         ? await dispatchCommandForHost(this.gateway, params.payload, signal, this.harnessVersion)
         : this.terminalCarrier !== undefined && (params.endpoint === 'terminal/write' || params.endpoint === 'terminal/resize')
           ? await this.terminalCarrier.call(params.endpoint, nativePayload, signal)
-          : params.endpoint === 'session/list' && this.sessionListCache !== undefined && isDefaultSessionListPayload(nativePayload)
-            ? (sessionListLookup = await this.sessionListCache.get(nativePayload, signal)).result
+          : params.endpoint === 'session/list' && sessionListCoordinator !== undefined && isDefaultSessionListPayload(nativePayload)
+            ? (sessionListLookup = await sessionListCoordinator.get(nativePayload, signal)).result
             : await this.dispatchWithOfficeFallback(params.endpoint, nativePayload, signal)
       if (promptSessionId !== undefined && !nativeResult.ok) {
         this.turnDiff?.onTurnEnded(promptSessionId, 'failed')
@@ -572,7 +581,7 @@ export class HarnessRemoteBridge {
       }
       const filteredResult = sessionListLookup !== undefined
         ? result
-        : filterSessionListProjections(params.endpoint, result)
+        : filterSessionListProjections(params.endpoint, result, this.getArchivedSessionIds?.())
       if (params.endpoint === 'session/list') {
         const cache = sessionListLookup?.cache ?? 'miss'
         const logFields = {
@@ -619,7 +628,7 @@ export class HarnessRemoteBridge {
       throw error
     } finally {
       if (dispatchedInvalidatingCall) {
-        this.sessionListCache?.invalidate()
+        (this.sessionListCache ?? this.fallbackSessionListCoalescer)?.invalidate()
       }
       clearTimeout(timer)
     }
@@ -907,7 +916,11 @@ export class HarnessRemoteBridge {
     this.workspaceDownloads.closeAll()
     this.messageFiles.clear()
     for (const [, stream] of streams) stream.controller.abort(reason)
-    await Promise.all([this.gateway.dispose?.(), this.codexWorkspace?.closeAll()])
+    await Promise.all([
+      this.fallbackSessionListCoalescer?.close(),
+      this.gateway.dispose?.(),
+      this.codexWorkspace?.closeAll(),
+    ])
   }
 
   private async checkPluginManagement(endpoint: string, payload: unknown): Promise<void> {

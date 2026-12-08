@@ -40,7 +40,7 @@ import { HostServerConnection } from './server-connection.js'
 import { ServerCredentialStore, type AuthorizationReset } from './server-credentials.js'
 import type { MessageFileAttachment } from './message-file-attachment.js'
 import { dispatchCommandForHost, HarnessRemoteBridge, type ScheduleCreateService } from './harness-remote-bridge.js'
-import { HostSessionListCache } from './session-list-cache.js'
+import { HostSessionListCache, readArchivedSessionIds } from './session-list-cache.js'
 import { readCompactionConfirmation, RemoteCompactionOperations } from './remote-compaction-operations.js'
 import type { PluginRouteDispatcher } from './plugin-route-bridge.js'
 import { PluginRouteBridge } from './plugin-route-bridge.js'
@@ -137,7 +137,12 @@ export class HostPluginRuntime {
     this.terminalEnabled = config.terminal.enabled
     this.loopbackPorts = [...config.loopback.ports]
     for (const port of this.loopbackPorts) this.webServicePolicies.set(port, new AbortController())
-    this.sessionListCache = localGateway?.supportsCarrier === true ? new HostSessionListCache(localGateway) : undefined
+    const readArchivedSessions = transferServices === undefined
+      ? undefined
+      : () => readArchivedSessionIds(transferServices().workspaces)
+    this.sessionListCache = localGateway?.supportsCarrier === true
+      ? new HostSessionListCache(localGateway, { getArchivedSessionIds: readArchivedSessions })
+      : undefined
     const lookupHarnessSessionRoot = this.sessionListCache === undefined
       ? undefined
       : (sessionId: string, signal: AbortSignal) => this.sessionListCache!.resolveWorkspaceRoot(sessionId, signal)
@@ -253,6 +258,7 @@ export class HostPluginRuntime {
             this.sessionListCache,
             this.turnDiff,
             { mode: context.transportMode, member: context.memberRelayUpload },
+            readArchivedSessions,
           )
         : undefined
       const codex = this.codex.createPeer(

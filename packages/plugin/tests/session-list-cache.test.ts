@@ -2,8 +2,11 @@ import { runScenarios } from '../../../scripts/test-scenarios.mjs'
 import { describe, expect, it, vi } from 'vitest'
 import {
   defaultSessionListPayloadKey,
+  filterSessionListProjections,
   HostSessionListCache,
   isDefaultSessionListPayload,
+  isListableRemoteSession,
+  readArchivedSessionIds,
 } from '../src/session-list-cache.js'
 import type { LocalTypertGateway, TypertRpcResult } from '../src/typert-gateway-contract.js'
 
@@ -453,6 +456,77 @@ describe('HostSessionListCache', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('excludes 1,098 archived sessions from a 1,290-session catalog and coalesces four concurrent session/list requests', async () => {
+    const totalSessions = 1_290
+    const archivedCount = 1_098
+    const expectedActiveCount = totalSessions - archivedCount
+    const allRows = Array.from({ length: totalSessions }, (_, index) => ({
+      sessionId: `session-${index}`,
+      updatedAt: 10_000 + index,
+      cwd: `/workspaces/project-${index % 8}`,
+      projections: { asOfSeq: index, values: { title: `Session ${index}` } },
+    }))
+    const archivedIds = new Set(
+      allRows.slice(0, archivedCount).map(row => row.sessionId),
+    )
+    const workspaceRegistry = {
+      get: () => undefined,
+      archivedSessionIds: archivedIds,
+    }
+
+    let releaseScan!: (value: TypertRpcResult) => void
+    const dispatch = vi.fn(() => new Promise<TypertRpcResult>(resolve => { releaseScan = resolve }))
+    const cache = new HostSessionListCache(gateway({ dispatch }), {
+      getArchivedSessionIds: () => readArchivedSessionIds(workspaceRegistry),
+    })
+
+    // Fire 4 concurrent identical session/list requests
+    const pending = Array.from({ length: 4 }, () =>
+      cache.get({ args: { _request: {} } }, new AbortController().signal))
+    expect(dispatch).toHaveBeenCalledTimes(1)
+
+    releaseScan({ ok: true, value: { items: allRows } })
+    const results = await Promise.all(pending)
+    expect(results[0]!.cache).toBe('miss')
+    expect(results.slice(1).map(entry => entry.cache)).toEqual(['coalesced', 'coalesced', 'coalesced'])
+    for (const entry of results) {
+      expect(entry.scannedCount).toBe(totalSessions)
+      expect(entry.returnedCount).toBe(expectedActiveCount)
+      const items = (entry.result as { ok: true; value: { items: Array<{ sessionId: string }> } }).value.items
+      expect(items).toHaveLength(expectedActiveCount)
+      expect(items.every(item => !archivedIds.has(item.sessionId))).toBe(true)
+      expect(items.every(item => isListableRemoteSession(item, archivedIds))).toBe(true)
+    }
+
+    // Archived session workspace roots remain resolvable from the pre-filtered scan
+    await expect(cache.resolveWorkspaceRoot('session-0', new AbortController().signal)).resolves.toBe('/workspaces/project-0')
+
+    // Local archive change in workspaceRegistry invalidates the cached snapshot immediately
+    archivedIds.add(`session-${archivedCount}`)
+    const nextPending = cache.get({ args: { _request: {} } }, new AbortController().signal)
+    expect(dispatch).toHaveBeenCalledTimes(2)
+    releaseScan({ ok: true, value: { items: allRows } })
+    const refreshed = await nextPending
+    expect(refreshed.cache).toBe('miss')
+    expect(refreshed.returnedCount).toBe(expectedActiveCount - 1)
+
+    // Direct filterSessionListProjections also excludes archived sessions and subagents of archived parents
+    const directFiltered = filterSessionListProjections('session/list', {
+      ok: true,
+      value: {
+        items: [
+          { sessionId: 'session-0', updatedAt: 1 },
+          { sessionId: 'sub-of-archived', parentSessionId: 'session-0', updatedAt: 2 },
+          { sessionId: 'active-root', updatedAt: 3 },
+        ],
+      },
+    }, archivedIds) as { ok: true; value: { items: Array<{ sessionId: string }> } }
+    expect(directFiltered.value.items.map(item => item.sessionId)).toEqual(['active-root'])
+    expect(isListableRemoteSession({ sessionId: 'session-0' }, archivedIds)).toBe(false)
+    expect(isListableRemoteSession({ sessionId: 'active-root' }, archivedIds)).toBe(true)
+    await cache.close()
   })
 })
 

@@ -1,4 +1,4 @@
-import { paceRelayFragments, waitForRelayCapacity, SerialSend, ControlLease } from '@dsh-remote/webrtc'
+import { paceRelayFragments, paceRelayFrame, waitForRelayCapacity, SerialSend, ControlLease } from '@dsh-remote/webrtc'
 import {
   NoiseIkSession,
   createNoisePrologue,
@@ -19,7 +19,6 @@ import {
   type AttentionDigest,
   type ConnectionLeaseAck,
   SecureMessageCodec,
-  MAX_SECURE_MESSAGE_BYTES,
   acceptNegotiatedCapabilities,
   createControlFrame,
   createRelayDataFrame,
@@ -1386,6 +1385,7 @@ export class HostServerConnection {
     if (!Number.isSafeInteger(counter) || counter < 0) throw new ControlConnectionError('FRAME_TOO_LARGE', 'Noise transport counter overflowed.')
     const socket = tunnel.dataSocket ?? this.socket
     if (socket === undefined) throw new Error('Relay transport closed')
+    await paceRelayFrame(socket, ciphertext.byteLength)
     await waitForRelayCapacity(socket)
     if (this.tunnels.get(tunnel.connectionId) !== tunnel || tunnel.channel === undefined) {
       throw new Error('Relay tunnel closed')
@@ -1792,7 +1792,7 @@ export class ServerNoiseChannel implements AuthenticatedPeerChannel {
         if (this.tunnel.lease && !this.tunnel.lease.valid()) throw new Error('Control lease expired')
         if (this.closed) throw new Error('Secure channel closed')
         const frames = this.outgoing.encode(encoded)
-        const paced = encoded.byteLength > MAX_SECURE_MESSAGE_BYTES
+        const paced = frames.length > 1
           ? paceRelayFragments(frames, () => this.mode === 'Relay')
           : frames
         for await (const plaintext of paced) {

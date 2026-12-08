@@ -358,7 +358,15 @@ export class RelayTransport extends BaseTransport {
   }
 }
 
-export { paceRelayFragments, waitForRelayCapacity } from './websocket-backpressure.js'
+export {
+  paceRelayFragments,
+  paceRelayFrame,
+  RELAY_BACKPRESSURE_LIMIT_BYTES,
+  RELAY_PACE_SOFT_WATER_BYTES,
+  waitForRelayCapacity,
+  type PaceRelayFrameOptions,
+  type RelayBackpressureSocket,
+} from './websocket-backpressure.js'
 
 export { SerialSend } from './serial-send.js'
 

@@ -584,6 +584,192 @@ describe('HostServerConnection', () => {
     await server.stop()
   })
 
+  it('filters 1,098 archived sessions out of 1,290 and handles four concurrent Relay session/list responses without tripping waitForRelayCapacity', async () => {
+    const { HarnessRemoteBridge } = await import('../src/harness-remote-bridge.js')
+    const { HostSessionListCache, readArchivedSessionIds } = await import('../src/session-list-cache.js')
+    const { RELAY_BACKPRESSURE_LIMIT_BYTES } = await import('@dsh-remote/webrtc')
+    const { createRpcResponse } = await import('@dsh-remote/protocol')
+
+    const hostKeys = generateKeyPair(new Uint8Array(32).fill(81))
+    const clientKeys = generateKeyPair(new Uint8Array(32).fill(82))
+    const identity: HostIdentity = {
+      schemaVersion: 1,
+      deviceId: 'host-relay-list',
+      name: 'Host',
+      fingerprint: 'HOST',
+      ...hostKeys,
+    }
+    const peer: TrustedPeer = {
+      deviceId: 'client-relay-list',
+      name: 'Phone',
+      platform: 'android',
+      publicKey: clientKeys.publicKey,
+      fingerprint: 'CLIENT',
+      trustedAt: 1,
+      membershipId: 'membership-relay-list',
+    }
+
+    const control = new FakeWebSocket()
+    let dataSocket!: FakeWebSocket & { bufferedAmount: number }
+    let peakBuffered = 0
+    const createWebSocket = vi.fn((url: string) => {
+      if (url.endsWith('/ws/v1/connect')) return control
+      const ws = Object.assign(new FakeWebSocket(), { bufferedAmount: 0 })
+      const origSend = ws.send.bind(ws)
+      ws.send = (payload: string) => {
+        const bytes = Buffer.byteLength(payload, 'utf8')
+        ws.bufferedAmount += bytes
+        peakBuffered = Math.max(peakBuffered, ws.bufferedAmount)
+        origSend(payload)
+      }
+      dataSocket = ws
+      return ws
+    })
+    let accepted: AuthenticatedPeerChannel | undefined
+    const connections = {
+      accept: vi.fn(async (channel: AuthenticatedPeerChannel) => { accepted = channel }),
+      closeConnection: vi.fn(async () => true),
+      close: vi.fn(async () => undefined),
+    } as unknown as ConnectionController
+    const api = {
+      baseUrl: 'https://dsh.r2049.cn',
+      forgetHostGateway: async () => {}, discoverHostGateway: async () => undefined,
+      authenticate: vi.fn(async () => ({ accessToken: 'access-token-value' })),
+      deviceFor: vi.fn(async () => ({
+        deviceId: peer.deviceId,
+        name: peer.name,
+        role: 'client',
+        platform: peer.platform,
+        identityKey: peer.publicKey,
+        membershipId: peer.membershipId!,
+      })),
+    } as unknown as HostServerApi
+    const server = new HostServerConnection(
+      { ...config(), forceRelay: true },
+      identity,
+      { trustedPeer: vi.fn(() => undefined), trustPeer: vi.fn(async (input: Omit<TrustedPeer, 'fingerprint' | 'trustedAt'>) => ({ ...input, fingerprint: 'CLIENT', trustedAt: 1 })) } as unknown as IdentityStore,
+      api,
+      connections,
+      logger(),
+      createWebSocket,
+    )
+    server.start()
+    await flush()
+    control.open()
+    control.receive(createControlFrame('hello.ack', { ...helloAck('control-relay-list'), capabilities: ['transport.relay', 'transport.relay.attach'] }))
+    control.receive(createControlFrame('connect.incoming', {
+      connectionId: 'connection-relay-list',
+      clientDeviceId: peer.deviceId,
+      clientIdentityKey: peer.publicKey,
+      authorization: 'account',
+      preferredTransports: ['relay'],
+      relayEndpoint: 'wss://relay.example/ws',
+      relayTicket: 'dshrt.host-ticket-list',
+      relayNodeId: 'relay-1',
+      relayEpoch: 4,
+    }))
+    await flush()
+    control.receive(createControlFrame('transport.selected', {
+      connectionId: 'connection-relay-list',
+      targetDeviceId: identity.deviceId,
+      transport: 'relay',
+    }))
+    await flush()
+    dataSocket.open()
+    dataSocket.receive({ v: 1, id: 'ready', type: 'relay.ready', timestamp: Date.now(), payload: { connectionId: 'connection-relay-list', epoch: 4 } })
+    await flush()
+
+    const clientNoise = new NoiseIkSession({
+      role: 'initiator',
+      localPrivateKey: clientKeys.privateKey,
+      localPublicKey: clientKeys.publicKey,
+      remotePublicKey: hostKeys.publicKey,
+      prologue: createNoisePrologue('connection-relay-list', identity.deviceId, peer.deviceId),
+    })
+    control.receive(createControlFrame('secure.handshake', {
+      connectionId: 'connection-relay-list',
+      targetDeviceId: identity.deviceId,
+      step: 1,
+      data: toBase64Url(clientNoise.writeHandshake()),
+    }))
+    await flush()
+    const handshakeReply = JSON.parse(control.sent.find(frame => JSON.parse(frame).type === 'secure.handshake')!)
+    clientNoise.readHandshake(fromBase64UrlForTest(handshakeReply.payload.data))
+    expect(accepted).toBeDefined()
+
+    // Build a 1,290-session catalog with 1,098 archived sessions (192 active root sessions, ~180 KiB serialized)
+    const totalSessions = 1_290
+    const archivedCount = 1_098
+    const expectedActive = totalSessions - archivedCount
+    const rows = Array.from({ length: totalSessions }, (_, index) => ({
+      sessionId: `s-${index}`,
+      updatedAt: 100_000 + index,
+      cwd: `/workspaces/repo-${index % 10}`,
+      projections: {
+        asOfSeq: index,
+        values: {
+          title: `Workspace Session ${index} — ${'summary '.repeat(80)}`,
+          status: 'idle',
+        },
+      },
+    }))
+    const archivedIds = new Set(rows.slice(0, archivedCount).map(row => row.sessionId))
+    const workspaceRegistry = { get: () => undefined, archivedSessionIds: archivedIds }
+    const dispatch = vi.fn(async () => ({ ok: true as const, value: { items: rows } }))
+    const localGateway = {
+      invoke: async () => undefined,
+      dispatch,
+      open: async () => (async function* () { return })(),
+      failure: () => ({ code: 'internal', message: 'Request failed.', details: {} }),
+      supportsCarrier: true,
+    }
+    const readArchived = () => readArchivedSessionIds(workspaceRegistry)
+    const cache = new HostSessionListCache(localGateway, { getArchivedSessionIds: readArchived })
+    const bridge = new HarnessRemoteBridge(
+      localGateway,
+      async () => undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      cache,
+      undefined,
+      undefined,
+      readArchived,
+    )
+
+    // Drain the simulated Relay socket at ~1.6 MiB/s (16 KiB every 10ms)
+    const drain = setInterval(() => {
+      dataSocket.bufferedAmount = Math.max(0, dataSocket.bufferedAmount - 16 * 1024)
+    }, 10)
+    try {
+      const results = await Promise.all(
+        Array.from({ length: 4 }, (_, index) =>
+          bridge.call({ endpoint: 'session/list', payload: { args: { _request: {} } } }).then(async result => {
+            await accepted!.send(createRpcResponse(`list-req-${index}`, result))
+            return result
+          }),
+        ),
+      )
+      expect(dispatch).toHaveBeenCalledTimes(1)
+      for (const result of results) {
+        const items = (result as { ok: true; value: { items: Array<{ sessionId: string }> } }).value.items
+        expect(items).toHaveLength(expectedActive)
+        expect(items.every(item => !archivedIds.has(item.sessionId))).toBe(true)
+      }
+      expect(peakBuffered).toBeLessThanOrEqual(RELAY_BACKPRESSURE_LIMIT_BYTES)
+    } finally {
+      clearInterval(drain)
+      await cache.close()
+      await server.stop()
+    }
+  })
+
   it('stops reconnecting until account authorization is supplied', async () => {
     const keys = generateKeyPair(new Uint8Array(32).fill(13))
     const api = {

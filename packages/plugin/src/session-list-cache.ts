@@ -1,4 +1,5 @@
 import { RpcError } from './safe-error.js'
+import type { WorkspaceRegistryLike } from './session-transfer.js'
 import type { LocalTypertGateway, TypertRpcResult } from './typert-gateway-contract.js'
 
 export const DEFAULT_SESSION_LIST_CACHE_TTL_MS = 30_000
@@ -19,6 +20,7 @@ export interface HostSessionListCacheOptions {
   scanTimeoutMs?: number
   now?: () => number
   monotonicNow?: () => number
+  getArchivedSessionIds?: () => ReadonlySet<string> | undefined
 }
 
 interface SessionListScanOutcome {
@@ -27,6 +29,7 @@ interface SessionListScanOutcome {
   scannedCount: number
   returnedCount: number
   scanDurationMs: number
+  archivedSessionIds?: ReadonlySet<string>
 }
 
 interface CachedSessionList extends SessionListScanOutcome {
@@ -132,17 +135,62 @@ function filterSessionProjections(session: unknown): unknown {
   }
 }
 
-function trimSessionCatalogRows(endpoint: string | undefined, items: unknown[]): unknown[] {
-  if (endpoint !== 'session/list' || items.length <= SESSION_LIST_ROW_BUDGET) return items
-  const roots = items.filter(isListableRemoteSession)
-  const kept = roots.length > 0 ? roots : items
+export function readArchivedSessionIds(
+  workspaces?: Partial<WorkspaceRegistryLike>,
+): ReadonlySet<string> | undefined {
+  if (workspaces === undefined) return undefined
+  try {
+    const raw = workspaces.archivedSessionIds
+      ?? workspaces.getArchivedSessionIds?.()
+      ?? workspaces.listArchivedSessionIds?.()
+      ?? workspaces.snapshot?.()?.archivedSessionIds
+    if (raw === undefined) return undefined
+    const ids = new Set<string>()
+    for (const id of raw) {
+      if (typeof id === 'string' && id.length > 0) ids.add(id)
+    }
+    return ids
+  } catch {
+    return undefined
+  }
+}
+
+function isArchivedSession(
+  session: unknown,
+  archivedSessionIds?: ReadonlySet<string>,
+): boolean {
+  if (!isRecord(session)) return false
+  if (session.archived === true) return true
+  if (archivedSessionIds === undefined || archivedSessionIds.size === 0) return false
+  if (typeof session.sessionId === 'string' && archivedSessionIds.has(session.sessionId)) return true
+  if (typeof session.id === 'string' && archivedSessionIds.has(session.id)) return true
+  if (typeof session.parentSessionId === 'string' && archivedSessionIds.has(session.parentSessionId)) return true
+  return false
+}
+
+function trimSessionCatalogRows(
+  endpoint: string | undefined,
+  items: unknown[],
+  archivedSessionIds?: ReadonlySet<string>,
+): unknown[] {
+  if (endpoint !== 'session/list') return items
+  const active = items.filter(session => !isArchivedSession(session, archivedSessionIds))
+  if (active.length <= SESSION_LIST_ROW_BUDGET) return active
+  const roots = active.filter(session => isListableRemoteSession(session, archivedSessionIds))
+  const kept = roots.length > 0 ? roots : active
   return kept.length <= SESSION_LIST_ROW_BUDGET
     ? kept
     : kept.slice().sort((left, right) => updatedAtOf(right) - updatedAtOf(left)).slice(0, SESSION_LIST_ROW_BUDGET)
 }
 
-function isListableRemoteSession(session: unknown): boolean {
-  return isRecord(session) && session.parentSessionId === undefined && session.origin === undefined
+export function isListableRemoteSession(
+  session: unknown,
+  archivedSessionIds?: ReadonlySet<string>,
+): boolean {
+  return isRecord(session)
+    && session.parentSessionId === undefined
+    && session.origin === undefined
+    && !isArchivedSession(session, archivedSessionIds)
 }
 
 function updatedAtOf(session: unknown): number {
@@ -161,17 +209,30 @@ function withSessionRowTitle(session: unknown): unknown {
   return typeof title === 'string' && title !== '' ? { ...session, title } : session
 }
 
-export function filterSessionListProjections(result: TypertRpcResult): TypertRpcResult
-export function filterSessionListProjections(endpoint: string, result: TypertRpcResult): TypertRpcResult
+export function filterSessionListProjections(
+  result: TypertRpcResult,
+  archivedSessionIds?: ReadonlySet<string>,
+): TypertRpcResult
+export function filterSessionListProjections(
+  endpoint: string,
+  result: TypertRpcResult,
+  archivedSessionIds?: ReadonlySet<string>,
+): TypertRpcResult
 export function filterSessionListProjections(
   resultOrEndpoint: TypertRpcResult | string,
-  maybeResult?: TypertRpcResult,
+  maybeResultOrArchived?: TypertRpcResult | ReadonlySet<string>,
+  maybeArchived?: ReadonlySet<string>,
 ): TypertRpcResult {
   const endpoint = typeof resultOrEndpoint === 'string' ? resultOrEndpoint : undefined
-  const result = endpoint === undefined ? resultOrEndpoint as TypertRpcResult : maybeResult!
+  const result = endpoint === undefined
+    ? resultOrEndpoint as TypertRpcResult
+    : maybeResultOrArchived as TypertRpcResult
+  const archivedSessionIds = endpoint === undefined
+    ? maybeResultOrArchived as ReadonlySet<string> | undefined
+    : maybeArchived
   if (endpoint !== undefined && endpoint !== 'session/list' && endpoint !== 'session/search') return result
   if (!result || !result.ok) return result
-  const filterList = (items: unknown[]): unknown[] => trimSessionCatalogRows(endpoint, items)
+  const filterList = (items: unknown[]): unknown[] => trimSessionCatalogRows(endpoint, items, archivedSessionIds)
     .map(filterSessionProjections)
     .map(withSessionRowTitle)
   if (isRecord(result.value)) {
@@ -244,6 +305,7 @@ export class HostSessionListCache {
   private readonly scanTimeoutMs: number
   private readonly now: () => number
   private readonly monotonicNow: () => number
+  private readonly getArchivedSessionIds?: () => ReadonlySet<string> | undefined
   private readonly lifetime = new AbortController()
   private readonly activeScans = new Set<InFlightSessionListScan>()
   private scanGateway?: LocalTypertGateway
@@ -262,6 +324,7 @@ export class HostSessionListCache {
     this.scanTimeoutMs = options.scanTimeoutMs ?? DEFAULT_SESSION_LIST_SCAN_TIMEOUT_MS
     this.now = options.now ?? (() => Date.now())
     this.monotonicNow = options.monotonicNow ?? (() => performance.now())
+    this.getArchivedSessionIds = options.getArchivedSessionIds
   }
 
   async get(payload: unknown, signal: AbortSignal): Promise<SessionListLookupResult> {
@@ -417,9 +480,16 @@ export class HostSessionListCache {
   private readValidCache(key: DefaultSessionListPayloadKey): CachedSessionList | undefined {
     const entry = this.cached.get(key)
     if (entry === undefined) return undefined
-    if (entry.expiresAt > this.now()) return entry
-    this.cached.delete(key)
-    return undefined
+    if (entry.expiresAt <= this.now()) {
+      this.cached.delete(key)
+      return undefined
+    }
+    if (this.getArchivedSessionIds !== undefined
+      && !archivedSetsEqual(entry.archivedSessionIds, this.getArchivedSessionIds())) {
+      this.cached.delete(key)
+      return undefined
+    }
+    return entry
   }
 
   private ensureGateway(): LocalTypertGateway {
@@ -501,7 +571,9 @@ export class HostSessionListCache {
       const rawRows = extractSessionRows(rawResult)
       const scannedCount = rawRows.length
       const workspaceRoots = buildWorkspaceRoots(rawRows)
-      const filteredResult = filterSessionListProjections('session/list', rawResult)
+      const liveArchived = this.getArchivedSessionIds?.()
+      const archivedSessionIds = liveArchived === undefined ? undefined : new Set(liveArchived)
+      const filteredResult = filterSessionListProjections('session/list', rawResult, archivedSessionIds)
       const returnedCount = countSessionListRows(filteredResult)
       const outcome: SessionListScanOutcome = {
         filteredResult,
@@ -509,6 +581,7 @@ export class HostSessionListCache {
         scannedCount,
         returnedCount,
         scanDurationMs,
+        archivedSessionIds,
       }
       if (!this.closed && rawResult.ok === true && scanEpoch > this.minValidEpoch && this.ttlMs > 0) {
         this.cached.set(key, {
@@ -531,6 +604,20 @@ export class HostSessionListCache {
     this.inFlight.set(key, scan)
     return scan
   }
+}
+
+function archivedSetsEqual(
+  left: ReadonlySet<string> | undefined,
+  right: ReadonlySet<string> | undefined,
+): boolean {
+  const leftSize = left?.size ?? 0
+  const rightSize = right?.size ?? 0
+  if (leftSize !== rightSize) return false
+  if (leftSize === 0) return true
+  for (const id of left!) {
+    if (!right!.has(id)) return false
+  }
+  return true
 }
 
 function buildWorkspaceRoots(rows: readonly unknown[]): Map<string, string> {
