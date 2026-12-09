@@ -240,9 +240,11 @@ export const NativeMarkdown = memo(function NativeMarkdown({
 export interface BlockParseCache {
   text: string
   nodes: MarkdownNode[]
-  /** Char offset of the last top-level block's first line inside `text` (-1 when unknown). */
+  /** Number of leading top-level blocks frozen ahead of the re-parsed tail. */
+  closedCount: number
+  /** Char offset of the first re-parsed tail block's line inside `text` (-1 when unknown). */
   tailStart: number
-  /** Key of the last top-level block; suffix re-parses continue numbering from it. */
+  /** Key of the first re-parsed tail block; suffix re-parses continue numbering from it. */
   tailKey: number
   /** True when the parsed prefix defined at least one link reference definition. */
   hasLinkRefDefs: boolean
@@ -304,10 +306,15 @@ function lineStartsOf(text: string): number[] {
   return starts
 }
 
-function closedBlocksHaveMathOpener(source: string, nodes: MarkdownNode[], lineStarts?: number[]): boolean {
-  if (nodes.length <= 1) return false
+function closedBlocksHaveMathOpener(
+  source: string,
+  nodes: MarkdownNode[],
+  closedCount: number,
+  lineStarts?: number[],
+): boolean {
+  if (closedCount <= 0) return false
   let starts = lineStarts
-  for (let i = 0; i < nodes.length - 1; i += 1) {
+  for (let i = 0; i < closedCount; i += 1) {
     const node = nodes[i]!
     const type = node.token.type
     if (type === 'fence' || type === 'code_block' || type === 'math_block') continue
@@ -324,45 +331,67 @@ function closedBlocksHaveMathOpener(source: string, nodes: MarkdownNode[], lineS
   return false
 }
 
-function tailStartOf(source: string, nodes: MarkdownNode[], base: number, lineStarts?: number[]): number {
-  const last = nodes.at(-1)
-  const line = last?.token.map?.[0]
-  if (last === undefined || line === undefined) return -1
-  if (line === 0) return base
-  const starts = lineStarts ?? lineStartsOf(source)
-  const offset = starts[line]
-  return offset === undefined ? -1 : base + offset
+function tailBoundaryOf(
+  source: string,
+  nodes: MarkdownNode[],
+  base: number,
+  lineStarts?: number[],
+): { closedCount: number; tailStart: number; tailKey: number } {
+  if (nodes.length === 0) return { closedCount: 0, tailStart: -1, tailKey: -1 }
+  let tailIndex = nodes.length - 1
+  while (tailIndex > 0) {
+    const currStart = nodes[tailIndex]?.token.map?.[0]
+    const prevEnd = nodes[tailIndex - 1]?.token.map?.[1]
+    if (currStart === undefined || prevEnd === undefined) {
+      return { closedCount: 0, tailStart: -1, tailKey: -1 }
+    }
+    if (currStart > prevEnd) break
+    tailIndex -= 1
+  }
+  const tailNode = nodes[tailIndex]!
+  const line = tailNode.token.map?.[0]
+  if (line === undefined) return { closedCount: 0, tailStart: -1, tailKey: -1 }
+  const tailStart = line === 0
+    ? base
+    : (() => {
+        const offset = (lineStarts ?? lineStartsOf(source))[line]
+        return offset === undefined ? -1 : base + offset
+      })()
+  return { closedCount: tailIndex, tailStart, tailKey: tailNode.key }
 }
 
 /**
  * Block-parse `text`, reusing the previous parse when the change is a pure
- * append. Block parsing is line-deterministic, so every top-level block before
- * the last one is already closed and byte-identical; only the last block (which
- * the append may extend) plus the new tail are re-parsed, with keys identical
- * to what a full parse would produce. Edits, shrunken text, link reference
- * definitions, or unclosed display math openers fall back to a full parse.
+ * append. Top-level blocks separated from the tail by an unconsumed blank line
+ * are already closed and byte-identical; only the trailing unseparated blocks
+ * (which the append may extend or merge back into) plus the new tail are
+ * re-parsed, with keys identical to what a full parse would produce. Edits,
+ * shrunken text, link reference definitions, or unclosed display math openers
+ * fall back to a full parse.
  */
 function parseBlocks(cacheRef: { current: BlockParseCache | undefined }, text: string): MarkdownNode[] {
   const cache = cacheRef.current
   if (cache !== undefined && cache.text === text) return cache.nodes
   const isStreamingAppend = cache !== undefined && text.length > cache.text.length && text.startsWith(cache.text)
-  if (isStreamingAppend && cache.tailStart >= 0 && cache.tailKey >= 0
+  if (isStreamingAppend && cache.closedCount > 0 && cache.tailStart >= 0 && cache.tailKey >= 0
     && !cache.hasLinkRefDefs && !cache.hasUnclosedMathOpener) {
     const suffix = text.slice(cache.tailStart)
     const suffixEnv: MarkdownParseEnv = {}
     const suffixNodes = markdownTree(parser.parse(suffix, suffixEnv), cache.tailKey)
-    if (!hasEnvReferences(suffixEnv)) {
+    if (suffixNodes.length > 0 && !hasEnvReferences(suffixEnv)) {
       const suffixLineStarts = suffixNodes.length > 1 || (suffixNodes.at(-1)?.token.map?.[0] ?? 0) > 0
         ? lineStartsOf(suffix)
         : undefined
-      const nodes = [...cache.nodes.slice(0, -1), ...suffixNodes]
+      const suffixTail = tailBoundaryOf(suffix, suffixNodes, cache.tailStart, suffixLineStarts)
+      const nodes = [...cache.nodes.slice(0, cache.closedCount), ...suffixNodes]
       cacheRef.current = {
         text,
         nodes,
-        tailStart: tailStartOf(suffix, suffixNodes, cache.tailStart, suffixLineStarts),
-        tailKey: suffixNodes.at(-1)?.key ?? cache.tailKey,
+        closedCount: cache.closedCount + suffixTail.closedCount,
+        tailStart: suffixTail.tailStart,
+        tailKey: suffixTail.tailKey,
         hasLinkRefDefs: false,
-        hasUnclosedMathOpener: closedBlocksHaveMathOpener(suffix, suffixNodes, suffixLineStarts),
+        hasUnclosedMathOpener: closedBlocksHaveMathOpener(suffix, suffixNodes, suffixTail.closedCount, suffixLineStarts),
       }
       return nodes
     }
@@ -370,11 +399,13 @@ function parseBlocks(cacheRef: { current: BlockParseCache | undefined }, text: s
   if (text.length <= MAX_MARKDOWN_CACHE_TEXT_LEN) {
     const cached = readParsedBlocksCache(text)
     if (cached !== undefined) {
+      const tail = tailBoundaryOf(text, cached.nodes, 0)
       cacheRef.current = {
         text,
         nodes: cached.nodes,
-        tailStart: tailStartOf(text, cached.nodes, 0),
-        tailKey: cached.nodes.at(-1)?.key ?? -1,
+        closedCount: tail.closedCount,
+        tailStart: tail.tailStart,
+        tailKey: tail.tailKey,
         hasLinkRefDefs: cached.hasLinkRefDefs,
         hasUnclosedMathOpener: cached.hasUnclosedMathOpener,
       }
@@ -386,16 +417,18 @@ function parseBlocks(cacheRef: { current: BlockParseCache | undefined }, text: s
   const lineStarts = nodes.length > 1 || (nodes.at(-1)?.token.map?.[0] ?? 0) > 0
     ? lineStartsOf(text)
     : undefined
+  const tail = tailBoundaryOf(text, nodes, 0, lineStarts)
   const hasLinkRefDefs = hasEnvReferences(env)
-  const hasUnclosedMathOpener = closedBlocksHaveMathOpener(text, nodes, lineStarts)
+  const hasUnclosedMathOpener = closedBlocksHaveMathOpener(text, nodes, tail.closedCount, lineStarts)
   if (!isStreamingAppend) {
     writeParsedBlocksCache(text, { nodes, hasLinkRefDefs, hasUnclosedMathOpener })
   }
   cacheRef.current = {
     text,
     nodes,
-    tailStart: tailStartOf(text, nodes, 0, lineStarts),
-    tailKey: nodes.at(-1)?.key ?? -1,
+    closedCount: tail.closedCount,
+    tailStart: tail.tailStart,
+    tailKey: tail.tailKey,
     hasLinkRefDefs,
     hasUnclosedMathOpener,
   }

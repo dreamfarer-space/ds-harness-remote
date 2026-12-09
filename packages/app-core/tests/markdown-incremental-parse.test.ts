@@ -505,3 +505,116 @@ describe('unclosed display math fallback and resumption', () => {
     expect(serializeAst(nodes5)).toEqual(serializeAst(parseMarkdownBlocks(tick5, { current: undefined })))
   })
 })
+
+describe('no-blank-line block interruption streaming AST equivalence', () => {
+  const interruptionCases: { name: string; chunks: [string, string] }[] = [
+    {
+      name: 'single-line $$ interrupting a paragraph',
+      chunks: ['Result:\n$$x$$', ' is positive'],
+    },
+    {
+      name: 'multi-line $$ interrupting a paragraph',
+      chunks: ['Here is the expression:\n$$\nx + y\n$$', ' + z'],
+    },
+    {
+      name: 'single-line \\[...\\] interrupting a paragraph',
+      chunks: ['Result:\n\\[x\\]', ' is positive'],
+    },
+    {
+      name: '$$ interrupting a blockquote',
+      chunks: ['> Quote\n$$x$$', ' continues'],
+    },
+    {
+      name: '$$ interrupting a bullet list',
+      chunks: ['- Item\n$$x$$', ' continues'],
+    },
+    {
+      name: '$$ interrupting a table',
+      chunks: ['| a | b |\n| - | - |\n| 1 | 2 |\n$$x$$', ' | 3 |'],
+    },
+    {
+      name: 'unclosed $$ transiently closed by indented code line',
+      chunks: ['Note\n$$\n\n    const s = "$$', '"'],
+    },
+    {
+      name: ']: paragraph interrupted by fence invalidated by backtick info string',
+      chunks: ['type M = { [k: string]: number }\n```', ' `'],
+    },
+    {
+      name: ']: paragraph interrupted by fence followed by trailing space',
+      chunks: ['type M = { [k: string]: number }\n```', ' '],
+    },
+  ]
+
+  it.each(interruptionCases)('matches full parse on $name (standalone and after a blank-line-separated prefix)', ({ chunks: [first, append] }) => {
+    for (const prefix of ['', 'Leading closed paragraph.\n\n']) {
+      const streamCache: { current: BlockParseCache | undefined } = { current: undefined }
+      const tick1 = `${prefix}${first}`
+      const nodes1 = parseMarkdownBlocks(tick1, streamCache)
+      const full1 = parseMarkdownBlocks(tick1, { current: undefined })
+      expect(serializeAst(nodes1)).toEqual(serializeAst(full1))
+
+      const tick2 = `${tick1}${append}`
+      const nodes2 = parseMarkdownBlocks(tick2, streamCache)
+      const full2 = parseMarkdownBlocks(tick2, { current: undefined })
+      expect(serializeAst(nodes2)).toEqual(serializeAst(full2))
+
+      // Follow up with a trailing block to verify subsequent block keys stay aligned.
+      const tick3 = `${tick2}\n\nTrailing paragraph.`
+      const nodes3 = parseMarkdownBlocks(tick3, streamCache)
+      const full3 = parseMarkdownBlocks(tick3, { current: undefined })
+      expect(serializeAst(nodes3)).toEqual(serializeAst(full3))
+    }
+  })
+
+  it('reuses blank-line-separated prefix blocks while keeping unseparated tail blocks mutable', () => {
+    const cacheRef: { current: BlockParseCache | undefined } = { current: undefined }
+    const tick1 = 'Frozen intro.\n\nResult:\n$$x$$'
+    const nodes1 = parseMarkdownBlocks(tick1, cacheRef)
+    expect(nodes1).toHaveLength(3)
+    expect(cacheRef.current?.closedCount).toBe(1)
+
+    const parseSpy = vi.spyOn(parser, 'parse')
+    const tick2 = `${tick1} is positive`
+    const nodes2 = parseMarkdownBlocks(tick2, cacheRef)
+    expect(parseSpy).toHaveBeenCalledTimes(1)
+    expect(parseSpy.mock.calls[0]![0]).toBe('Result:\n$$x$$ is positive')
+    expect(nodes2).toHaveLength(2)
+    expect(nodes2[0]).toBe(nodes1[0])
+    expect(serializeAst(nodes2)).toEqual(serializeAst(parseMarkdownBlocks(tick2, { current: undefined })))
+
+    // Once a blank line separates a new trailing block, the merged paragraph containing
+    // literal `$$` sets hasUnclosedMathOpener=true so a later closing `$$` still parses accurately.
+    const tick3 = `${tick2}\n\nConclusion`
+    const nodes3 = parseMarkdownBlocks(tick3, cacheRef)
+    expect(nodes3).toHaveLength(3)
+    expect(nodes3[0]).toBe(nodes1[0])
+    expect(cacheRef.current?.closedCount).toBe(2)
+    expect(cacheRef.current?.hasUnclosedMathOpener).toBe(true)
+    expect(serializeAst(nodes3)).toEqual(serializeAst(parseMarkdownBlocks(tick3, { current: undefined })))
+
+    // When instead a blank line follows the intact math_block, all 3 preceding blocks freeze
+    // with hasUnclosedMathOpener=false and subsequent appends reuse them incrementally.
+    const closedCache: { current: BlockParseCache | undefined } = { current: undefined }
+    const step1 = 'Frozen intro.\n\nResult:\n$$x$$'
+    const sNodes1 = parseMarkdownBlocks(step1, closedCache)
+    expect(closedCache.current?.closedCount).toBe(1)
+
+    const step2 = `${step1}\n\nConclusion`
+    const sNodes2 = parseMarkdownBlocks(step2, closedCache)
+    expect(sNodes2).toHaveLength(4)
+    expect(sNodes2[0]).toBe(sNodes1[0])
+    expect(closedCache.current?.closedCount).toBe(3)
+    expect(closedCache.current?.hasUnclosedMathOpener).toBe(false)
+
+    parseSpy.mockClear()
+    const step3 = `${step2} grows.`
+    const sNodes3 = parseMarkdownBlocks(step3, closedCache)
+    expect(parseSpy).toHaveBeenCalledTimes(1)
+    expect(parseSpy.mock.calls[0]![0]).toBe('Conclusion grows.')
+    expect(sNodes3[0]).toBe(sNodes2[0])
+    expect(sNodes3[1]).toBe(sNodes2[1])
+    expect(sNodes3[2]).toBe(sNodes2[2])
+    expect(serializeAst(sNodes3)).toEqual(serializeAst(parseMarkdownBlocks(step3, { current: undefined })))
+  })
+})
