@@ -659,91 +659,145 @@ function buildCachedAcpEntry(
   }
 }
 
+interface StoredAcpSessionEntry {
+  readonly history: CachedAcpSessionHistory
+  readonly version: number
+  readonly capTruncated: boolean
+}
+
 /**
  * Bounded LRU cache for ACP virtual session histories (Claude, Hermes,
  * OpenCode, Pi, Antigravity, Cursor) across project switches.
  */
 export class AcpSessionHistoryCache {
-  private readonly sessions = new Map<string, CachedAcpSessionHistory>()
+  private readonly sessions = new Map<string, StoredAcpSessionEntry>()
+  private nextVersion = 0
 
   getHostUpdatedAt(sessionId: string): number | undefined {
-    return this.sessions.get(sessionId)?.hostUpdatedAt
+    return this.sessions.get(sessionId)?.history.hostUpdatedAt
+  }
+
+  getVersion(sessionId: string): number | undefined {
+    return this.sessions.get(sessionId)?.version
   }
 
   getFresh(sessionId: string): CachedAcpSessionHistory | undefined {
     const entry = this.sessions.get(sessionId)
-    if (entry === undefined || entry.stale || entry.truncated || !entry.hydrated || entry.events.length === 0) return undefined
+    if (
+      entry === undefined
+      || entry.history.stale
+      || entry.history.truncated
+      || !entry.history.hydrated
+      || entry.history.events.length === 0
+    ) {
+      return undefined
+    }
     touchLru(this.sessions, sessionId, entry, MAX_CACHED_SESSIONS)
-    return cloneStructured(entry)
+    return cloneStructured(entry.history)
   }
 
   getStale(sessionId: string): CachedAcpSessionHistory | undefined {
     const entry = this.sessions.get(sessionId)
     if (entry === undefined) return undefined
-    return cloneStructured(entry)
+    return cloneStructured(entry.history)
   }
 
-  set(sessionId: string, value: CachedAcpSessionHistory): void {
+  set(sessionId: string, value: CachedAcpSessionHistory): number {
     const cloned = cloneStructured(value)
+    let capTruncated = false
     if (cloned.events.length > MAX_ACP_CACHED_EVENTS_PER_SESSION) {
       cloned.events = cloned.events.slice(cloned.events.length - MAX_ACP_CACHED_EVENTS_PER_SESSION)
       cloned.truncated = true
+      capTruncated = true
     }
-    touchLru(this.sessions, sessionId, cloned, MAX_CACHED_SESSIONS)
+    const version = ++this.nextVersion
+    touchLru(this.sessions, sessionId, { history: cloned, version, capTruncated }, MAX_CACHED_SESSIONS)
+    return version
   }
 
   appendEvent(
     sessionId: string,
     event: { type: 'event'; event: AcpNativeEvent },
     metadata: CachedAcpSessionMetadata,
+    expectedVersion: number,
     priorEventCount: number,
+    priorFirstSeq: number | undefined,
     priorLastSeq: number | undefined,
-  ): boolean {
-    if (priorEventCount < 0) return false
+  ): number | false {
+    if (!Number.isSafeInteger(expectedVersion) || expectedVersion <= 0) return false
+    if (!Number.isSafeInteger(priorEventCount) || priorEventCount < 0) return false
     const entry = this.sessions.get(sessionId)
-    if (entry === undefined) return false
+    if (entry === undefined || entry.version !== expectedVersion) return false
     const expectedCachedLen = Math.min(priorEventCount, MAX_ACP_CACHED_EVENTS_PER_SESSION)
-    if (entry.events.length !== expectedCachedLen) return false
-    if (priorEventCount > MAX_ACP_CACHED_EVENTS_PER_SESSION && entry.truncated !== true) return false
-    const cachedLastSeq = entry.events.length > 0 ? entry.events[entry.events.length - 1]?.event.seq : undefined
-    if (cachedLastSeq !== priorLastSeq) return false
-
-    entry.events.push(cloneStructured(event))
-    let events = entry.events
-    let truncatedByCap = priorEventCount + 1 > MAX_ACP_CACHED_EVENTS_PER_SESSION
-    if (events.length > MAX_ACP_CACHED_EVENTS_PER_SESSION) {
-      events = events.slice(events.length - MAX_ACP_CACHED_EVENTS_PER_SESSION)
-      truncatedByCap = true
+    if (entry.history.events.length !== expectedCachedLen) return false
+    if (priorEventCount > MAX_ACP_CACHED_EVENTS_PER_SESSION && entry.history.truncated !== true) return false
+    if (
+      (entry.capTruncated || entry.history.truncated === true)
+      && priorEventCount <= MAX_ACP_CACHED_EVENTS_PER_SESSION
+      && metadata.truncated !== true
+    ) {
+      return false
     }
-    const updated = buildCachedAcpEntry(events, metadata, truncatedByCap)
-    touchLru(this.sessions, sessionId, updated, MAX_CACHED_SESSIONS)
-    return true
+    const cachedFirstSeq = entry.history.events.length > 0 ? entry.history.events[0]?.event.seq : undefined
+    const cachedLastSeq = entry.history.events.length > 0
+      ? entry.history.events[entry.history.events.length - 1]?.event.seq
+      : undefined
+    if (cachedFirstSeq !== priorFirstSeq || cachedLastSeq !== priorLastSeq) return false
+
+    const willExceedCap = entry.history.events.length >= MAX_ACP_CACHED_EVENTS_PER_SESSION
+    const nextCapTruncated = entry.capTruncated
+      || priorEventCount + 1 > MAX_ACP_CACHED_EVENTS_PER_SESSION
+      || willExceedCap
+    // Clone event and metadata before mutating any cached state for exception safety.
+    const clonedEvent = cloneStructured(event)
+    const updatedHistory = buildCachedAcpEntry(entry.history.events, metadata, nextCapTruncated)
+    if (willExceedCap) {
+      const trimmed = entry.history.events.slice(entry.history.events.length - MAX_ACP_CACHED_EVENTS_PER_SESSION + 1)
+      trimmed.push(clonedEvent)
+      updatedHistory.events = trimmed
+    } else {
+      entry.history.events.push(clonedEvent)
+    }
+    const version = ++this.nextVersion
+    touchLru(this.sessions, sessionId, { history: updatedHistory, version, capTruncated: nextCapTruncated }, MAX_CACHED_SESSIONS)
+    return version
   }
 
   updateMetadata(
     sessionId: string,
     metadata: CachedAcpSessionMetadata,
+    expectedVersion: number,
     expectedEventCount: number,
+    expectedFirstSeq: number | undefined,
     expectedLastSeq: number | undefined,
-  ): boolean {
-    if (expectedEventCount < 0) return false
+  ): number | false {
+    if (!Number.isSafeInteger(expectedVersion) || expectedVersion <= 0) return false
+    if (!Number.isSafeInteger(expectedEventCount) || expectedEventCount < 0) return false
     const entry = this.sessions.get(sessionId)
-    if (entry === undefined) return false
+    if (entry === undefined || entry.version !== expectedVersion) return false
     const expectedCachedLen = Math.min(expectedEventCount, MAX_ACP_CACHED_EVENTS_PER_SESSION)
-    if (entry.events.length !== expectedCachedLen) return false
-    if (expectedEventCount > MAX_ACP_CACHED_EVENTS_PER_SESSION && entry.truncated !== true) return false
-    const cachedLastSeq = entry.events.length > 0 ? entry.events[entry.events.length - 1]?.event.seq : undefined
-    if (cachedLastSeq !== expectedLastSeq) return false
+    if (entry.history.events.length !== expectedCachedLen) return false
+    if (expectedEventCount > MAX_ACP_CACHED_EVENTS_PER_SESSION && entry.history.truncated !== true) return false
+    if (entry.capTruncated && expectedEventCount <= MAX_ACP_CACHED_EVENTS_PER_SESSION && metadata.truncated !== true) {
+      return false
+    }
+    const cachedFirstSeq = entry.history.events.length > 0 ? entry.history.events[0]?.event.seq : undefined
+    const cachedLastSeq = entry.history.events.length > 0
+      ? entry.history.events[entry.history.events.length - 1]?.event.seq
+      : undefined
+    if (cachedFirstSeq !== expectedFirstSeq || cachedLastSeq !== expectedLastSeq) return false
 
-    const updated = buildCachedAcpEntry(entry.events, metadata, expectedEventCount > MAX_ACP_CACHED_EVENTS_PER_SESSION)
-    touchLru(this.sessions, sessionId, updated, MAX_CACHED_SESSIONS)
-    return true
+    const forceTruncated = entry.capTruncated || expectedEventCount > MAX_ACP_CACHED_EVENTS_PER_SESSION
+    const updatedHistory = buildCachedAcpEntry(entry.history.events, metadata, forceTruncated)
+    const version = ++this.nextVersion
+    touchLru(this.sessions, sessionId, { history: updatedHistory, version, capTruncated: entry.capTruncated }, MAX_CACHED_SESSIONS)
+    return version
   }
 
   markStale(sessionId: string): void {
     const entry = this.sessions.get(sessionId)
     if (entry !== undefined) {
-      entry.stale = true
+      entry.history.stale = true
     }
   }
 

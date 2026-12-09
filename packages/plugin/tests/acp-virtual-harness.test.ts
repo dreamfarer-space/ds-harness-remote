@@ -2117,7 +2117,7 @@ describe('AcpVirtualHarness', () => {
             // First push after eviction falls back to set once to restore full history; later pushes append incrementally.
             expect(setSpy).toHaveBeenCalledTimes(1)
             expect(appendSpy.mock.results.some(r => r.value === false)).toBe(true)
-            expect(appendSpy.mock.results.some(r => r.value === true)).toBe(true)
+            expect(appendSpy.mock.results.some(r => typeof r.value === 'number')).toBe(true)
             const cached = cache.getFresh(sessionId)
             expect(cached?.events[0]).toEqual(seededEvent)
             expect(cached?.events.length).toBeGreaterThan(1)
@@ -2163,7 +2163,7 @@ describe('AcpVirtualHarness', () => {
     // Seed MAX_ACP_CACHED_EVENTS_PER_SESSION events (seq 0..9999).
     const initialEvents = Array.from({ length: MAX_ACP_CACHED_EVENTS_PER_SESSION }, (_, seq) => makeEvent(seq))
     const selectedModel = { provider: 'opencode', model: 'anthropic/sonnet' }
-    cache.set('s1', {
+    const v0 = cache.set('s1', {
       events: initialEvents,
       blank: false,
       hydrated: true,
@@ -2176,14 +2176,15 @@ describe('AcpVirtualHarness', () => {
     // Append event #10,000 (total 10,001) -> trims oldest event (seq 0), keeps 1..10000, sets truncated: true.
     const pushed1 = makeEvent(MAX_ACP_CACHED_EVENTS_PER_SESSION, 'mutable-1')
     const mutableModel = { provider: 'opencode', model: 'anthropic/opus' }
-    expect(cache.appendEvent('s1', pushed1, {
+    const v1 = cache.appendEvent('s1', pushed1, {
       blank: false,
       hydrated: true,
       stale: false,
       hostUpdatedAt: 11,
       selectedModel: mutableModel,
       permissionPreset: 'danger-full-access',
-    }, MAX_ACP_CACHED_EVENTS_PER_SESSION, MAX_ACP_CACHED_EVENTS_PER_SESSION - 1)).toBe(true)
+    }, v0, MAX_ACP_CACHED_EVENTS_PER_SESSION, 0, MAX_ACP_CACHED_EVENTS_PER_SESSION - 1)
+    expect(v1).toBeTypeOf('number')
 
     // Mutate caller objects after appendEvent; cached copy must remain isolated.
     ;(pushed1.event.data as { nested: { label: string } }).nested.label = 'corrupted'
@@ -2191,24 +2192,26 @@ describe('AcpVirtualHarness', () => {
 
     // Append event #10,001 (total 10,002) -> still succeeds incrementally while staying capped at 10,000.
     const pushed2 = makeEvent(MAX_ACP_CACHED_EVENTS_PER_SESSION + 1, 'second-over-cap')
-    expect(cache.appendEvent('s1', pushed2, {
+    const v2 = cache.appendEvent('s1', pushed2, {
       blank: false,
       hydrated: true,
       stale: false,
       hostUpdatedAt: 12,
       selectedModel: { provider: 'opencode', model: 'anthropic/opus' },
       permissionPreset: 'danger-full-access',
-    }, MAX_ACP_CACHED_EVENTS_PER_SESSION + 1, MAX_ACP_CACHED_EVENTS_PER_SESSION)).toBe(true)
+    }, v1 as number, MAX_ACP_CACHED_EVENTS_PER_SESSION + 1, 1, MAX_ACP_CACHED_EVENTS_PER_SESSION)
+    expect(v2).toBeTypeOf('number')
 
     // updateMetadata after truncation preserves truncated: true and isolates metadata mutations.
     const updatedModel = { provider: 'opencode', model: 'anthropic/haiku' }
-    expect(cache.updateMetadata('s1', {
+    const v3 = cache.updateMetadata('s1', {
       blank: false,
       hydrated: true,
       stale: false,
       hostUpdatedAt: 13,
       selectedModel: updatedModel,
-    }, MAX_ACP_CACHED_EVENTS_PER_SESSION + 2, MAX_ACP_CACHED_EVENTS_PER_SESSION + 1)).toBe(true)
+    }, v2 as number, MAX_ACP_CACHED_EVENTS_PER_SESSION + 2, 2, MAX_ACP_CACHED_EVENTS_PER_SESSION + 1)
+    expect(v3).toBeTypeOf('number')
     updatedModel.model = 'mutated-after-update'
 
     // Truncated entries are not returned by getFresh, only getStale.
@@ -2222,6 +2225,383 @@ describe('AcpVirtualHarness', () => {
     expect(snapshot!.events[snapshot!.events.length - 1]!.event.seq).toBe(MAX_ACP_CACHED_EVENTS_PER_SESSION + 1)
     expect(snapshot!.selectedModel).toEqual({ provider: 'opencode', model: 'anthropic/haiku' })
     expect(snapshot!.permissionPreset).toBeUndefined()
+  })
+
+  it('prevents cross-instance event splicing or metadata tearing on a shared cache with identical (length, lastSeq)', async () => {
+    const cache = new AcpSessionHistoryCache()
+    const eventsA = [
+      { type: 'event' as const, event: { type: 'user/message', seq: 0, time: 1, data: { content: [{ type: 'text', text: 'A0' }] } } },
+      { type: 'event' as const, event: { type: 'assistant/message', seq: 1, time: 2, data: { content: [{ type: 'text', text: 'A1' }] } } },
+    ]
+    const eventsB = [
+      { type: 'event' as const, event: { type: 'user/message', seq: 0, time: 10, data: { content: [{ type: 'text', text: 'B0' }] } } },
+      { type: 'event' as const, event: { type: 'assistant/message', seq: 1, time: 11, data: { content: [{ type: 'text', text: 'B1' }] } } },
+    ]
+    let onFrameA!: (frame: AgentAcpFrameData) => void
+    const clientA = {
+      ...fakeAcp(),
+      listSessions: vi.fn(async () => [{ conversationId: 'remote-history', title: 'Title A', createdAt: 1, updatedAt: 100 }]),
+      loadSessionHistory: vi.fn(async () => [...eventsA]),
+      openStream: vi.fn(async (_id: string, handler: typeof onFrameA) => {
+        onFrameA = handler
+        return { close: async () => undefined }
+      }),
+    }
+    const clientB = {
+      ...fakeAcp(),
+      listSessions: vi.fn(async () => [{ conversationId: 'remote-history', title: 'Title B', createdAt: 1, updatedAt: 200 }]),
+      loadSessionHistory: vi.fn(async () => [...eventsB]),
+    }
+
+    const harnessA = new AcpVirtualHarness(clientA, { deviceId: 'host', name: 'Host' }, 'opencode', undefined, cache)
+    const harnessB = new AcpVirtualHarness(clientB, { deviceId: 'host', name: 'Host' }, 'opencode', undefined, cache)
+    const signal = new AbortController().signal
+    try {
+      const wsA = await harnessA.selectOrCreateWorkspace('/shared-cache')
+      const sessionId = wsA.sessionIds[0]!
+      await harnessA.dispatch('session/history', { args: { request: { sessionId } } }, signal)
+
+      // Open follow stream on A so it can receive a late live frame after B overwrites the cache.
+      await harnessA.open('session/follow', { args: { request: { sessionId } } }, signal)
+
+      // Harness B hydrates authoritative [B0, B1] with same (length=2, lastSeq=1) into the shared cache.
+      await harnessB.selectOrCreateWorkspace('/shared-cache')
+      await harnessB.dispatch('session/history', { args: { request: { sessionId } } }, signal)
+      expect(cache.getFresh(sessionId)?.events).toEqual(eventsB)
+
+      // 1) Late live frame on A must fail version check in appendEvent and NOT splice A2 onto [B0, B1].
+      const appendSpy = vi.spyOn(cache, 'appendEvent')
+      const setSpy = vi.spyOn(cache, 'set')
+      onFrameA({
+        frame: {
+          method: 'session/update',
+          params: {
+            sessionId: 'remote-history',
+            update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'A2-late' } },
+          },
+        },
+      } as AgentAcpFrameData)
+
+      expect(appendSpy).toHaveBeenCalled()
+      expect(appendSpy.mock.results[0]?.value).toBe(false)
+      expect(setSpy).toHaveBeenCalledTimes(1)
+      const afterLatePush = cache.getStale(sessionId)!
+      expect(afterLatePush.events.slice(0, 2)).toEqual(eventsA)
+      expect(afterLatePush.events.length).toBeGreaterThan(2)
+
+      // 2) Overwrite cache again with B's history matching A's new length and lastSeq,
+      //    then rename & close A: updateMetadata must fail version check so A's metadata is never torn onto B's events.
+      const eventsBMatched = afterLatePush.events.map((entry, idx) => ({
+        type: 'event' as const,
+        event: {
+          type: entry.event.type,
+          seq: entry.event.seq,
+          time: 10 + idx,
+          data: { content: [{ type: 'text', text: `B${idx}` }] },
+        },
+      }))
+      cache.set(sessionId, {
+        events: eventsBMatched,
+        blank: false,
+        hydrated: true,
+        stale: false,
+        title: 'Title B',
+        hostUpdatedAt: 200,
+      })
+
+      const updateSpy = vi.spyOn(cache, 'updateMetadata')
+      setSpy.mockClear()
+      await harnessA.dispatch('session/rename', { args: { request: { sessionId, title: 'Renamed A' } } }, signal)
+      expect(updateSpy).toHaveBeenCalled()
+      expect(updateSpy.mock.results[0]?.value).toBe(false)
+      expect(setSpy).toHaveBeenCalledTimes(1)
+      const afterRename = cache.getStale(sessionId)!
+      expect(afterRename.title).toBe('Renamed A')
+      expect(afterRename.events.slice(0, 2)).toEqual(eventsA)
+
+      // Overwrite again with B's history, then close A -> must also fail closed rather than applying A's metadata to B's events.
+      cache.set(sessionId, {
+        events: eventsBMatched,
+        blank: false,
+        hydrated: true,
+        stale: false,
+        title: 'Title B',
+        hostUpdatedAt: 200,
+      })
+      updateSpy.mockClear()
+      setSpy.mockClear()
+      await harnessA.close()
+      expect(updateSpy).toHaveBeenCalled()
+      expect(updateSpy.mock.results[0]?.value).toBe(false)
+      expect(setSpy).toHaveBeenCalledTimes(1)
+      const afterClose = cache.getStale(sessionId)!
+      expect(afterClose.title).toBe('Renamed A')
+      expect(afterClose.events.slice(0, 2)).toEqual(eventsA)
+    } finally {
+      await harnessA.close()
+      await harnessB.close()
+    }
+  })
+
+  it('forces full cache sync in loadOlderHostPage when prepending and re-sorting at >= MAX_ACP_CACHED_EVENTS_PER_SESSION with unchanged lastSeq', async () => {
+    const makeEvent = (seq: number, text = `msg-${seq}`) => ({
+      type: 'event' as const,
+      event: { type: 'user/message', seq, time: seq, data: { content: [{ type: 'text', text }] } },
+    })
+
+    // Initial page has 10,000 events: seq 100..10100 with a hole at seq 500.
+    const initialPage: Array<ReturnType<typeof makeEvent>> = []
+    for (let seq = 100; seq <= 100 + MAX_ACP_CACHED_EVENTS_PER_SESSION; seq += 1) {
+      if (seq === 500) continue
+      initialPage.push(makeEvent(seq))
+    }
+    expect(initialPage).toHaveLength(MAX_ACP_CACHED_EVENTS_PER_SESSION)
+
+    const olderPage = [makeEvent(99, 'older-99'), makeEvent(500, 'backfilled-hole-500')]
+    const loadSessionDetails = vi.fn(async (
+      _sessionId: string,
+      _backend?: string,
+      _signal?: AbortSignal,
+      options?: { beforeSeq?: number; maxMessages?: number },
+    ) => {
+      if (options?.beforeSeq === undefined) {
+        return { events: initialPage, hasMore: true, oldestSeq: 100 }
+      }
+      return { events: olderPage, hasMore: false, oldestSeq: 99 }
+    })
+
+    const client = {
+      ...fakeAcp(),
+      supportsHistoryPagination: () => true,
+      loadSessionDetails,
+    }
+    const cache = new AcpSessionHistoryCache()
+    const target = new AcpVirtualHarness(client, { deviceId: 'host', name: 'Host' }, 'opencode', undefined, cache)
+    const signal = new AbortController().signal
+    try {
+      const ws = await target.selectOrCreateWorkspace('/older-page-cap')
+      const sessionId = ws.sessionIds[0]!
+      await target.dispatch('session/history', { args: { request: { sessionId } } }, signal)
+
+      const setSpy = vi.spyOn(cache, 'set')
+      const updateSpy = vi.spyOn(cache, 'updateMetadata')
+
+      // Request history before seq 100 to trigger loadOlderHostPage.
+      await target.dispatch('session/history', { args: { request: { sessionId, beforeSeq: 100, limit: 1 } } }, signal)
+
+      expect(loadSessionDetails).toHaveBeenCalledTimes(2)
+      expect(setSpy).toHaveBeenCalledTimes(1)
+      expect(updateSpy).not.toHaveBeenCalled()
+
+      const cached = cache.getStale(sessionId)!
+      expect(cached.truncated).toBe(true)
+      expect(cached.events).toHaveLength(MAX_ACP_CACHED_EVENTS_PER_SESSION)
+      expect(cached.events[0]!.event.seq).toBe(101)
+      expect(cached.events[cached.events.length - 1]!.event.seq).toBe(100 + MAX_ACP_CACHED_EVENTS_PER_SESSION)
+      expect(cached.events.find(e => e.event.seq === 500)).toEqual(makeEvent(500, 'backfilled-hole-500'))
+    } finally {
+      await target.close()
+    }
+  })
+
+  it('refuses to clear cap-truncated flag in updateMetadata and appendEvent when truncated is omitted', () => {
+    const cache = new AcpSessionHistoryCache()
+    const makeEvent = (seq: number) => ({
+      type: 'event' as const,
+      event: { type: 'user/message', seq, time: seq, data: { content: [{ type: 'text', text: `m-${seq}` }] } },
+    })
+
+    // Case 1: set() triggers cap truncation (10,005 -> keeps 5..10004).
+    const overCap = Array.from({ length: MAX_ACP_CACHED_EVENTS_PER_SESSION + 5 }, (_, seq) => makeEvent(seq))
+    const vSet = cache.set('cap-set', {
+      events: overCap,
+      blank: false,
+      hydrated: true,
+      stale: false,
+      hostUpdatedAt: 10,
+    })
+    expect(cache.getFresh('cap-set')).toBeUndefined()
+    expect(cache.updateMetadata(
+      'cap-set',
+      { blank: false, hydrated: true, stale: false, hostUpdatedAt: 11 },
+      vSet,
+      MAX_ACP_CACHED_EVENTS_PER_SESSION,
+      5,
+      MAX_ACP_CACHED_EVENTS_PER_SESSION + 4,
+    )).toBe(false)
+    expect(cache.getFresh('cap-set')).toBeUndefined()
+    expect(cache.getStale('cap-set')?.truncated).toBe(true)
+
+    // Case 2: appendEvent() triggers cap truncation (10,000 -> 10,001 -> keeps 1..10000).
+    const exactCap = Array.from({ length: MAX_ACP_CACHED_EVENTS_PER_SESSION }, (_, seq) => makeEvent(seq))
+    const v0 = cache.set('cap-append', {
+      events: exactCap,
+      blank: false,
+      hydrated: true,
+      stale: false,
+      hostUpdatedAt: 10,
+    })
+    const v1 = cache.appendEvent(
+      'cap-append',
+      makeEvent(MAX_ACP_CACHED_EVENTS_PER_SESSION),
+      { blank: false, hydrated: true, stale: false, hostUpdatedAt: 11 },
+      v0,
+      MAX_ACP_CACHED_EVENTS_PER_SESSION,
+      0,
+      MAX_ACP_CACHED_EVENTS_PER_SESSION - 1,
+    )
+    expect(v1).toBeTypeOf('number')
+    expect(cache.updateMetadata(
+      'cap-append',
+      { blank: false, hydrated: true, stale: false, hostUpdatedAt: 12 },
+      v1 as number,
+      MAX_ACP_CACHED_EVENTS_PER_SESSION,
+      1,
+      MAX_ACP_CACHED_EVENTS_PER_SESSION,
+    )).toBe(false)
+    expect(cache.getFresh('cap-append')).toBeUndefined()
+    expect(cache.getStale('cap-append')?.truncated).toBe(true)
+
+    // Case 3: appendEvent() on a non-cap truncated entry must not silently clear truncated.
+    const vSmall = cache.set('host-truncated', {
+      events: [makeEvent(10), makeEvent(11)],
+      blank: false,
+      hydrated: true,
+      stale: false,
+      truncated: true,
+      hostUpdatedAt: 10,
+    })
+    expect(cache.appendEvent(
+      'host-truncated',
+      makeEvent(12),
+      { blank: false, hydrated: true, stale: false, hostUpdatedAt: 11 },
+      vSmall,
+      2,
+      10,
+      11,
+    )).toBe(false)
+    expect(cache.getFresh('host-truncated')).toBeUndefined()
+    expect(cache.getStale('host-truncated')?.truncated).toBe(true)
+  })
+
+  it('rejects non-safe-integer counts/versions and preserves cache invariants when metadata cloning throws', () => {
+    const cache = new AcpSessionHistoryCache()
+    const makeEvent = (seq: number) => ({
+      type: 'event' as const,
+      event: { type: 'user/message', seq, time: seq, data: { content: [{ type: 'text', text: `m-${seq}` }] } },
+    })
+
+    const fullEvents = Array.from({ length: MAX_ACP_CACHED_EVENTS_PER_SESSION }, (_, seq) => makeEvent(seq))
+    const vCap = cache.set('s-cap', {
+      events: fullEvents,
+      blank: false,
+      hydrated: true,
+      stale: false,
+      truncated: true,
+      hostUpdatedAt: 10,
+    })
+
+    for (const badCount of [Infinity, -Infinity, NaN, 10000.5, -1, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(cache.appendEvent(
+        's-cap',
+        makeEvent(MAX_ACP_CACHED_EVENTS_PER_SESSION),
+        { blank: false, hydrated: true, stale: false, truncated: true, hostUpdatedAt: 11 },
+        vCap,
+        badCount,
+        0,
+        MAX_ACP_CACHED_EVENTS_PER_SESSION - 1,
+      )).toBe(false)
+      expect(cache.updateMetadata(
+        's-cap',
+        { blank: false, hydrated: true, stale: false, truncated: true, hostUpdatedAt: 11 },
+        vCap,
+        badCount,
+        0,
+        MAX_ACP_CACHED_EVENTS_PER_SESSION - 1,
+      )).toBe(false)
+    }
+
+    // Throwing getter on selectedModel causes both structuredClone and JSON.stringify fallback to throw;
+    // cache must remain untouched and stay at 10,000.
+    const uncloneableModel = Object.defineProperty({ provider: 'opencode', model: 'bad' }, 'boom', {
+      enumerable: true,
+      get() {
+        throw new Error('metadata clone boom')
+      },
+    }) as unknown as {
+      provider: string
+      model: string
+    }
+    expect(() => cache.appendEvent(
+      's-cap',
+      makeEvent(MAX_ACP_CACHED_EVENTS_PER_SESSION),
+      { blank: false, hydrated: true, stale: false, truncated: true, hostUpdatedAt: 12, selectedModel: uncloneableModel },
+      vCap,
+      MAX_ACP_CACHED_EVENTS_PER_SESSION,
+      0,
+      MAX_ACP_CACHED_EVENTS_PER_SESSION - 1,
+    )).toThrow()
+
+    expect(cache.getVersion('s-cap')).toBe(vCap)
+    const afterThrowCap = cache.getStale('s-cap')!
+    expect(afterThrowCap.events).toHaveLength(MAX_ACP_CACHED_EVENTS_PER_SESSION)
+    expect(afterThrowCap.events[afterThrowCap.events.length - 1]!.event.seq).toBe(MAX_ACP_CACHED_EVENTS_PER_SESSION - 1)
+
+    // Same exception-safety guarantee below cap.
+    const vSmall = cache.set('s-small', {
+      events: [makeEvent(0)],
+      blank: false,
+      hydrated: true,
+      stale: false,
+      hostUpdatedAt: 10,
+    })
+    expect(() => cache.appendEvent(
+      's-small',
+      makeEvent(1),
+      { blank: false, hydrated: true, stale: false, hostUpdatedAt: 11, selectedModel: uncloneableModel },
+      vSmall,
+      1,
+      0,
+      0,
+    )).toThrow()
+    expect(cache.getVersion('s-small')).toBe(vSmall)
+    expect(cache.getStale('s-small')!.events).toHaveLength(1)
+  })
+
+  it('triggers only a single cache.set on initial OpenCode hydration with a placeholder title', async () => {
+    const seededEvent = {
+      type: 'event' as const,
+      event: { type: 'user/message', seq: 0, time: 1, data: { content: [{ type: 'text', text: 'Explain incremental cache' }] } },
+    }
+    const client = {
+      ...fakeAcp(),
+      listSessions: vi.fn(async () => [{
+        conversationId: 'remote-history',
+        title: 'New session - 2026-01-01T00:00:00.000Z',
+        createdAt: 1,
+        updatedAt: 100,
+      }]),
+      loadSessionHistory: vi.fn(async () => [seededEvent]),
+    }
+    const cache = new AcpSessionHistoryCache()
+    const setSpy = vi.spyOn(cache, 'set')
+    const updateMetadataSpy = vi.spyOn(cache, 'updateMetadata')
+    const target = new AcpVirtualHarness(client, { deviceId: 'host', name: 'Host' }, 'opencode', undefined, cache)
+    const signal = new AbortController().signal
+    try {
+      const ws = await target.selectOrCreateWorkspace('/opencode-placeholder-title')
+      const sessionId = ws.sessionIds[0]!
+      await target.dispatch('session/history', { args: { request: { sessionId } } }, signal)
+
+      expect(setSpy).toHaveBeenCalledTimes(1)
+      expect(updateMetadataSpy).toHaveBeenCalledTimes(1)
+      const cached = cache.getFresh(sessionId)
+      expect(cached?.title).toBe('Explain incremental cache')
+      expect(cached?.titleFromPrompt).toBe(true)
+      expect(cached?.blank).toBe(false)
+    } finally {
+      await target.close()
+    }
   })
 })
 
