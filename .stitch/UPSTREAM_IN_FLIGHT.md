@@ -17,31 +17,47 @@
 | Directory / Area | Open Upstream PRs |
 | --- | --- |
 | `.github/workflows` | #772, #756 |
-| `apps/android` | #756 |
-| `apps/android/plugins` | #756 |
+| `apps/android` | #839, #756 |
+| `apps/android/plugins` | #839, #756 |
 | `apps/harmony` | #810, #779, #756 |
 | `fixtures/protocol` | #788 |
-| `packages/app-core/src/lib` | #779, #756 |
-| `packages/app-core/src/locales` | #794 |
-| `packages/app-core/src/screens` | #833, #794, #779, #756, #747 |
-| `packages/app-core/src/services` | #794, #747 |
+| `packages/app-core` | #839 |
+| `packages/app-core/src/lib` | #844, #839, #779, #756 |
+| `packages/app-core/src/locales` | #839, #794 |
+| `packages/app-core/src/screens` | #839, #794, #779, #756, #747 |
+| `packages/app-core/src/services` | #839, #794, #747 |
 | `packages/app-core/src/state` | #779, #747 |
 | `packages/client-core/src` | #779, #770, #747 |
-| `packages/plugin/src` | #788, #779, #778, #776, #770, #747, #682 |
+| `packages/crypto` | #849 |
+| `packages/crypto/src` | #849 |
+| `packages/plugin/src` | #842, #788, #779, #778, #776, #770, #747, #682 |
 | `packages/plugin/src/acp` | #747 |
 | `packages/plugin/src/client` | #788, #778 |
 | `packages/plugin/src/model-share` | #788 |
-| `packages/protocol/src` | #788, #779, #747 |
-| `packages/webrtc/src` | #770 |
+| `packages/protocol` | #849 |
+| `packages/protocol/src` | #849, #788, #779, #747 |
+| `packages/webrtc/src` | #849, #770 |
 | `scripts/check-repository-contracts.mjs` | #788 |
 | `scripts/install.sh` | #772 |
 | `scripts/verify-install-migration.sh` | #772 |
 
-## Active Upstream Open PRs (12)
+## Active Upstream Open PRs (15)
 
-### #833: fix(app-core): 待答卡片移出活动组滚动区，修复移动端「提交回答」难点
-- Author: `@HUSTHKX` | Branch: `fix/question-card-scroll-edge`
-- Touched files: `packages/app-core/src/screens/chat/messages.tsx`
+### #849: refactor(protocol): consolidate base64url codec in @dsh-remote/protocol
+- Author: `@dreamfarer-space` | Branch: `upstream/consolidate-base64url-protocol`
+- Touched files: `packages/crypto/package.json`, `packages/crypto/src/index.ts`, `packages/crypto/src/noise.ts`, `packages/crypto/tests/crypto.test.ts`, `packages/protocol/package.json`, `packages/protocol/src/base64url.ts`, `packages/protocol/src/index.ts`, `packages/protocol/tests/base64url.test.ts`, `packages/webrtc/src/adaptive-transport.ts`, `packages/webrtc/src/index.ts`
+
+### #844: perf(app-core): index sessions and parent paths in workspace-tree
+- Author: `@dreamfarer-space` | Branch: `upstream/workspace-tree-indexing`
+- Touched files: `packages/app-core/src/lib/workspace-tree.ts`, `packages/app-core/tests/workspace-tree.test.ts`
+
+### #842: perf(plugin): use platform-safe Dirent fast-path and bounded concurrent lstat in WorkspaceBridge
+- Author: `@dreamfarer-space` | Branch: `upstream/workspace-bridge-dirent-bounded-lstat`
+- Touched files: `packages/plugin/src/workspace-bridge.ts`, `packages/plugin/tests/codex-workspace-bridge.test.ts`
+
+### #839: feat(android): accept system shares into the chat composer
+- Author: `@zzalancelot` | Branch: `feat/android-system-share`
+- Touched files: `apps/android/app.json`, `apps/android/plugins/remote-foreground-service/RemoteForegroundServicePackage.kt`, `apps/android/plugins/remote-foreground-service/RemoteShareIntentModule.kt`, `apps/android/plugins/with-remote-foreground-service.js`, `packages/app-core/App.tsx`, `packages/app-core/src/lib/navigation.ts`, `packages/app-core/src/locales/de-DE.ts`, `packages/app-core/src/locales/en-US.ts`, `packages/app-core/src/locales/es-ES.ts`, `packages/app-core/src/locales/fr-FR.ts`, `packages/app-core/src/locales/ja-JP.ts`, `packages/app-core/src/locales/ru-RU.ts`, `packages/app-core/src/locales/uk-UA.ts`, `packages/app-core/src/locales/zh-CN.ts`, `packages/app-core/src/locales/zh-TW.ts`, _(+9 more)_
 
 ### #810: fix(harmony): inline host-local images, background notifications, in-app file links
 - Author: `@chengxuyuanXie` | Branch: `fix/harmony-inline-images-notifications`
@@ -53,7 +69,7 @@
 
 ### #788: feat: 支持在 Remote 设备之间共享模型
 - Author: `@musdrop` | Branch: `feature/model-sharing`
-- Touched files: `docs/README.md`, `docs/model-sharing.md`, `docs/protocol.md`, `fixtures/protocol/v1/control/model-share.json`, `fixtures/protocol/v1/manifest.json`, `packages/plugin/src/cli.ts`, `packages/plugin/src/client-capabilities.ts`, `packages/plugin/src/client-locale.ts`, `packages/plugin/src/client-runtime.ts`, `packages/plugin/src/client/model-sharing.ts`, `packages/plugin/src/client/settings.ts`, `packages/plugin/src/client/shell.ts`, `packages/plugin/src/config.ts`, `packages/plugin/src/control-runtime.ts`, `packages/plugin/src/identity-store.ts`, _(+36 more)_
+- Touched files: `docs/README.md`, `docs/model-sharing.md`, `docs/protocol.md`, `fixtures/protocol/v1/control/model-share.json`, `fixtures/protocol/v1/manifest.json`, `packages/plugin/src/cli.ts`, `packages/plugin/src/client-capabilities.ts`, `packages/plugin/src/client-locale.ts`, `packages/plugin/src/client-runtime.ts`, `packages/plugin/src/client/model-sharing.ts`, `packages/plugin/src/client/settings.ts`, `packages/plugin/src/client/shell.ts`, `packages/plugin/src/config.ts`, `packages/plugin/src/control-runtime.ts`, `packages/plugin/src/identity-store.ts`, _(+34 more)_
 
 ### #779: fix(plugin): 默认过滤 DSH harness session/list 已归档会话并支持按需拉取
 - Author: `@vccddd` | Branch: `agent/issue-768-bug-dsh-harness-session-list-archive`
@@ -87,12 +103,16 @@
 - Author: `@vccddd` | Branch: `agent/issue-594-bug-musl-aarch64-wrtc-peerconnection`
 - Touched files: `README.ja.md`, `README.md`, `README.zh.md`, `docs/network.md`, `packages/plugin/src/native-rtc-helper.ts`, `packages/plugin/src/server-connection.ts`, `packages/plugin/src/werift-rtc.ts`, `packages/plugin/tests/native-rtc-node-probe.test.ts`, `packages/plugin/tests/server-connection.test.ts`, `packages/plugin/tests/werift-rtc.test.ts`
 
-## Hot-Zone Source Files (92)
+## Hot-Zone Source Files (111)
 
 - `.github/workflows/ci.yml` (#772)
 - `.github/workflows/harmony-hap.yml` (#756)
+- `apps/android/app.json` (#839)
 - `apps/android/package.json` (#756)
+- `apps/android/plugins/remote-foreground-service/RemoteForegroundServicePackage.kt` (#839)
+- `apps/android/plugins/remote-foreground-service/RemoteShareIntentModule.kt` (#839)
 - `apps/android/plugins/remote-notification-strings.cjs` (#756)
+- `apps/android/plugins/with-remote-foreground-service.js` (#839)
 - `apps/harmony/entry/src/main/ets/entryability/EntryAbility.ets` (#810)
 - `apps/harmony/entry/src/main/ets/net/HarnessClient.ets` (#810, #779)
 - `apps/harmony/entry/src/main/ets/net/RemoteGateway.ets` (#779)
@@ -104,24 +124,32 @@
 - `apps/harmony/scripts/run-ohos-test.sh` (#756)
 - `fixtures/protocol/v1/control/model-share.json` (#788)
 - `fixtures/protocol/v1/manifest.json` (#788)
+- `packages/app-core/App.tsx` (#839)
 - `packages/app-core/src/lib/gated-store.ts` (#756)
+- `packages/app-core/src/lib/navigation.ts` (#839)
 - `packages/app-core/src/lib/workspace-sessions.ts` (#779)
-- `packages/app-core/src/locales/de-DE.ts` (#794)
-- `packages/app-core/src/locales/en-US.ts` (#794)
-- `packages/app-core/src/locales/es-ES.ts` (#794)
-- `packages/app-core/src/locales/fr-FR.ts` (#794)
-- `packages/app-core/src/locales/ja-JP.ts` (#794)
-- `packages/app-core/src/locales/ru-RU.ts` (#794)
-- `packages/app-core/src/locales/uk-UA.ts` (#794)
-- `packages/app-core/src/locales/zh-CN.ts` (#794)
-- `packages/app-core/src/locales/zh-TW.ts` (#794)
+- `packages/app-core/src/lib/workspace-tree.ts` (#844)
+- `packages/app-core/src/locales/de-DE.ts` (#839, #794)
+- `packages/app-core/src/locales/en-US.ts` (#839, #794)
+- `packages/app-core/src/locales/es-ES.ts` (#839, #794)
+- `packages/app-core/src/locales/fr-FR.ts` (#839, #794)
+- `packages/app-core/src/locales/ja-JP.ts` (#839, #794)
+- `packages/app-core/src/locales/ru-RU.ts` (#839, #794)
+- `packages/app-core/src/locales/uk-UA.ts` (#839, #794)
+- `packages/app-core/src/locales/zh-CN.ts` (#839, #794)
+- `packages/app-core/src/locales/zh-TW.ts` (#839, #794)
 - `packages/app-core/src/screens/bot/conversation.tsx` (#794)
 - `packages/app-core/src/screens/bot/styles.ts` (#794)
-- `packages/app-core/src/screens/chat/messages.tsx` (#833, #794)
+- `packages/app-core/src/screens/chat-files.ts` (#839)
+- `packages/app-core/src/screens/chat-screen.tsx` (#839)
+- `packages/app-core/src/screens/chat/messages.tsx` (#794)
 - `packages/app-core/src/screens/chat/use-chat-scroll.ts` (#747)
-- `packages/app-core/src/screens/host-sessions-drawer.tsx` (#779, #756)
+- `packages/app-core/src/screens/host-sessions-drawer.tsx` (#839, #779, #756)
 - `packages/app-core/src/services/bot-catalog.ts` (#794)
 - `packages/app-core/src/services/cursor.ts` (#747)
+- `packages/app-core/src/services/inbound-share-apply.ts` (#839)
+- `packages/app-core/src/services/inbound-share.ts` (#839)
+- `packages/app-core/src/services/share-intent.ts` (#839)
 - `packages/app-core/src/state/acp-backend-helpers.ts` (#747)
 - `packages/app-core/src/state/connection-actions.ts` (#779, #747)
 - `packages/app-core/src/state/session-actions.ts` (#779, #747)
@@ -133,6 +161,9 @@
 - `packages/client-core/src/acp-client.ts` (#747)
 - `packages/client-core/src/harness-alpha-client.ts` (#779, #770)
 - `packages/client-core/src/remote-gateway.ts` (#779)
+- `packages/crypto/package.json` (#849)
+- `packages/crypto/src/index.ts` (#849)
+- `packages/crypto/src/noise.ts` (#849)
 - `packages/plugin/src/acp/gateway.ts` (#747)
 - `packages/plugin/src/acp/history-events.ts` (#747)
 - `packages/plugin/src/acp/peer-bridge.ts` (#747)
@@ -173,9 +204,13 @@
 - `packages/plugin/src/session-list-cache.ts` (#779, #770)
 - `packages/plugin/src/session-transfer.ts` (#779)
 - `packages/plugin/src/werift-rtc.ts` (#682)
-- `packages/protocol/src/index.ts` (#788, #779, #747)
+- `packages/plugin/src/workspace-bridge.ts` (#842)
+- `packages/protocol/package.json` (#849)
+- `packages/protocol/src/base64url.ts` (#849)
+- `packages/protocol/src/index.ts` (#849, #788, #779, #747)
 - `packages/protocol/src/model-share.ts` (#788)
-- `packages/webrtc/src/index.ts` (#770)
+- `packages/webrtc/src/adaptive-transport.ts` (#849)
+- `packages/webrtc/src/index.ts` (#849, #770)
 - `packages/webrtc/src/serial-send.ts` (#770)
 - `packages/webrtc/src/websocket-backpressure.ts` (#770)
 - `scripts/check-repository-contracts.mjs` (#788)
@@ -184,6 +219,7 @@
 
 ## Recent Open Upstream Issues (Top 30)
 
+- #850: [Feature]: 为 remote_* 工具补充模型选择能力（remote_list_models / remote_select_model） [area: host, area: plugins, enhancement]
 - #837: [Bug]: [0.6.9] DSH 引擎 0.2.3-alpha.3+ 模型目录端点迁移（session/modelCatalog → models/catalog）未适配，手机端模型列表加载失败 [area: connection, area: host, bug, compatibility]
 - #836: [Bug] 仅能经 HTTP 代理出网的 Linux / 容器环境：Host 控制连接（ws）不使用 HTTPS_PROXY，设备永久离线（0.6.9） [area: connection, area: host, bug, compatibility]
 - #832: [Bug] 移动端 ask_user_question 卡片：「提交回答」很难点中——待答卡片被挤进 400pt 嵌套滚动区 [area: ui, bug, platform: android, platform: ios]
@@ -209,7 +245,6 @@
 - #736: [Bug][Android] 回复中的段落/列表项无法跨块选择，只能一段一段复制（RN 选区绑定单个 Text；电脑端正常） [area: ui, bug, enhancement, platform: android, platform: ios]
 - #698: [Bug][Android] 切后台/息屏即断：WebRTC 数据通道被系统冻结，主机侧确认为对端主动关闭（821 次全为 WebRTC data channel closed.） [area: connection, bug, platform: android, status: needs-info]
 - #666: [Bug]: DSH Go移动端扫码授权失败 [area: connection, area: host, bug, compatibility, platform: android, status: needs-info]
-- #650: [Feature]: 手机端统一置顶区——跨后端（DSH/Codex/ACP）、跨项目集中显示置顶会话（合并原 #651） [area: host, area: ui, enhancement, platform: android, platform: ios]
 - #594: [Bug] musl/aarch64 上原生 wrtc 建 PeerConnection 段错误，直接把 Host 进程带走（0.6.7） [area: connection, area: host, bug, compatibility, status: upstream]
 - #186: [Proposal] 建立 ds-harness-remote 自有的 Remote Plugin 体系 [area: host, area: plugins, area: ui, enhancement, platform: android, platform: web]
 - #119: DS Harness Remote 内测群招募 / Beta Testing Group [announcement]
