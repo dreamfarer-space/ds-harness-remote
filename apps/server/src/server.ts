@@ -211,6 +211,7 @@ export function createRemoteServer(config: Config) {
     })
   })
   const logger = new Logger('server', config.logLevel ?? 'info')
+  store.onPersistError = error => logger.error('store_save_failed', { error })
   const attentionWebhook = attentionWebhookUrl
     ? new AttentionWebhookDispatcher(attentionWebhookUrl, {
         ...config.attentionWebhookOptions,
@@ -300,12 +301,12 @@ export function createRemoteServer(config: Config) {
       if (store.get(targetId).descriptor.role !== 'host') throw new ApiError('MEMBERSHIP_REQUIRED', 403)
       const { name } = z.object({ name: z.string().trim().min(1)
         .refine(value => Buffer.byteLength(value) <= MAX_DEVICE_NAME_LENGTH) }).parse(await body(req))
-      store.rename(targetId, name)
+      await store.rename(targetId, name)
       json(res, 200, { name }); return
     }
     if (method === 'DELETE' && accountDeviceMatch) {
       accountAuth(req)
-      store.revoke(accountDeviceMatch[1]!)
+      await store.revoke(accountDeviceMatch[1]!)
       json(res, 200, { status: 'revoked' }); return
     }
     if (method === 'POST' && (path === '/api/v1/devices/register' || path === '/api/v1/devices/register-owned-role')) {
@@ -318,14 +319,14 @@ export function createRemoteServer(config: Config) {
       if (source && (source.descriptor.deviceId === device.deviceId || source.descriptor.role === device.role || source.descriptor.identityKey === device.identityKey)) {
         throw new ApiError('INVALID_MESSAGE', 409)
       }
-      json(res, 200, store.register(device, { allowExisting: !source })); return
+      json(res, 200, await store.register(device, { allowExisting: !source })); return
     }
     if (method === 'POST' && path === '/api/v1/auth/refresh') {
       const data = deviceRefreshRequestSchema.parse(await body(req))
-      json(res, 200, store.refresh(data.deviceId, data.refreshToken)); return
+      json(res, 200, await store.refresh(data.deviceId, data.refreshToken)); return
     }
     if (method === 'DELETE' && path === '/api/v1/devices/self') {
-      store.revoke(deviceAuth(req).descriptor.deviceId); json(res, 200, { status: 'revoked' }); return
+      await store.revoke(deviceAuth(req).descriptor.deviceId); json(res, 200, { status: 'revoked' }); return
     }
     if (method === 'GET' && path === '/api/v1/me') { json(res, 200, descriptor(deviceAuth(req))); return }
     if (method === 'GET' && path === '/api/v1/turn/credentials') {
@@ -348,7 +349,7 @@ export function createRemoteServer(config: Config) {
     if (method === 'POST' && renameMatch) {
       accountAuth(req)
       const { name } = z.object({ name: z.string().trim().min(1).max(80) }).parse(await body(req))
-      store.rename(renameMatch[1]!, name)
+      await store.rename(renameMatch[1]!, name)
       json(res, 200, descriptor(store.get(renameMatch[1]!))); return
     }
     const match = /^\/api\/v1\/devices\/([^/]+)(\/presence)?$/.exec(path)
@@ -367,7 +368,16 @@ export function createRemoteServer(config: Config) {
     }
     throw new ApiError('METHOD_NOT_FOUND', 404)
   }
-  return { server, store, gateway, logger, close: async () => { attentionWebhook?.close(); gateway.close(); server.closeAllConnections(); await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())) } }
+  return {
+    server, store, gateway, logger,
+    close: async () => {
+      attentionWebhook?.close()
+      gateway.close()
+      server.closeAllConnections()
+      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
+      await store.flush()
+    },
+  }
 }
 function json(res: ServerResponse, status: number, value: unknown): void {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(value))
