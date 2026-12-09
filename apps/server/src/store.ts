@@ -7,6 +7,26 @@ import { z } from 'zod'
 
 const TOKEN_SERIALIZE_CHUNK_SIZE = 512
 const TOUCH_DEBOUNCE_MS = 250
+const SAFE_ERROR_NAME = /^[A-Za-z][A-Za-z0-9]{0,31}$/
+const SAFE_ERROR_CODE = /^[A-Z0-9_]{1,32}$/
+
+export function redactPersistError(error: unknown): { errorName: string; errorCode?: string } {
+  let errorName = 'Error'
+  try {
+    const name = error instanceof Error ? error.name : undefined
+    if (typeof name === 'string' && SAFE_ERROR_NAME.test(name)) errorName = name
+  } catch {
+    errorName = 'Error'
+  }
+  let errorCode: string | undefined
+  try {
+    const code = (error as { code?: unknown } | null | undefined)?.code
+    if (typeof code === 'string' && SAFE_ERROR_CODE.test(code)) errorCode = code
+  } catch {
+    errorCode = undefined
+  }
+  return errorCode !== undefined ? { errorName, errorCode } : { errorName }
+}
 
 export class ApiError extends Error {
   constructor(readonly code: string, readonly status = 400) { super(code) }
@@ -20,8 +40,10 @@ const tokenSchema = z.object({
 })
 const savedDeviceSchema = z.object({ descriptor: accountDeviceDescriptorSchema, revoked: z.boolean(), lastSeenAt: z.number() })
 const stateSchema = z.object({ version: z.literal(1), account: z.string(), salt: z.string(), verifier: z.string(), devices: z.record(z.string(), savedDeviceSchema), tokens: z.record(z.string(), tokenSchema) })
-type SavedDevice = z.infer<typeof savedDeviceSchema>
+export type SavedDevice = z.infer<typeof savedDeviceSchema>
 type SavedToken = z.infer<typeof tokenSchema>
+type SaveSnapshot = { devices?: Record<string, SavedDevice>; tokens?: Record<string, SavedToken> }
+type SaveOptions = { fromTouchTimer?: boolean }
 type IssuedTokens = { accessToken: string; refreshToken: string; accessTokenExpiresAt: number; refreshTokenExpiresAt: number }
 
 // Domain-separated HMACs keyed by the presented bearer, NOT its stored digest.
@@ -39,7 +61,10 @@ export class Store {
   private touchTimer: ReturnType<typeof setTimeout> | undefined
   private touchDirty = false
   onInvalidate: (id: string) => void = () => {}
-  onPersistError: (error: unknown) => void = error => console.error('Store background save failed:', error)
+  onPersistError: (error: unknown) => void = error => {
+    const { errorName, errorCode } = redactPersistError(error)
+    console.error('Store background save failed:', errorCode ? `${errorName} (${errorCode})` : errorName)
+  }
   constructor(private readonly file: string, readonly account: string, password: string) {
     const previous = existsSync(file) ? stateSchema.parse(JSON.parse(readFileSync(file, 'utf8'))) : undefined
     const salt = previous?.salt ?? secret()
@@ -56,30 +81,46 @@ export class Store {
     writeFileSync(tmp, JSON.stringify(this.state), { mode: 0o600 })
     renameSync(tmp, this.file)
   }
-  private save(): Promise<void> {
-    return this.saveAsync()
+  private save(snapshot?: SaveSnapshot, options?: SaveOptions): Promise<void> {
+    return this.saveAsync(snapshot, options)
   }
   private enqueue<T>(fn: () => Promise<T>): Promise<T> {
     const run = this.writeQueue.then(fn, fn)
     this.writeQueue = run.then(() => undefined, () => undefined)
     return run
   }
-  private async saveAsync(): Promise<void> {
+  private scheduleTouchFlush(): void {
+    if (this.touchTimer) return
+    this.touchTimer = setTimeout(() => {
+      this.touchTimer = undefined
+      if (!this.touchDirty) return
+      this.enqueue(async () => {
+        if (!this.touchDirty) return
+        await this.save(undefined, { fromTouchTimer: true })
+      }).catch(error => {
+        this.onPersistError(error)
+      })
+    }, TOUCH_DEBOUNCE_MS)
+    this.touchTimer.unref()
+  }
+  private async saveAsync(snapshot?: SaveSnapshot, options?: SaveOptions): Promise<void> {
     const hadPendingTouch = this.touchDirty
+    const hadPendingTimer = this.touchTimer !== undefined
     if (this.touchTimer) {
       clearTimeout(this.touchTimer)
       this.touchTimer = undefined
     }
     this.touchDirty = false
     try {
+      const devices = snapshot?.devices ?? this.state.devices
+      const tokens = snapshot?.tokens ?? this.state.tokens
       const header = JSON.stringify({
         version: this.state.version,
         account: this.state.account,
         salt: this.state.salt,
         verifier: this.state.verifier,
-        devices: this.state.devices,
+        devices,
       })
-      const tokens = this.state.tokens
       const tokenKeys = Object.keys(tokens)
       const parts: string[] = [header.slice(0, -1), ',"tokens":{']
       for (let i = 0; i < tokenKeys.length; i += TOKEN_SERIALIZE_CHUNK_SIZE) {
@@ -104,7 +145,10 @@ export class Store {
       await writeFile(tmp, payload, { mode: 0o600 })
       await rename(tmp, this.file)
     } catch (error) {
-      if (hadPendingTouch) this.touchDirty = true
+      if (hadPendingTouch) {
+        this.touchDirty = true
+        if (hadPendingTimer && !options?.fromTouchTimer) this.scheduleTouchFlush()
+      }
       throw error
     }
   }
@@ -115,8 +159,9 @@ export class Store {
     return d
   }
   list(): SavedDevice[] { return Object.values(this.state.devices).filter(d => !d.revoked) }
-  async register(descriptor: AccountDeviceDescriptor, options?: { allowExisting?: boolean }): Promise<IssuedTokens> {
+  async register(descriptor: AccountDeviceDescriptor, options?: { allowExisting?: boolean; authorize?: () => void }): Promise<IssuedTokens> {
     return this.enqueue(async () => {
+      options?.authorize?.()
       const allowExisting = options?.allowExisting ?? true
       const old = Object.hasOwn(this.state.devices, descriptor.deviceId) ? this.state.devices[descriptor.deviceId] : undefined
       if (old?.revoked) throw new ApiError('DEVICE_REVOKED', 403)
@@ -126,25 +171,45 @@ export class Store {
         throw new ApiError(allowExisting ? 'PEER_IDENTITY_MISMATCH' : 'INVALID_MESSAGE', 409)
       }
       if (!old && this.list().length >= 256) throw new ApiError('RATE_LIMITED', 429)
-      this.state.devices[descriptor.deviceId] = { descriptor, revoked: false, lastSeenAt: old ? old.lastSeenAt : 0 }
-      let issued: IssuedTokens
-      try {
-        issued = await this.issue(descriptor.deviceId, undefined, undefined, old ? descriptor.deviceId : undefined)
-      } catch (error) {
-        if (old) this.state.devices[descriptor.deviceId] = old
-        else delete this.state.devices[descriptor.deviceId]
-        throw error
+      const oldLastSeenAt = old?.lastSeenAt ?? 0
+      const oldClientVersion = old?.descriptor.clientVersion
+      const oldHarnessVersion = old?.descriptor.role === 'host' ? old.descriptor.harnessVersion : undefined
+      const candidateDevice: SavedDevice = { descriptor: { ...descriptor }, revoked: false, lastSeenAt: oldLastSeenAt }
+      const candidateDevices: Record<string, SavedDevice> = { ...this.state.devices, [descriptor.deviceId]: candidateDevice }
+      const { tokens: candidateTokens, issued } = this.prepareIssue(
+        descriptor.deviceId,
+        undefined,
+        undefined,
+        old ? descriptor.deviceId : undefined,
+      )
+      await this.save({ devices: candidateDevices, tokens: candidateTokens })
+      const committedDescriptor: AccountDeviceDescriptor = { ...descriptor }
+      let committedLastSeenAt = oldLastSeenAt
+      if (old) {
+        committedLastSeenAt = Math.max(oldLastSeenAt, old.lastSeenAt)
+        if (old.descriptor.clientVersion !== oldClientVersion) {
+          committedDescriptor.clientVersion = old.descriptor.clientVersion
+        }
+        if (old.descriptor.role === 'host' && committedDescriptor.role === 'host' && old.descriptor.harnessVersion !== oldHarnessVersion) {
+          committedDescriptor.harnessVersion = old.descriptor.harnessVersion
+        }
       }
+      this.state.devices[descriptor.deviceId] = {
+        descriptor: committedDescriptor,
+        revoked: false,
+        lastSeenAt: committedLastSeenAt,
+      }
+      this.state.tokens = candidateTokens
       if (old) this.onInvalidate(descriptor.deviceId)
       return issued
     })
   }
-  private async issue(
+  private prepareIssue(
     deviceId: string,
     refreshTokenExpiresAt = Date.now() + 30 * 86400_000,
     previous?: { token: string; record: SavedToken },
     excludeDeviceId?: string,
-  ): Promise<IssuedTokens> {
+  ): { tokens: Record<string, SavedToken>; issued: IssuedTokens } {
     const now = Date.now()
     const tokens: Record<string, SavedToken> = {}
     let tokenCount = 0
@@ -167,12 +232,7 @@ export class Store {
     }
     tokens[hash(accessToken)] = { kind: 'access', deviceId, expires: accessTokenExpiresAt, used: false }
     tokens[hash(refreshToken)] = { kind: 'refresh', deviceId, expires: refreshTokenExpiresAt, used: false }
-    const before = this.state.tokens
-    this.state.tokens = tokens
-    // Commit consumption, recovery metadata and the successor together. A failed
-    // write must leave the previous token usable both in memory and after restart.
-    try { await this.save() } catch (error) { this.state.tokens = before; throw error }
-    return { accessToken, refreshToken, accessTokenExpiresAt, refreshTokenExpiresAt }
+    return { tokens, issued: { accessToken, refreshToken, accessTokenExpiresAt, refreshTokenExpiresAt } }
   }
   authenticate(token: string): SavedDevice {
     const record = this.state.tokens[hash(token)]
@@ -186,7 +246,14 @@ export class Store {
       const record = this.state.tokens[hash(token)]
       if (!record || record.kind !== 'refresh' || record.deviceId !== deviceId) throw new ApiError('AUTH_INVALID', 401)
       if (record.expires <= Date.now()) throw new ApiError('TOKEN_EXPIRED', 401)
-      if (!record.used) return this.issue(deviceId, record.expires, { token, record })
+      if (!record.used) {
+        const { tokens: candidateTokens, issued } = this.prepareIssue(deviceId, record.expires, { token, record })
+        // Commit consumption, recovery metadata and the successor together. A failed
+        // write must leave the previous token usable both in memory and after restart.
+        await this.save({ tokens: candidateTokens })
+        this.state.tokens = candidateTokens
+        return issued
+      }
       // Legacy consumed tokens have no recovery record. Reject them without
       // invalidating credentials that may already be in use by this device.
       if (!record.recovery) throw new ApiError('AUTH_INVALID', 401)
@@ -206,57 +273,45 @@ export class Store {
   }
   async invalidate(deviceId: string): Promise<void> {
     await this.enqueue(async () => {
-      const beforeTokens = this.state.tokens
-      const nextTokens: Record<string, SavedToken> = {}
-      for (const key in beforeTokens) {
-        if (!Object.hasOwn(beforeTokens, key)) continue
-        const value = beforeTokens[key]!
-        if (value.deviceId !== deviceId) nextTokens[key] = value
+      const candidateTokens: Record<string, SavedToken> = {}
+      for (const key in this.state.tokens) {
+        if (!Object.hasOwn(this.state.tokens, key)) continue
+        const value = this.state.tokens[key]!
+        if (value.deviceId !== deviceId) candidateTokens[key] = value
       }
-      this.state.tokens = nextTokens
-      try {
-        await this.save()
-      } catch (error) {
-        this.state.tokens = beforeTokens
-        throw error
-      }
+      await this.save({ tokens: candidateTokens })
+      this.state.tokens = candidateTokens
       this.onInvalidate(deviceId)
     })
   }
-  async revoke(id: string): Promise<void> {
+  async revoke(id: string, options?: { authorize?: () => void }): Promise<void> {
     await this.enqueue(async () => {
+      options?.authorize?.()
       const device = this.get(id)
-      const beforeRevoked = device.revoked
-      const beforeTokens = this.state.tokens
-      const nextTokens: Record<string, SavedToken> = {}
-      for (const key in beforeTokens) {
-        if (!Object.hasOwn(beforeTokens, key)) continue
-        const value = beforeTokens[key]!
-        if (value.deviceId !== id) nextTokens[key] = value
+      const candidateDevices: Record<string, SavedDevice> = { ...this.state.devices, [id]: { ...device, revoked: true } }
+      const candidateTokens: Record<string, SavedToken> = {}
+      for (const key in this.state.tokens) {
+        if (!Object.hasOwn(this.state.tokens, key)) continue
+        const value = this.state.tokens[key]!
+        if (value.deviceId !== id) candidateTokens[key] = value
       }
+      await this.save({ devices: candidateDevices, tokens: candidateTokens })
       device.revoked = true
-      this.state.tokens = nextTokens
-      try {
-        await this.save()
-      } catch (error) {
-        device.revoked = beforeRevoked
-        this.state.tokens = beforeTokens
-        throw error
-      }
+      this.state.tokens = candidateTokens
       this.onInvalidate(id)
     })
   }
-  async rename(id: string, name: string): Promise<void> {
-    await this.enqueue(async () => {
+  async rename(id: string, name: string, options?: { authorize?: () => void }): Promise<SavedDevice> {
+    return this.enqueue(async () => {
+      options?.authorize?.()
       const device = this.get(id)
-      const beforeName = device.descriptor.name
-      device.descriptor.name = name
-      try {
-        await this.save()
-      } catch (error) {
-        device.descriptor.name = beforeName
-        throw error
+      const candidateDevices: Record<string, SavedDevice> = {
+        ...this.state.devices,
+        [id]: { ...device, descriptor: { ...device.descriptor, name } },
       }
+      await this.save({ devices: candidateDevices })
+      device.descriptor.name = name
+      return { ...device, descriptor: { ...device.descriptor } }
     })
   }
   touch(id: string, clientVersion?: string, harnessVersion?: string): void {
@@ -265,32 +320,20 @@ export class Store {
     if (clientVersion) d.descriptor.clientVersion = clientVersion.slice(0, 64)
     if (d.descriptor.role === 'host' && harnessVersion) d.descriptor.harnessVersion = harnessVersion.slice(0, 64)
     this.touchDirty = true
-    if (!this.touchTimer) {
-      this.touchTimer = setTimeout(() => {
-        this.touchTimer = undefined
-        if (!this.touchDirty) return
-        this.enqueue(async () => {
-          if (!this.touchDirty) return
-          await this.save()
-        }).catch(error => {
-          this.onPersistError(error)
-        })
-      }, TOUCH_DEBOUNCE_MS)
-      this.touchTimer.unref()
-    }
+    this.scheduleTouchFlush()
   }
   async flush(): Promise<void> {
-    if (this.touchTimer) {
-      clearTimeout(this.touchTimer)
-      this.touchTimer = undefined
-    }
-    if (this.touchDirty) {
+    while (true) {
+      await this.writeQueue
+      if (this.touchTimer) {
+        clearTimeout(this.touchTimer)
+        this.touchTimer = undefined
+      }
+      if (!this.touchDirty) return
       await this.enqueue(async () => {
         if (!this.touchDirty) return
         await this.save()
       })
-      return
     }
-    await this.writeQueue
   }
 }
