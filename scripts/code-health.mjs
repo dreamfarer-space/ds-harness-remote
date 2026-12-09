@@ -14,9 +14,8 @@ export const IN_SCOPE_ROOTS = [
   'packages/client-core/src',
   'packages/app-core/src',
   'apps/server/src',
+  'apps/server/web/src',
   'apps/browser/src',
-  'apps/android/src',
-  'apps/ios/src',
 ];
 
 const EXCLUDED_TOP_LEVEL_PREFIXES = [
@@ -31,6 +30,9 @@ const EXCLUDED_DIR_NAMES = new Set([
   'tests',
   'dist',
   'generated',
+  'vendor',
+  '.expo',
+  'web-build',
   'node_modules',
   '.git',
 ]);
@@ -43,7 +45,6 @@ const EXTERNAL_CONSUMER_ROOTS = [
   'packages/plugin/scripts',
   'apps/android',
   'apps/ios',
-  'apps/server/web/src',
   'scripts',
 ];
 
@@ -149,6 +150,51 @@ function collectExternalConsumerFiles(repoRoot, inScopeSet) {
     }
   }
   return [...files].sort(compareStrings);
+}
+
+const TEST_WALK_EXCLUDED_DIRS = new Set([
+  'dist',
+  'generated',
+  'vendor',
+  '.expo',
+  'web-build',
+  'node_modules',
+  '.git',
+]);
+
+function walkTestFiles(rootDir, relDir, results) {
+  const absDir = join(rootDir, relDir);
+  if (!existsSync(absDir)) return;
+  let stat;
+  try {
+    stat = statSync(absDir);
+  } catch {
+    return;
+  }
+  if (!stat.isDirectory()) return;
+
+  const entries = readdirSync(absDir, { withFileTypes: true }).sort((a, b) => compareStrings(a.name, b.name));
+  for (const entry of entries) {
+    const childRel = relDir ? `${relDir}/${entry.name}` : entry.name;
+    const norm = toPosixPath(childRel);
+    if (entry.isDirectory()) {
+      if (TEST_WALK_EXCLUDED_DIRS.has(entry.name)) continue;
+      if (norm === 'apps/harmony' || norm === 'apps/android/android' || norm === 'apps/ios/ios') continue;
+      walkTestFiles(rootDir, childRel, results);
+    } else if (entry.isFile()) {
+      if (!/\.(?:ts|tsx|js|mjs|cjs)$/.test(norm) || norm.endsWith('.d.ts')) continue;
+      const isTestFile = /\.test\.(?:ts|tsx|js|mjs|cjs)$/.test(norm) || norm.split('/').includes('tests');
+      if (isTestFile) results.push(norm);
+    }
+  }
+}
+
+function collectTestFiles(repoRoot) {
+  const files = [];
+  for (const parent of ['packages', 'apps']) {
+    walkTestFiles(repoRoot, parent, files);
+  }
+  return [...new Set(files)].sort(compareStrings);
 }
 
 function readJsonSafe(filePath) {
@@ -284,59 +330,87 @@ function analyzeFunctionBody(ts, fnNode) {
   return { cyclomatic, maxNesting, statements };
 }
 
-function scanTokensAndSloc(ts, sourceFile, sourceText) {
-  const scanner = ts.createScanner(
-    ts.ScriptTarget.Latest,
-    /* skipTrivia */ true,
-    sourceFile.languageVariant,
-    sourceText,
-  );
+function extractAstTokensAndComments(ts, sourceFile, sourceText) {
   const codeLines = new Set();
   const tokens = [];
-
-  for (;;) {
-    const kind = scanner.scan();
-    if (kind === ts.SyntaxKind.EndOfFileToken) break;
-    const tokenPos = scanner.getTokenPos();
-    const tokenEnd = scanner.getTextPos();
-    const startLine = sourceFile.getLineAndCharacterOfPosition(tokenPos).line + 1;
-    const endLine = sourceFile.getLineAndCharacterOfPosition(Math.max(tokenPos, tokenEnd - 1)).line + 1;
-    for (let line = startLine; line <= endLine; line += 1) {
-      codeLines.add(line);
-    }
-
-    const text = scanner.getTokenText();
-    // Normalize token representation: syntax kind + raw text (trivia already stripped).
-    const key = `${kind}:${text}`;
-    tokens.push({ key, line: startLine });
-  }
-
-  return { sloc: codeLines.size, tokens };
-}
-
-function scanTsCommentEscapeHatches(ts, sourceFile, sourceText) {
-  const scanner = ts.createScanner(
-    ts.ScriptTarget.Latest,
-    /* skipTrivia */ false,
-    sourceFile.languageVariant,
-    sourceText,
-  );
+  const seenComments = new Set();
   let tsIgnore = 0;
   let tsExpectError = 0;
 
-  for (;;) {
-    const kind = scanner.scan();
-    if (kind === ts.SyntaxKind.EndOfFileToken) break;
-    if (kind === ts.SyntaxKind.SingleLineCommentTrivia || kind === ts.SyntaxKind.MultiLineCommentTrivia) {
-      const commentText = scanner.getTokenText();
+  const collectCommentRanges = (ranges) => {
+    if (!ranges) return;
+    for (const range of ranges) {
+      const key = `${range.pos}:${range.end}`;
+      if (seenComments.has(key)) continue;
+      seenComments.add(key);
+      const commentText = sourceText.slice(range.pos, range.end);
       const ignoreMatches = commentText.match(/@ts-ignore\b/g);
       if (ignoreMatches) tsIgnore += ignoreMatches.length;
       const expectMatches = commentText.match(/@ts-expect-error\b/g);
       if (expectMatches) tsExpectError += expectMatches.length;
     }
-  }
+  };
 
-  return { tsIgnore, tsExpectError };
+  const visit = (node) => {
+    collectCommentRanges(ts.getLeadingCommentRanges(sourceText, node.pos));
+    collectCommentRanges(ts.getTrailingCommentRanges(sourceText, node.end));
+
+    if (node.kind === ts.SyntaxKind.JSDoc || node.kind === ts.SyntaxKind.EndOfFileToken) {
+      return;
+    }
+
+    const children = node.getChildren(sourceFile);
+    if (children.length === 0) {
+      if (node.kind === ts.SyntaxKind.SyntaxList) return;
+      if (node.kind === ts.SyntaxKind.JsxText && node.containsOnlyTriviaWhiteSpaces) return;
+
+      const start = node.getStart(sourceFile);
+      const end = node.getEnd();
+      if (end <= start) return;
+
+      const rawText = sourceText.slice(start, end);
+      const isJsxText = node.kind === ts.SyntaxKind.JsxText;
+      const tokenText = isJsxText ? rawText.trim() : rawText;
+      if (tokenText.length === 0) return;
+
+      const startLine = sourceFile.getLineAndCharacterOfPosition(start).line + 1;
+      const endLine = sourceFile.getLineAndCharacterOfPosition(Math.max(start, end - 1)).line + 1;
+      let tokenLine = startLine;
+
+      if (startLine === endLine) {
+        if (rawText.trim().length > 0) codeLines.add(startLine);
+      } else {
+        const lineParts = rawText.split(/\r?\n/);
+        let foundFirstNonEmpty = false;
+        for (let i = 0; i < lineParts.length; i += 1) {
+          if (lineParts[i].trim().length > 0) {
+            const lineNum = startLine + i;
+            codeLines.add(lineNum);
+            if (!foundFirstNonEmpty) {
+              tokenLine = lineNum;
+              foundFirstNonEmpty = true;
+            }
+          }
+        }
+      }
+
+      tokens.push({ key: `${node.kind}:${tokenText}`, line: tokenLine });
+      return;
+    }
+
+    for (const child of children) {
+      visit(child);
+    }
+  };
+
+  visit(sourceFile);
+
+  return {
+    sloc: codeLines.size,
+    tokens,
+    tsIgnore,
+    tsExpectError,
+  };
 }
 
 export function analyzeSingleFile(relPath, sourceText) {
@@ -350,8 +424,7 @@ export function analyzeSingleFile(relPath, sourceText) {
     scriptKindFromPath(ts, normPath),
   );
 
-  const { sloc, tokens } = scanTokensAndSloc(ts, sourceFile, sourceText);
-  const { tsIgnore, tsExpectError } = scanTsCommentEscapeHatches(ts, sourceFile, sourceText);
+  const { sloc, tokens, tsIgnore, tsExpectError } = extractAstTokensAndComments(ts, sourceFile, sourceText);
 
   let astStatements = 0;
   let explicitAny = 0;
@@ -503,75 +576,79 @@ export function detectDuplicateBlocks(fileTokenStreams, minTokens = DUPLICATE_MI
 
   for (const bucket of windowBuckets.values()) {
     if (bucket.length < 2) continue;
-    const anchor = bucket[0];
-    const anchorIds = encodedFiles[anchor.fileIdx].ids;
 
-    for (let i = 1; i < bucket.length; i += 1) {
-      const cand = bucket[i];
-      // Prevent self-overlapping match in the same file.
-      if (cand.fileIdx === anchor.fileIdx && cand.start < anchor.start + minTokens) continue;
-      // Only extend from maximal left boundary to avoid redundant sub-windows.
-      if (
-        anchor.start > 0
-        && cand.start > 0
-        && anchorIds[anchor.start - 1] === encodedFiles[cand.fileIdx].ids[cand.start - 1]
-      ) {
-        continue;
-      }
-      if (!windowsEqual(anchor.fileIdx, anchor.start, cand.fileIdx, cand.start, minTokens)) {
-        continue;
-      }
+    for (let i = 0; i < bucket.length - 1; i += 1) {
+      const anchor = bucket[i];
+      const anchorIds = encodedFiles[anchor.fileIdx].ids;
 
-      let len = minTokens;
-      const candIds = encodedFiles[cand.fileIdx].ids;
-      while (
-        anchor.start + len < anchorIds.length
-        && cand.start + len < candIds.length
-        && anchorIds[anchor.start + len] === candIds[cand.start + len]
-      ) {
-        if (cand.fileIdx === anchor.fileIdx && anchor.start + len >= cand.start) break;
-        len += 1;
-      }
-
-      // Mark covered tokens for both occurrences.
-      const maskA = duplicatedMasks[anchor.fileIdx];
-      const maskB = duplicatedMasks[cand.fileIdx];
-      for (let k = 0; k < len; k += 1) {
-        maskA[anchor.start + k] = 1;
-        maskB[cand.start + k] = 1;
-      }
-
-      // Cluster maximal duplicate blocks by canonical token sequence hash + length.
-      let seqH1 = 0n;
-      let seqH2 = 0n;
-      for (let k = 0; k < len; k += 1) {
-        const v = BigInt(anchorIds[anchor.start + k]);
-        seqH1 = (seqH1 * HASH_BASE_1 + v) % HASH_MOD_1;
-        seqH2 = (seqH2 * HASH_BASE_2 + v) % HASH_MOD_2;
-      }
-      const clusterKey = `${len}:${seqH1}:${seqH2}`;
-      let cluster = blockClusters.get(clusterKey);
-      if (!cluster) {
-        cluster = { tokens: len, locations: new Map() };
-        blockClusters.set(clusterKey, cluster);
-      }
-
-      const addLocation = (fileIdx, startTok) => {
-        const enc = encodedFiles[fileIdx];
-        const startLine = enc.lines[startTok];
-        const endLine = enc.lines[startTok + len - 1];
-        const locKey = `${enc.file}:${startTok}`;
-        if (!cluster.locations.has(locKey)) {
-          cluster.locations.set(locKey, {
-            file: enc.file,
-            startLine,
-            endLine,
-            tokenOffset: startTok,
-          });
+      for (let j = i + 1; j < bucket.length; j += 1) {
+        const cand = bucket[j];
+        // Prevent self-overlapping match in the same file.
+        if (cand.fileIdx === anchor.fileIdx && cand.start < anchor.start + minTokens) continue;
+        // Only extend from maximal left boundary to avoid redundant sub-windows.
+        const candIds = encodedFiles[cand.fileIdx].ids;
+        if (
+          anchor.start > 0
+          && cand.start > 0
+          && anchorIds[anchor.start - 1] === candIds[cand.start - 1]
+        ) {
+          continue;
         }
-      };
-      addLocation(anchor.fileIdx, anchor.start);
-      addLocation(cand.fileIdx, cand.start);
+        if (!windowsEqual(anchor.fileIdx, anchor.start, cand.fileIdx, cand.start, minTokens)) {
+          continue;
+        }
+
+        let len = minTokens;
+        while (
+          anchor.start + len < anchorIds.length
+          && cand.start + len < candIds.length
+          && anchorIds[anchor.start + len] === candIds[cand.start + len]
+        ) {
+          if (cand.fileIdx === anchor.fileIdx && anchor.start + len >= cand.start) break;
+          len += 1;
+        }
+
+        // Mark covered tokens for both occurrences.
+        const maskA = duplicatedMasks[anchor.fileIdx];
+        const maskB = duplicatedMasks[cand.fileIdx];
+        for (let k = 0; k < len; k += 1) {
+          maskA[anchor.start + k] = 1;
+          maskB[cand.start + k] = 1;
+        }
+
+        // Cluster maximal duplicate blocks by canonical token sequence hash + length.
+        let seqH1 = 0n;
+        let seqH2 = 0n;
+        for (let k = 0; k < len; k += 1) {
+          const v = BigInt(anchorIds[anchor.start + k]);
+          seqH1 = (seqH1 * HASH_BASE_1 + v) % HASH_MOD_1;
+          seqH2 = (seqH2 * HASH_BASE_2 + v) % HASH_MOD_2;
+        }
+        const clusterKey = `${len}:${seqH1}:${seqH2}`;
+        let cluster = blockClusters.get(clusterKey);
+        if (!cluster) {
+          cluster = { tokens: len, locations: new Map() };
+          blockClusters.set(clusterKey, cluster);
+        }
+
+        const addLocation = (fileIdx, startTok) => {
+          const enc = encodedFiles[fileIdx];
+          const startLine = enc.lines[startTok];
+          const endLine = enc.lines[startTok + len - 1];
+          const locKey = `${enc.file}:${startTok}`;
+          if (!cluster.locations.has(locKey)) {
+            cluster.locations.set(locKey, {
+              file: enc.file,
+              fileIdx,
+              startLine,
+              endLine,
+              tokenOffset: startTok,
+            });
+          }
+        };
+        addLocation(anchor.fileIdx, anchor.start);
+        addLocation(cand.fileIdx, cand.start);
+      }
     }
   }
 
@@ -582,24 +659,66 @@ export function detectDuplicateBlocks(fileTokenStreams, minTokens = DUPLICATE_MI
     }
   }
 
-  const blocks = [...blockClusters.values()]
+  // Sort candidate clusters longest-first and suppress shorter clusters whose
+  // locations are all completely contained within already-accepted longer blocks.
+  const candidateClusters = [...blockClusters.values()]
     .map((cluster) => {
       const locations = [...cluster.locations.values()].sort((a, b) => (
         compareStrings(a.file, b.file) || a.startLine - b.startLine || a.tokenOffset - b.tokenOffset
       ));
       return {
         tokens: cluster.tokens,
-        occurrences: locations.length,
-        locations: locations.map(({ file, startLine, endLine }) => ({ file, startLine, endLine })),
+        locations,
       };
     })
-    .filter((b) => b.occurrences >= 2)
+    .filter((c) => c.locations.length >= 2)
     .sort((a, b) => (
-      b.tokens * b.occurrences - a.tokens * a.occurrences
-      || b.tokens - a.tokens
+      b.tokens - a.tokens
+      || b.locations.length - a.locations.length
       || compareStrings(a.locations[0].file, b.locations[0].file)
-      || a.locations[0].startLine - b.locations[0].startLine
+      || a.locations[0].tokenOffset - b.locations[0].tokenOffset
     ));
+
+  const acceptedIntervalsByFile = new Map();
+  const blocks = [];
+
+  for (const cluster of candidateClusters) {
+    const allSubsumed = cluster.locations.every((loc) => {
+      const intervals = acceptedIntervalsByFile.get(loc.fileIdx);
+      if (!intervals) return false;
+      const locEnd = loc.tokenOffset + cluster.tokens;
+      return intervals.some(
+        (iv) => iv.tokens > cluster.tokens && iv.start <= loc.tokenOffset && locEnd <= iv.end,
+      );
+    });
+    if (allSubsumed) continue;
+
+    for (const loc of cluster.locations) {
+      let intervals = acceptedIntervalsByFile.get(loc.fileIdx);
+      if (!intervals) {
+        intervals = [];
+        acceptedIntervalsByFile.set(loc.fileIdx, intervals);
+      }
+      intervals.push({
+        start: loc.tokenOffset,
+        end: loc.tokenOffset + cluster.tokens,
+        tokens: cluster.tokens,
+      });
+    }
+
+    blocks.push({
+      tokens: cluster.tokens,
+      occurrences: cluster.locations.length,
+      locations: cluster.locations.map(({ file, startLine, endLine }) => ({ file, startLine, endLine })),
+    });
+  }
+
+  blocks.sort((a, b) => (
+    b.tokens * b.occurrences - a.tokens * a.occurrences
+    || b.tokens - a.tokens
+    || compareStrings(a.locations[0].file, b.locations[0].file)
+    || a.locations[0].startLine - b.locations[0].startLine
+  ));
 
   const duplicatedTokenRatioPct = totalTokens > 0
     ? Math.round((duplicatedTokens / totalTokens) * 10000) / 100
@@ -797,24 +916,32 @@ export function extractModuleSurface(relPath, sourceText) {
   return { file: normPath, declaredExports, imports, reExports };
 }
 
-function buildWorkspacePackageMap(repoRoot) {
-  const pkgMap = new Map(); // packageName -> { dir, pkg }
+export function buildWorkspacePackageMap(repoRoot) {
+  const pkgMap = new Map(); // packageName -> Array<{ dir, pkg }>
   const dirs = [''];
   for (const parent of ['packages', 'apps']) {
     const absParent = join(repoRoot, parent);
     if (!existsSync(absParent)) continue;
-    for (const entry of readdirSync(absParent, { withFileTypes: true })) {
-      if (entry.isDirectory()) {
-        dirs.push(`${parent}/${entry.name}`);
-      }
+    const entries = readdirSync(absParent, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .sort((a, b) => compareStrings(a.name, b.name));
+    for (const entry of entries) {
+      dirs.push(`${parent}/${entry.name}`);
     }
   }
   for (const dir of dirs) {
     const pkg = readJsonSafe(join(repoRoot, dir, 'package.json'));
     if (pkg && typeof pkg.name === 'string') {
-      // Prefer workspace package over root if same name (e.g. ds-harness-remote -> packages/plugin).
-      if (!pkgMap.has(pkg.name) || dir === 'packages/plugin') {
-        pkgMap.set(pkg.name, { dir, pkg });
+      let list = pkgMap.get(pkg.name);
+      if (!list) {
+        list = [];
+        pkgMap.set(pkg.name, list);
+      }
+      // Prefer packages/plugin ahead of root when both share the same name (ds-harness-remote).
+      if (dir === 'packages/plugin') {
+        list.unshift({ dir, pkg });
+      } else {
+        list.push({ dir, pkg });
       }
     }
   }
@@ -823,12 +950,20 @@ function buildWorkspacePackageMap(repoRoot) {
 
 function mapDistOrBuildPathToSource(relPath, knownFilesSet) {
   const norm = toPosixPath(relPath);
-  if (knownFilesSet.has(norm)) return norm;
+  const clean = norm === '.' ? '' : norm.replace(/\/+$/, '');
+  if (clean && knownFilesSet.has(clean)) return clean;
+
+  if (!clean) {
+    for (const cand of ['index.ts', 'index.tsx', 'index.js', 'index.mjs']) {
+      if (knownFilesSet.has(cand)) return cand;
+    }
+    return null;
+  }
 
   const candidates = [];
   // Map ./dist/foo.js -> ./src/foo.ts or ./src/foo.tsx
-  if (norm.includes('/dist/')) {
-    const asSrc = norm.replace('/dist/', '/src/');
+  if (clean.includes('/dist/')) {
+    const asSrc = clean.replace('/dist/', '/src/');
     const stripped = asSrc.replace(/\.(?:m?js|cjs|d\.ts)$/, '');
     candidates.push(`${stripped}.ts`, `${stripped}.tsx`, `${stripped}/index.ts`, `${stripped}/index.tsx`);
     if (stripped.endsWith('/client.github')) {
@@ -838,7 +973,7 @@ function mapDistOrBuildPathToSource(relPath, knownFilesSet) {
   }
 
   // Strip .js/.jsx/.mjs/.cjs extension and try .ts/.tsx
-  const strippedExt = norm.replace(/\.(?:m?js|cjs|jsx)$/, '');
+  const strippedExt = clean.replace(/\.(?:m?js|cjs|jsx)$/, '');
   candidates.push(
     `${strippedExt}.ts`,
     `${strippedExt}.tsx`,
@@ -855,7 +990,7 @@ function mapDistOrBuildPathToSource(relPath, knownFilesSet) {
   return null;
 }
 
-function resolveImportSpecifier(fromRelPath, specifier, workspacePackages, knownFilesSet) {
+export function resolveImportSpecifier(fromRelPath, specifier, workspacePackages, knownFilesSet) {
   if (!specifier || typeof specifier !== 'string') return null;
 
   // Relative import
@@ -866,36 +1001,45 @@ function resolveImportSpecifier(fromRelPath, specifier, workspacePackages, known
   }
 
   // Workspace package import (exact or subpath)
-  for (const [pkgName, info] of workspacePackages.entries()) {
+  for (const [pkgName, entry] of workspacePackages.entries()) {
+    const infos = Array.isArray(entry) ? entry : [entry];
     if (specifier === pkgName) {
-      const baseDir = info.dir;
-      const mainTarget = info.pkg.main || info.pkg.exports?.['.']?.import || info.pkg.exports?.['.']?.default || 'src/index.ts';
-      const targetStr = typeof mainTarget === 'string' ? mainTarget : 'src/index.ts';
-      const joined = toPosixPath(join(baseDir, targetStr));
-      return mapDistOrBuildPathToSource(joined, knownFilesSet)
-        || mapDistOrBuildPathToSource(toPosixPath(join(baseDir, 'src/index.ts')), knownFilesSet);
+      for (const info of infos) {
+        const baseDir = info.dir;
+        const mainTarget = info.pkg.main || info.pkg.exports?.['.']?.import || info.pkg.exports?.['.']?.default || 'src/index.ts';
+        const targetStr = typeof mainTarget === 'string' ? mainTarget : 'src/index.ts';
+        const joined = toPosixPath(join(baseDir, targetStr));
+        const resolved = mapDistOrBuildPathToSource(joined, knownFilesSet)
+          || mapDistOrBuildPathToSource(toPosixPath(join(baseDir, 'src/index.ts')), knownFilesSet);
+        if (resolved) return resolved;
+      }
+      return null;
     }
     if (specifier.startsWith(`${pkgName}/`)) {
       const subpath = specifier.slice(pkgName.length + 1);
-      const baseDir = info.dir;
-      const exportsObj = info.pkg.exports;
-      if (exportsObj && typeof exportsObj === 'object') {
-        const direct = exportsObj[`./${subpath}`];
-        if (typeof direct === 'string') {
-          const resolved = mapDistOrBuildPathToSource(toPosixPath(join(baseDir, direct)), knownFilesSet);
-          if (resolved) return resolved;
+      for (const info of infos) {
+        const baseDir = info.dir;
+        const exportsObj = info.pkg.exports;
+        if (exportsObj && typeof exportsObj === 'object') {
+          const direct = exportsObj[`./${subpath}`];
+          if (typeof direct === 'string') {
+            const resolved = mapDistOrBuildPathToSource(toPosixPath(join(baseDir, direct)), knownFilesSet);
+            if (resolved) return resolved;
+          }
         }
+        // Try src/<subpath> and <subpath> directly
+        const resolved = mapDistOrBuildPathToSource(toPosixPath(join(baseDir, 'src', subpath)), knownFilesSet)
+          || mapDistOrBuildPathToSource(toPosixPath(join(baseDir, subpath)), knownFilesSet);
+        if (resolved) return resolved;
       }
-      // Try src/<subpath> and <subpath> directly
-      return mapDistOrBuildPathToSource(toPosixPath(join(baseDir, 'src', subpath)), knownFilesSet)
-        || mapDistOrBuildPathToSource(toPosixPath(join(baseDir, subpath)), knownFilesSet);
+      return null;
     }
   }
 
   return null;
 }
 
-function collectEntrypointFiles(repoRoot, workspacePackages, knownFilesSet) {
+export function collectEntrypointFiles(repoRoot, workspacePackages, knownFilesSet) {
   const entrypoints = new Set();
 
   const addTarget = (baseDir, target) => {
@@ -915,22 +1059,60 @@ function collectEntrypointFiles(repoRoot, workspacePackages, knownFilesSet) {
     }
   };
 
-  // Root package.json + all workspace package.json main / exports / bin
-  const rootPkg = readJsonSafe(join(repoRoot, 'package.json'));
-  if (rootPkg) {
-    addTarget('', rootPkg.main);
-    if (rootPkg.bin && typeof rootPkg.bin === 'object') {
-      for (const b of Object.values(rootPkg.bin)) addTarget('', b);
-    }
-    walkExportField('', rootPkg.exports);
-  }
-
-  for (const { dir, pkg } of workspacePackages.values()) {
+  const addPackageEntrypoints = (dir, pkg) => {
+    if (!pkg || typeof pkg !== 'object') return;
     addTarget(dir, pkg.main);
     if (pkg.bin && typeof pkg.bin === 'object') {
       for (const b of Object.values(pkg.bin)) addTarget(dir, b);
     }
     walkExportField(dir, pkg.exports);
+  };
+
+  const inspectContractManifests = (dir) => {
+    // dsh-plugin.json facets.*.entry
+    const dshManifest = readJsonSafe(join(repoRoot, dir, 'dsh-plugin.json'));
+    if (dshManifest?.facets && typeof dshManifest.facets === 'object') {
+      for (const facet of Object.values(dshManifest.facets)) {
+        if (facet && typeof facet.entry === 'string') {
+          addTarget(dir, facet.entry);
+        }
+      }
+    }
+
+    // cordis.patch.yml referenced plugin ids/names
+    const cordisPath = join(repoRoot, dir, 'cordis.patch.yml');
+    if (existsSync(cordisPath)) {
+      try {
+        const yml = readFileSync(cordisPath, 'utf8');
+        const matches = yml.matchAll(/^\s*-?\s*(?:id|name):\s*['"]?([^'"\s#]+)['"]?/gm);
+        for (const match of matches) {
+          const pluginId = match[1];
+          const pkgEntries = workspacePackages.get(pluginId);
+          if (pkgEntries) {
+            const list = Array.isArray(pkgEntries) ? pkgEntries : [pkgEntries];
+            for (const item of list) {
+              addPackageEntrypoints(item.dir, item.pkg);
+            }
+          }
+        }
+      } catch {
+        // Ignore unreadable cordis patch files
+      }
+    }
+  };
+
+  // Root package.json + contract manifests
+  const rootPkg = readJsonSafe(join(repoRoot, 'package.json'));
+  addPackageEntrypoints('', rootPkg);
+  inspectContractManifests('');
+
+  // All workspace packages (preserving multiple packages that share a name)
+  for (const entry of workspacePackages.values()) {
+    const list = Array.isArray(entry) ? entry : [entry];
+    for (const { dir, pkg } of list) {
+      addPackageEntrypoints(dir, pkg);
+      inspectContractManifests(dir);
+    }
   }
 
   // Build config / script entrypoints (esbuild, vite, server main, plugin bundles)
@@ -943,6 +1125,7 @@ function collectEntrypointFiles(repoRoot, workspacePackages, knownFilesSet) {
     'packages/webrtc/src/index.ts',
     'packages/client-core/src/index.ts',
     'apps/server/src/main.ts',
+    'apps/server/web/src/main.tsx',
     'apps/browser/src/popup.ts',
     'apps/browser/src/background.ts',
   ];
@@ -953,32 +1136,131 @@ function collectEntrypointFiles(repoRoot, workspacePackages, knownFilesSet) {
   return entrypoints;
 }
 
+function propagateSymbolUsage({
+  importSourceFiles,
+  barrelFiles,
+  surfaces,
+  workspacePackages,
+  knownFilesSet,
+  initialWildcardAll = new Set(),
+}) {
+  // Files where ALL exports (including `default`) are used/protected.
+  const wildcardAllUsedFiles = new Set(initialWildcardAll);
+  // Files where all NAMED exports (excluding `default`) are used via `export *`.
+  const wildcardNamedUsedFiles = new Set();
+  // Specific used exported symbol names per file: Map<file, Set<string>>.
+  const usedSymbolsByFile = new Map();
+
+  const markSymbolUsed = (file, name) => {
+    let set = usedSymbolsByFile.get(file);
+    if (!set) {
+      set = new Set();
+      usedSymbolsByFile.set(file, set);
+    }
+    if (set.has(name)) return false;
+    set.add(name);
+    return true;
+  };
+
+  // Record direct imports from all importSourceFiles.
+  for (const file of importSourceFiles) {
+    const surface = surfaces.get(file);
+    if (!surface) continue;
+    for (const imp of surface.imports) {
+      const target = resolveImportSpecifier(file, imp.specifier, workspacePackages, knownFilesSet);
+      if (!target) continue;
+      if (imp.namespaceImport) {
+        wildcardAllUsedFiles.add(target);
+      } else {
+        for (const name of imp.importedNames) {
+          markSymbolUsed(target, name);
+        }
+      }
+    }
+  }
+
+  // Fixed-point propagation through re-exports (`export { a } from` / `export * from` / `export * as NS from`).
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const file of barrelFiles) {
+      const surface = surfaces.get(file);
+      if (!surface || surface.reExports.length === 0) continue;
+      const fileWildcardAll = wildcardAllUsedFiles.has(file);
+      const fileWildcardNamed = fileWildcardAll || wildcardNamedUsedFiles.has(file);
+      const fileUsedNames = usedSymbolsByFile.get(file);
+      if (!fileWildcardNamed && !fileUsedNames) continue;
+
+      for (const reExp of surface.reExports) {
+        const target = resolveImportSpecifier(file, reExp.specifier, workspacePackages, knownFilesSet);
+        if (!target) continue;
+
+        if (reExp.star) {
+          if (reExp.starAs) {
+            if (fileWildcardNamed || fileUsedNames?.has(reExp.starAs)) {
+              if (!wildcardAllUsedFiles.has(target)) {
+                wildcardAllUsedFiles.add(target);
+                changed = true;
+              }
+            }
+          } else if (fileWildcardNamed) {
+            if (!wildcardNamedUsedFiles.has(target)) {
+              wildcardNamedUsedFiles.add(target);
+              changed = true;
+            }
+          } else if (fileUsedNames) {
+            for (const name of fileUsedNames) {
+              // ES module `export *` never re-exports `default`.
+              if (name === 'default') continue;
+              if (markSymbolUsed(target, name)) {
+                changed = true;
+              }
+            }
+          }
+        } else {
+          for (const [exportedName, origName] of reExp.names.entries()) {
+            const exportedIsUsed = (exportedName === 'default' ? fileWildcardAll : fileWildcardNamed)
+              || fileUsedNames?.has(exportedName);
+            if (exportedIsUsed && markSymbolUsed(target, origName)) {
+              changed = true;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return { wildcardAllUsedFiles, wildcardNamedUsedFiles, usedSymbolsByFile };
+}
+
 export function analyzeWorkspaceGraph({
   inScopeFiles,
   externalFiles = [],
+  testFiles = [],
   fileContents,
   workspacePackages = new Map(),
   entrypointFiles = new Set(),
 }) {
   const inScopeSet = new Set(inScopeFiles.map(toPosixPath));
-  const allFiles = [...new Set([...inScopeSet, ...externalFiles.map(toPosixPath)])].sort(compareStrings);
-  const knownFilesSet = new Set(allFiles);
+  const normExternalFiles = externalFiles.map(toPosixPath);
+  const normTestFiles = testFiles.map(toPosixPath);
+  const prodKnownFiles = [...new Set([...inScopeSet, ...normExternalFiles])].sort(compareStrings);
+  const knownFilesSet = new Set(prodKnownFiles);
 
   const surfaces = new Map();
-  for (const file of allFiles) {
+  for (const file of [...new Set([...prodKnownFiles, ...normTestFiles])].sort(compareStrings)) {
     const content = fileContents.get(file);
     if (typeof content !== 'string') continue;
     surfaces.set(file, extractModuleSurface(file, content));
   }
 
-  // 1. Reachability graph for unused_source_files
+  // 1. Reachability graph for unused_source_files (production + external consumers only)
   const roots = new Set();
   for (const ep of entrypointFiles) {
     if (knownFilesSet.has(ep)) roots.add(ep);
   }
-  for (const ext of externalFiles) {
-    const norm = toPosixPath(ext);
-    if (knownFilesSet.has(norm)) roots.add(norm);
+  for (const ext of normExternalFiles) {
+    if (knownFilesSet.has(ext)) roots.add(ext);
   }
 
   const reachableFiles = new Set();
@@ -1004,140 +1286,77 @@ export function analyzeWorkspaceGraph({
     .filter((f) => !reachableFiles.has(f))
     .sort(compareStrings);
 
-  // 2. Symbol-level usage & protected contract boundary propagation
-  // Protected files: all entrypoints (package.json main/exports/bin + build entries)
+  // 2. Symbol-level usage & protected contract boundary propagation (production)
   const protectedFiles = new Set(entrypointFiles);
-  // Track which files have ALL their exports considered used/protected
-  const wildcardUsedFiles = new Set(protectedFiles);
-  // Track specific used exported symbol names per file: Map<file, Set<string>>
-  const usedSymbolsByFile = new Map();
-  const markSymbolUsed = (file, name) => {
-    let set = usedSymbolsByFile.get(file);
-    if (!set) {
-      set = new Set();
-      usedSymbolsByFile.set(file, set);
-    }
-    set.add(name);
-  };
+  const prodUsage = propagateSymbolUsage({
+    importSourceFiles: reachableFiles,
+    barrelFiles: reachableFiles,
+    surfaces,
+    workspacePackages,
+    knownFilesSet,
+    initialWildcardAll: protectedFiles,
+  });
 
-  // Propagate wildcard usage through `export * from` starting from protected entrypoints,
-  // and propagate named re-exports from protected entrypoints.
-  const propagateQueue = [...wildcardUsedFiles];
-  const visitedWildcard = new Set();
-  while (propagateQueue.length > 0) {
-    const current = propagateQueue.shift();
-    if (visitedWildcard.has(current)) continue;
-    visitedWildcard.add(current);
-    const surface = surfaces.get(current);
-    if (!surface) continue;
-    for (const reExp of surface.reExports) {
-      const target = resolveImportSpecifier(current, reExp.specifier, workspacePackages, knownFilesSet);
-      if (!target) continue;
-      if (reExp.star) {
-        wildcardUsedFiles.add(target);
-        if (!visitedWildcard.has(target)) propagateQueue.push(target);
-      } else {
-        for (const origName of reExp.names.values()) {
-          markSymbolUsed(target, origName);
-        }
-      }
-    }
-  }
+  // 3. Test-only usage pass so exports imported directly by unit tests are reported separately
+  const testUsage = normTestFiles.length > 0
+    ? propagateSymbolUsage({
+      importSourceFiles: normTestFiles,
+      barrelFiles: prodKnownFiles,
+      surfaces,
+      workspacePackages,
+      knownFilesSet,
+      initialWildcardAll: new Set(),
+    })
+    : {
+      wildcardAllUsedFiles: new Set(),
+      wildcardNamedUsedFiles: new Set(),
+      usedSymbolsByFile: new Map(),
+    };
 
-  // Record direct imports from all reachable files (including external consumers, tui, scripts, apps)
-  for (const file of reachableFiles) {
-    const surface = surfaces.get(file);
-    if (!surface) continue;
-    for (const imp of surface.imports) {
-      const target = resolveImportSpecifier(file, imp.specifier, workspacePackages, knownFilesSet);
-      if (!target) continue;
-      if (imp.namespaceImport) {
-        wildcardUsedFiles.add(target);
-      } else {
-        for (const name of imp.importedNames) {
-          markSymbolUsed(target, name);
-        }
-      }
-    }
-  }
-
-  // Fixed-point propagation through internal barrel re-exports (`export { a } from` / `export * from`)
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const file of reachableFiles) {
-      const surface = surfaces.get(file);
-      if (!surface || surface.reExports.length === 0) continue;
-      const fileWildcard = wildcardUsedFiles.has(file);
-      const fileUsedNames = usedSymbolsByFile.get(file);
-
-      for (const reExp of surface.reExports) {
-        const target = resolveImportSpecifier(file, reExp.specifier, workspacePackages, knownFilesSet);
-        if (!target) continue;
-
-        if (reExp.star) {
-          if (fileWildcard) {
-            if (!wildcardUsedFiles.has(target)) {
-              wildcardUsedFiles.add(target);
-              changed = true;
-            }
-          } else if (reExp.starAs && fileUsedNames?.has(reExp.starAs)) {
-            if (!wildcardUsedFiles.has(target)) {
-              wildcardUsedFiles.add(target);
-              changed = true;
-            }
-          } else if (fileUsedNames) {
-            for (const name of fileUsedNames) {
-              const targetSet = usedSymbolsByFile.get(target);
-              if (!targetSet || !targetSet.has(name)) {
-                markSymbolUsed(target, name);
-                changed = true;
-              }
-            }
-          }
-        } else {
-          for (const [exportedName, origName] of reExp.names.entries()) {
-            if (fileWildcard || fileUsedNames?.has(exportedName)) {
-              const targetSet = usedSymbolsByFile.get(target);
-              if (!targetSet || !targetSet.has(origName)) {
-                markSymbolUsed(target, origName);
-                changed = true;
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-
-  // Collect unused internal exports (excluding protected contracts & protocol legacy types/schemas)
+  // Collect unused internal exports vs test-only exports (excluding protected contracts & protocol legacy types/schemas)
   const unusedInternalExports = [];
+  const testOnlyExports = [];
   for (const file of [...inScopeSet].sort(compareStrings)) {
-    if (protectedFiles.has(file) || wildcardUsedFiles.has(file)) continue;
+    if (protectedFiles.has(file) || prodUsage.wildcardAllUsedFiles.has(file)) continue;
     const surface = surfaces.get(file);
     if (!surface) continue;
-    const usedSet = usedSymbolsByFile.get(file) ?? new Set();
+    const prodUsedSet = prodUsage.usedSymbolsByFile.get(file) ?? new Set();
+    const prodWildcardNamed = prodUsage.wildcardNamedUsedFiles.has(file);
+
+    const testUsedSet = testUsage.usedSymbolsByFile.get(file) ?? new Set();
+    const testWildcardAll = testUsage.wildcardAllUsedFiles.has(file);
+    const testWildcardNamed = testWildcardAll || testUsage.wildcardNamedUsedFiles.has(file);
 
     // Protected contract boundary: legacy/backward-compatibility types & schemas in packages/protocol
     const isProtocolPackage = file.startsWith('packages/protocol/src/');
 
     for (const exp of [...surface.declaredExports.values()].sort((a, b) => a.line - b.line || compareStrings(a.name, b.name))) {
-      if (usedSet.has(exp.name)) continue;
+      if (prodUsedSet.has(exp.name)) continue;
+      if (exp.name !== 'default' && prodWildcardNamed) continue;
       if (isProtocolPackage && (exp.kind === 'type' || exp.kind === 'interface' || /schema/i.test(exp.name))) {
         continue;
       }
-      unusedInternalExports.push({
+
+      const item = {
         file,
         symbol: exp.name,
         kind: exp.kind,
         line: exp.line,
-      });
+      };
+      const usedByTest = testUsedSet.has(exp.name)
+        || (exp.name === 'default' ? testWildcardAll : testWildcardNamed);
+      if (usedByTest) {
+        testOnlyExports.push(item);
+      } else {
+        unusedInternalExports.push(item);
+      }
     }
   }
 
   return {
     unusedSourceFiles,
     unusedInternalExports,
+    testOnlyExports,
     reachableFilesCount: reachableFiles.size,
     entrypointCount: entrypointFiles.size,
   };
@@ -1159,6 +1378,26 @@ function resolveOxlintBin() {
   };
 }
 
+export function normalizeOxlintFilename(filename, repoRoot) {
+  if (!filename) return '';
+  const normFile = String(filename).replace(/\\/g, '/');
+  const normRoot = String(repoRoot).replace(/\\/g, '/').replace(/\/+$/, '');
+  const isAbsolute = normFile.startsWith('/') || /^[A-Za-z]:\//.test(normFile);
+  if (!isAbsolute) {
+    return toPosixPath(normFile);
+  }
+  const cmpFile = /^[A-Za-z]:\//.test(normFile)
+    ? `${normFile[0].toLowerCase()}${normFile.slice(1)}`
+    : normFile;
+  const cmpRoot = /^[A-Za-z]:\//.test(normRoot)
+    ? `${normRoot[0].toLowerCase()}${normRoot.slice(1)}`
+    : normRoot;
+  if (cmpFile.startsWith(`${cmpRoot}/`)) {
+    return toPosixPath(normFile.slice(normRoot.length + 1));
+  }
+  return toPosixPath(normFile);
+}
+
 function runOxlint(repoRoot, inScopeSet) {
   const { binPath, version } = resolveOxlintBin();
   const existingRoots = IN_SCOPE_ROOTS.filter((dir) => existsSync(join(repoRoot, dir)));
@@ -1166,7 +1405,7 @@ function runOxlint(repoRoot, inScopeSet) {
     return { version, totalWarnings: 0, diagnostics: [], warningsByFile: [] };
   }
 
-  const args = [binPath, '--format', 'json', '-c', '.oxlintrc.json', ...existingRoots];
+  const args = [binPath, '--type-aware', '--format', 'json', '-c', '.oxlintrc.json', ...existingRoots];
   let stdout = '';
   try {
     stdout = execFileSync(process.execPath, args, {
@@ -1189,10 +1428,7 @@ function runOxlint(repoRoot, inScopeSet) {
   const byFile = new Map();
 
   for (const diag of rawDiagnostics) {
-    const rawFile = diag.filename ? toPosixPath(diag.filename) : '';
-    const relFile = rawFile.startsWith(toPosixPath(repoRoot))
-      ? toPosixPath(relative(repoRoot, diag.filename))
-      : rawFile;
+    const relFile = normalizeOxlintFilename(diag.filename, repoRoot);
     if (!inScopeSet.has(relFile)) continue;
 
     const line = diag.labels?.[0]?.span?.line ?? 0;
@@ -1214,9 +1450,26 @@ function runOxlint(repoRoot, inScopeSet) {
     fileStat.rules[entry.code] = (fileStat.rules[entry.code] ?? 0) + 1;
   }
 
-  const warningsByFile = [...byFile.values()].sort(
-    (a, b) => b.warnings - a.warnings || compareStrings(a.file, b.file),
-  );
+  filtered.sort((a, b) => (
+    compareStrings(a.file, b.file)
+    || a.line - b.line
+    || compareStrings(a.code, b.code)
+    || compareStrings(a.message, b.message)
+  ));
+
+  const warningsByFile = [...byFile.values()]
+    .map((stat) => {
+      const sortedRules = {};
+      for (const ruleKey of Object.keys(stat.rules).sort(compareStrings)) {
+        sortedRules[ruleKey] = stat.rules[ruleKey];
+      }
+      return {
+        file: stat.file,
+        warnings: stat.warnings,
+        rules: sortedRules,
+      };
+    })
+    .sort((a, b) => b.warnings - a.warnings || compareStrings(a.file, b.file));
 
   return {
     version,
@@ -1227,10 +1480,17 @@ function runOxlint(repoRoot, inScopeSet) {
 }
 
 function readGitMetadata(repoRoot) {
+  const sanitizedEnv = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (!key.startsWith('GIT_')) {
+      sanitizedEnv[key] = value;
+    }
+  }
   const tryGit = (args) => {
     try {
       return execFileSync('git', args, {
         cwd: repoRoot,
+        env: sanitizedEnv,
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'ignore'],
       }).trim();
@@ -1250,9 +1510,10 @@ export function runCodeHealthAnalysis(repoRoot = DEFAULT_ROOT) {
   const inScopeFiles = collectInScopeFiles(repoRoot);
   const inScopeSet = new Set(inScopeFiles);
   const externalFiles = collectExternalConsumerFiles(repoRoot, inScopeSet);
+  const testFiles = collectTestFiles(repoRoot);
 
   const fileContents = new Map();
-  for (const rel of [...inScopeFiles, ...externalFiles]) {
+  for (const rel of [...new Set([...inScopeFiles, ...externalFiles, ...testFiles])]) {
     fileContents.set(rel, readFileSync(join(repoRoot, rel), 'utf8'));
   }
 
@@ -1263,6 +1524,7 @@ export function runCodeHealthAnalysis(repoRoot = DEFAULT_ROOT) {
   const graph = analyzeWorkspaceGraph({
     inScopeFiles,
     externalFiles,
+    testFiles,
     fileContents,
     workspacePackages,
     entrypointFiles,
@@ -1348,6 +1610,8 @@ export function runCodeHealthAnalysis(repoRoot = DEFAULT_ROOT) {
       branch: git.branch,
       inScopeFileCount: inScopeFiles.length,
       externalConsumerFileCount: externalFiles.length,
+      testFileCount: testFiles.length,
+      testOnlyExportsCount: graph.testOnlyExports.length,
       entrypointCount: graph.entrypointCount,
       totalTokens: duplicates.totalTokens,
       duplicatedTokens: duplicates.duplicatedTokens,
@@ -1361,6 +1625,7 @@ export function runCodeHealthAnalysis(repoRoot = DEFAULT_ROOT) {
       oversizedFunctions: oversizedFns.slice(0, TOP_HOTSPOTS_LIMIT),
       duplicateBlocks: duplicates.blocks.slice(0, TOP_HOTSPOTS_LIMIT),
       unusedInternalExports: graph.unusedInternalExports.slice(0, TOP_HOTSPOTS_LIMIT),
+      testOnlyExports: graph.testOnlyExports.slice(0, TOP_HOTSPOTS_LIMIT),
       unusedSourceFiles: graph.unusedSourceFiles.slice(0, TOP_HOTSPOTS_LIMIT),
       typeEscapeHatches: escapeHatchFiles.slice(0, TOP_HOTSPOTS_LIMIT),
       oxlintWarningsByFile: oxlint.warningsByFile.slice(0, TOP_HOTSPOTS_LIMIT),
@@ -1375,7 +1640,7 @@ function formatSummary(report) {
   const { metadata, metrics, hotspots } = report;
 
   lines.push('=== Static Code Health Baseline ===');
-  lines.push(`Commit: ${metadata.commit} (${metadata.branch}) | In-scope files: ${metadata.inScopeFileCount} | Tokens: ${metadata.totalTokens}`);
+  lines.push(`Commit: ${metadata.commit} (${metadata.branch}) | In-scope files: ${metadata.inScopeFileCount} | Tokens: ${metadata.totalTokens} | Test-only exports: ${metadata.testOnlyExportsCount}`);
   lines.push('');
   lines.push('Metric                       | Value');
   lines.push('-----------------------------+---------');
@@ -1409,7 +1674,10 @@ function formatSummary(report) {
     const more = item.locations.length > 3 ? ` (+${item.locations.length - 3} more)` : '';
     return `${item.tokens} tokens x${item.occurrences} — ${locs}${more}`;
   });
-  printSection('Unused Internal Exports', hotspots.unusedInternalExports, (item) => (
+  printSection('Unused Internal Exports (excluding test-only)', hotspots.unusedInternalExports, (item) => (
+    `${item.file}:${item.line} ${item.symbol} (${item.kind})`
+  ));
+  printSection('Test-Only Exports (imported by unit tests only)', hotspots.testOnlyExports, (item) => (
     `${item.file}:${item.line} ${item.symbol} (${item.kind})`
   ));
   printSection('Unused Source Files', hotspots.unusedSourceFiles, (item) => item);
