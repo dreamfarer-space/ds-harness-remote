@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, open, realpath, symlink, writeFile, rm } from 'node:fs/promises'
+import { chmod, lstat, mkdir, mkdtemp, open, readdir, realpath, rename, symlink, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -22,6 +22,7 @@ import {
   type WorkspaceStatsLike,
 } from '../src/codex-workspace-bridge.js'
 import { AcpRemoteGateway } from '../src/acp/gateway.js'
+import { HarnessRemoteBridge } from '../src/harness-remote-bridge.js'
 import type { SafeLogger } from '../src/logging.js'
 
 const signal = new AbortController().signal
@@ -1266,6 +1267,415 @@ describe('workspaceFiles/list bounded concurrent lstat, abort control, and deter
       while (heldPermits.length > 0) heldPermits.pop()!.release()
       await codexBridge.closeAll()
       await gateway.close()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('re-verifies containment and identity after queuing and during child stat on a real filesystem (target/ancestor replaced with external symlink/junction)', async () => {
+    const base = await mkdtemp(join(tmpdir(), 'dsh-queued-reverify-'))
+    const root = await realpath(base)
+    const outsideBase = await mkdtemp(join(tmpdir(), 'dsh-queued-outside-'))
+    const outside = await realpath(outsideBase)
+    const linkType = process.platform === 'win32' ? 'junction' : undefined
+
+    try {
+      // Case 1: Target directory replaced with external symlink/junction while queued before readdir (CodeX scope).
+      const subDir = join(root, 'sub')
+      await mkdir(subDir)
+      await writeFile(join(subDir, 'inside.txt'), 'in')
+      await writeFile(join(outside, 'secret.txt'), 'top-secret-outside-data')
+
+      const limiter1 = new WorkspaceMetadataIoLimiter(2, 1)
+      const p1 = await limiter1.acquire()
+      const p2 = await limiter1.acquire()
+      const readDirSpy1 = vi.fn((dir: string, options: { withFileTypes: true }) => readdir(dir, options))
+      const codexBridge = new CodexWorkspaceBridge(async () => root, () => true, undefined, undefined, {
+        limiter: limiter1,
+        readDir: readDirSpy1,
+      })
+
+      try {
+        const listCall = codexBridge.call('workspaceFiles/list', { args: { workspaceFileScopeId: 'codex:one', path: 'sub' } }, signal)
+        await vi.waitFor(() => expect(limiter1.queuedCount).toBe(1))
+
+        await rename(subDir, join(root, 'sub-moved'))
+        await symlink(outside, subDir, linkType)
+        p1.release()
+        p2.release()
+
+        await expect(listCall).rejects.toMatchObject({
+          code: 'CODEX_WORKSPACE_PATH_DENIED',
+          details: { reason: 'symlink' },
+        })
+        expect(readDirSpy1).not.toHaveBeenCalled()
+        expect(limiter1.activeCount).toBe(0)
+        expect(limiter1.queuedCount).toBe(0)
+      } finally {
+        p1.release()
+        p2.release()
+        await codexBridge.closeAll()
+      }
+
+      // Case 2: Ancestor directory replaced with external symlink/junction while queued before readdir (ACP scope).
+      const ancestorDir = join(root, 'a')
+      const nestedDir = join(ancestorDir, 'b')
+      await mkdir(nestedDir, { recursive: true })
+      await writeFile(join(nestedDir, 'inside.txt'), 'in')
+      await mkdir(join(outside, 'b'), { recursive: true })
+      await writeFile(join(outside, 'b', 'secret-nested.txt'), 'nested-secret')
+
+      const limiter2 = new WorkspaceMetadataIoLimiter(2, 1)
+      const q1 = await limiter2.acquire()
+      const q2 = await limiter2.acquire()
+      const readDirSpy2 = vi.fn((dir: string, options: { withFileTypes: true }) => readdir(dir, options))
+      const acpBridge = createAcpWorkspaceBridge(async () => root, {
+        limiter: limiter2,
+        readDir: readDirSpy2,
+      })
+
+      try {
+        const listCall = acpBridge.call('workspaceFiles/list', { args: { workspaceFileScopeId: 'acp:one', path: 'a/b' } }, signal)
+        await vi.waitFor(() => expect(limiter2.queuedCount).toBe(1))
+
+        await rename(ancestorDir, join(root, 'a-moved'))
+        await symlink(outside, ancestorDir, linkType)
+        q1.release()
+        q2.release()
+
+        await expect(listCall).rejects.toMatchObject({
+          code: 'ACP_WORKSPACE_PATH_DENIED',
+          details: { reason: 'symlink' },
+        })
+        expect(readDirSpy2).not.toHaveBeenCalled()
+        expect(limiter2.activeCount).toBe(0)
+        expect(limiter2.queuedCount).toBe(0)
+      } finally {
+        q1.release()
+        q2.release()
+        await acpBridge.closeAll()
+      }
+
+      // Case 3: Parent directory replaced while a child lstat worker is queued -> queued wakeup re-verifies before lstat and never stats outside child.
+      const childRaceDir = join(root, 'child-race')
+      await mkdir(childRaceDir)
+      await writeFile(join(childRaceDir, 'alpha.txt'), 'a')
+      await writeFile(join(childRaceDir, 'beta.txt'), 'b')
+      await writeFile(join(outside, 'alpha.txt'), 'outside-alpha-12345')
+      await writeFile(join(outside, 'beta.txt'), 'outside-beta-67890')
+
+      const limiter3 = new WorkspaceMetadataIoLimiter(1, 1)
+      const firstStatStarted = deferred<void>()
+      const firstStatGate = deferred<void>()
+      const stattedPaths: string[] = []
+      const childRaceBridge = new CodexWorkspaceBridge(async () => root, () => true, undefined, undefined, {
+        limiter: limiter3,
+        statEntry: async entryPath => {
+          stattedPaths.push(entryPath)
+          if (stattedPaths.length === 1) {
+            firstStatStarted.resolve()
+            await firstStatGate.promise
+          }
+          return lstat(entryPath)
+        },
+      })
+      let blockerPermit: { release(): void } | undefined
+      try {
+        const listCall = childRaceBridge.call('workspaceFiles/list', { args: { workspaceFileScopeId: 'codex:one', path: 'child-race' } }, signal)
+        await firstStatStarted.promise
+        // Queue our blocker behind the first child lstat so it grabs the sole permit next, forcing the 2nd child lstat to queue.
+        const blockerAcquire = limiter3.acquire()
+        firstStatGate.resolve()
+        blockerPermit = await blockerAcquire
+        await vi.waitFor(() => expect(limiter3.queuedCount).toBe(1))
+
+        await rename(childRaceDir, join(root, 'child-race-moved'))
+        await symlink(outside, childRaceDir, linkType)
+        blockerPermit.release()
+        blockerPermit = undefined
+
+        await expect(listCall).rejects.toMatchObject({
+          code: 'CODEX_WORKSPACE_PATH_DENIED',
+          details: { reason: 'symlink' },
+        })
+        expect(stattedPaths).toHaveLength(1)
+        expect(limiter3.activeCount).toBe(0)
+        expect(limiter3.queuedCount).toBe(0)
+      } finally {
+        firstStatGate.resolve()
+        blockerPermit?.release()
+        await childRaceBridge.closeAll()
+      }
+
+      // Case 4: Parent directory replaced during non-queued child lstat -> final budgeted pre-return fail-closed check rejects and returns no metadata.
+      const preReturnDir = join(root, 'pre-return')
+      await mkdir(preReturnDir)
+      await writeFile(join(preReturnDir, 'only.txt'), 'inside')
+      const limiter4 = new WorkspaceMetadataIoLimiter(4, 2)
+      const preReturnBridge = new CodexWorkspaceBridge(async () => root, () => true, undefined, undefined, {
+        limiter: limiter4,
+        statEntry: async entryPath => {
+          const info = await lstat(entryPath)
+          await rename(preReturnDir, join(root, 'pre-return-moved'))
+          await symlink(outside, preReturnDir, linkType)
+          return info
+        },
+      })
+      try {
+        await expect(
+          preReturnBridge.call('workspaceFiles/list', { args: { workspaceFileScopeId: 'codex:one', path: 'pre-return' } }, signal),
+        ).rejects.toMatchObject({
+          code: 'CODEX_WORKSPACE_PATH_DENIED',
+          details: { reason: 'symlink' },
+        })
+        expect(limiter4.activeCount).toBe(0)
+        expect(limiter4.queuedCount).toBe(0)
+      } finally {
+        await preReturnBridge.closeAll()
+      }
+    } finally {
+      await rm(base, { recursive: true, force: true })
+      await rm(outsideBase, { recursive: true, force: true })
+    }
+  })
+
+  it.runIf(process.platform === 'win32')('rejects queued workspaceFiles/list when target or ancestor is replaced with a Windows NTFS junction', async () => {
+    const base = await mkdtemp(join(tmpdir(), 'dsh-win-junction-queue-'))
+    const root = await realpath(base)
+    const outsideBase = await mkdtemp(join(tmpdir(), 'dsh-win-junction-outside-'))
+    const outside = await realpath(outsideBase)
+
+    try {
+      const targetDir = join(root, 'jtarget')
+      await mkdir(targetDir)
+      await writeFile(join(targetDir, 'inside.txt'), 'ok')
+      await writeFile(join(outside, 'outside-secret.txt'), 'secret')
+
+      const limiter = new WorkspaceMetadataIoLimiter(1, 1)
+      const held = await limiter.acquire()
+      const readDirSpy = vi.fn((dir: string, options: { withFileTypes: true }) => readdir(dir, options))
+      const bridge = new CodexWorkspaceBridge(async () => root, () => true, undefined, undefined, {
+        limiter,
+        readDir: readDirSpy,
+      })
+
+      try {
+        const listCall = bridge.call('workspaceFiles/list', { args: { workspaceFileScopeId: 'codex:win', path: 'jtarget' } }, signal)
+        await vi.waitFor(() => expect(limiter.queuedCount).toBe(1))
+        await rename(targetDir, join(root, 'jtarget-moved'))
+        await symlink(outside, targetDir, 'junction')
+        held.release()
+
+        await expect(listCall).rejects.toMatchObject({
+          code: 'CODEX_WORKSPACE_PATH_DENIED',
+          details: { reason: 'symlink' },
+        })
+        expect(readDirSpy).not.toHaveBeenCalled()
+        expect(limiter.activeCount).toBe(0)
+        expect(limiter.queuedCount).toBe(0)
+      } finally {
+        held.release()
+        await bridge.closeAll()
+      }
+    } finally {
+      await rm(base, { recursive: true, force: true })
+      await rm(outsideBase, { recursive: true, force: true })
+    }
+  })
+
+  it('cancels queued workspaceFiles/list on real AcpRemoteGateway dropPeer without affecting live peer connections', async () => {
+    const root1 = await mkdtemp(join(tmpdir(), 'dsh-acp-drop-1-'))
+    const root2 = await mkdtemp(join(tmpdir(), 'dsh-acp-drop-2-'))
+    const cwd1 = await realpath(root1)
+    const cwd2 = await realpath(root2)
+    await writeFile(join(cwd1, 'dropped.txt'), 'peer1')
+    await writeFile(join(cwd2, 'alive.txt'), 'peer2-ok')
+
+    const noopLogger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } as unknown as SafeLogger
+    let nextNativeId = 0
+    const acpClient = {
+      start: async () => {},
+      isReady: () => true,
+      call: async () => ({ sessionId: `native-${++nextNativeId}` }),
+      respond: async () => {},
+      respondError: async () => {},
+      onInbound: () => () => {},
+      onUnavailable: () => () => {},
+      close: async () => {},
+    }
+    const gateway = new AcpRemoteGateway(
+      { enabled: true, backends: [{ id: 'cursor', enabled: true, command: 'cursor', args: [] }] },
+      noopLogger,
+      () => acpClient,
+      undefined,
+      () => true,
+    )
+    const heldPermits: Array<{ release(): void }> = []
+
+    try {
+      await gateway.start()
+      const peer1 = gateway.createPeer({ connectionId: 'conn-drop', peerDeviceId: 'dev-1' }, async () => {})!
+      const peer2 = gateway.createPeer({ connectionId: 'conn-live', peerDeviceId: 'dev-2' }, async () => {})!
+      await peer1.call({ method: 'session/new', params: { backend: 'cursor', cwd: cwd1 } })
+      await peer2.call({ method: 'session/new', params: { backend: 'cursor', cwd: cwd2 } })
+
+      // Saturate the real Host-shared DEFAULT_HOST_METADATA_IO_LIMITER.
+      for (let i = 0; i < DEFAULT_HOST_METADATA_IO_LIMITER.capacity; i++) {
+        heldPermits.push(await DEFAULT_HOST_METADATA_IO_LIMITER.acquire())
+      }
+      expect(DEFAULT_HOST_METADATA_IO_LIMITER.activeCount).toBe(HOST_METADATA_IO_CONCURRENCY)
+
+      const droppedCall = peer1.call({
+        method: 'dsh/toolCall',
+        params: { backend: 'cursor', sessionId: 'native-1', endpoint: 'workspaceFiles/list', args: { workspaceFileScopeId: 'cursor:native-1', path: '.' } },
+      })
+      const liveCall = peer2.call({
+        method: 'dsh/toolCall',
+        params: { backend: 'cursor', sessionId: 'native-2', endpoint: 'workspaceFiles/list', args: { workspaceFileScopeId: 'cursor:native-2', path: '.' } },
+      })
+
+      await vi.waitFor(() => expect(DEFAULT_HOST_METADATA_IO_LIMITER.queuedCount).toBe(2))
+
+      // Drop peer1 while limiter is still completely saturated -> peer1's queued waiter is evicted immediately with 0 new I/O.
+      gateway.dropPeer('conn-drop')
+      await expect(droppedCall).rejects.toMatchObject({
+        code: 'ACP_WORKSPACE_UNAVAILABLE',
+        details: { reason: 'connection-closed' },
+      })
+      expect(DEFAULT_HOST_METADATA_IO_LIMITER.queuedCount).toBe(1)
+      expect(DEFAULT_HOST_METADATA_IO_LIMITER.activeCount).toBe(HOST_METADATA_IO_CONCURRENCY)
+
+      // Release held permits -> live peer2 completes normally and limiter returns to idle.
+      while (heldPermits.length > 0) heldPermits.pop()!.release()
+      const liveResult = await liveCall
+      expect(liveResult).toMatchObject({
+        path: '.',
+        truncated: false,
+        entries: [{ name: 'alive.txt', type: 'file', size: 8 }],
+      })
+      expect(DEFAULT_HOST_METADATA_IO_LIMITER.activeCount).toBe(0)
+      expect(DEFAULT_HOST_METADATA_IO_LIMITER.queuedCount).toBe(0)
+    } finally {
+      while (heldPermits.length > 0) heldPermits.pop()!.release()
+      await gateway.close()
+      await rm(root1, { recursive: true, force: true })
+      await rm(root2, { recursive: true, force: true })
+    }
+  })
+
+  it('cancels queued CodeX workspaceFiles/list on real HarnessRemoteBridge.closeAll while retaining in-flight permits until settle and preserving retained terminals', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-codex-close-'))
+    const cwd = await realpath(root)
+    await writeFile(join(cwd, 'codex.txt'), 'ok')
+
+    const sharedState = state()
+    const provider = fakeSpawner()
+    const limiter = new WorkspaceMetadataIoLimiter(2, 1)
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason) }
+    process.on('unhandledRejection', onUnhandled)
+
+    const inFlightStarted = deferred<void>()
+    const inFlightGate = deferred<WorkspaceDirentLike[]>()
+    let peer1ReadDirCount = 0
+    const peer1ReadDirSpy = vi.fn(async () => {
+      peer1ReadDirCount += 1
+      if (peer1ReadDirCount === 1) {
+        inFlightStarted.resolve()
+        return await inFlightGate.promise
+      }
+      return [fakeDirent('must-not-run.txt', 'file')]
+    })
+    const peer1StatSpy = vi.fn(async () => fakeStats('file', 1))
+
+    const codexPeer1 = new CodexWorkspaceBridge(async () => cwd, () => true, sharedState, provider.spawn, {
+      limiter,
+      readDir: peer1ReadDirSpy,
+      statEntry: peer1StatSpy,
+    })
+    const codexPeer2 = new CodexWorkspaceBridge(async () => cwd, () => true, sharedState, provider.spawn, {
+      limiter,
+    })
+    const harnessPeer1 = new HarnessRemoteBridge(
+      { supportsCarrier: true, call: async () => ({ ok: true, value: {} }) } as never,
+      async () => undefined,
+      undefined,
+      undefined,
+      undefined,
+      codexPeer1,
+    )
+    const harnessPeer2 = new HarnessRemoteBridge(
+      { supportsCarrier: true, call: async () => ({ ok: true, value: {} }) } as never,
+      async () => undefined,
+      undefined,
+      undefined,
+      undefined,
+      codexPeer2,
+    )
+    let blockerPermit: { release(): void } | undefined
+
+    try {
+      // Create a Host-owned terminal on peer1 to confirm closeAll still retains it.
+      await codexPeer1.call('terminal/create', { args: { agentId: 'codex:one', request: { id: 't-keep', cols: 80, rows: 24 } } }, signal)
+      expect(provider.latest()).toBeDefined()
+
+      // Hold 1 permit + start 1 in-flight readDir on peer1 -> limiter saturated (2/2).
+      blockerPermit = await limiter.acquire()
+      const inFlightCall = harnessPeer1.call({
+        endpoint: 'workspaceFiles/list',
+        payload: { args: { workspaceFileScopeId: 'codex:one', path: '.' } },
+      })
+      await inFlightStarted.promise
+      expect(limiter.activeCount).toBe(2)
+
+      // Queue a second list on peer1 AND a list on live peer2.
+      const queuedPeer1Call = harnessPeer1.call({
+        endpoint: 'workspaceFiles/list',
+        payload: { args: { workspaceFileScopeId: 'codex:one', path: '.' } },
+      })
+      const queuedPeer2Call = harnessPeer2.call({
+        endpoint: 'workspaceFiles/list',
+        payload: { args: { workspaceFileScopeId: 'codex:two', path: '.' } },
+      })
+      await vi.waitFor(() => expect(limiter.queuedCount).toBe(2))
+
+      // Real CodeX disconnect path: HarnessRemoteBridge.closeAll() -> CodexWorkspaceBridge.closeAll().
+      await harnessPeer1.closeAll()
+
+      // Both peer1 requests fail immediately, queued peer1 waiter is evicted, in-flight permit stays held until settle, and terminal is retained.
+      await expect(inFlightCall).rejects.toMatchObject({
+        code: 'CODEX_WORKSPACE_UNAVAILABLE',
+        details: { reason: 'connection-closed' },
+      })
+      await expect(queuedPeer1Call).rejects.toMatchObject({
+        code: 'CODEX_WORKSPACE_UNAVAILABLE',
+        details: { reason: 'connection-closed' },
+      })
+      expect(limiter.queuedCount).toBe(1)
+      expect(limiter.activeCount).toBe(2)
+      const retained = await codexPeer2.open('terminal/retain', { args: { sessionId: 'codex:one', id: 't-keep' } }, signal)
+      await expect(frame(retained)).resolves.toEqual({ type: 'retained' })
+
+      // Release blocker + settle late in-flight readDir -> peer2 completes normally, peer1 dispatches 0 new I/O, and all permits return cleanly.
+      blockerPermit.release()
+      blockerPermit = undefined
+      const peer2Result = await queuedPeer2Call
+      expect(peer2Result).toEqual({
+        ok: true,
+        value: { path: '.', truncated: false, entries: [{ name: 'codex.txt', type: 'file', size: 2 }] },
+      })
+
+      inFlightGate.reject(Object.assign(new Error('late disconnected I/O'), { code: 'EIO' }))
+      await vi.waitFor(() => expect(limiter.activeCount).toBe(0))
+      expect(limiter.queuedCount).toBe(0)
+      expect(peer1ReadDirSpy).toHaveBeenCalledTimes(1)
+      expect(peer1StatSpy).not.toHaveBeenCalled()
+      expect(unhandled).toEqual([])
+    } finally {
+      inFlightGate.resolve([])
+      blockerPermit?.release()
+      await harnessPeer1.closeAll()
+      await harnessPeer2.closeAll()
+      process.off('unhandledRejection', onUnhandled)
       await rm(root, { recursive: true, force: true })
     }
   })

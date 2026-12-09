@@ -109326,7 +109326,7 @@ var WorkspaceMetadataIoLimiter = class {
     }
     if (this.active < this.capacity) {
       this.active += 1;
-      return Promise.resolve(this.createPermit());
+      return Promise.resolve(this.createPermit(false));
     }
     return new Promise((resolve13, reject) => {
       const waiter = {
@@ -109349,9 +109349,10 @@ var WorkspaceMetadataIoLimiter = class {
       this.waiters.push(waiter);
     });
   }
-  createPermit() {
+  createPermit(queued) {
     let released = false;
     return {
+      queued,
       release: () => {
         if (released) return;
         released = true;
@@ -109372,7 +109373,7 @@ var WorkspaceMetadataIoLimiter = class {
         continue;
       }
       next.settled = true;
-      next.resolve(this.createPermit());
+      next.resolve(this.createPermit(true));
       return;
     }
     this.active = Math.max(0, this.active - 1);
@@ -109399,6 +109400,7 @@ function runWithMetadataPermit(permit, operation) {
 async function listWorkspaceDirectory(target3, signal, ops) {
   const readDir = ops?.readDir ?? ((dir, options) => readdir4(dir, options));
   const statEntry = ops?.statEntry ?? ((entryPath) => lstat6(entryPath));
+  const verifyTarget = ops?.verifyTarget;
   const limiter = ops?.limiter ?? DEFAULT_HOST_METADATA_IO_LIMITER;
   const rawConcurrency = ops?.concurrency ?? LIST_LSTAT_CONCURRENCY;
   const requestedConcurrency = Number.isFinite(rawConcurrency) ? Math.max(1, Math.floor(rawConcurrency)) : LIST_LSTAT_CONCURRENCY;
@@ -109428,104 +109430,136 @@ async function listWorkspaceDirectory(target3, signal, ops) {
       readDirPermit.release();
       throw signal.reason;
     }
-    const entries = await runWithMetadataPermit(readDirPermit, () => readDir(target3, { withFileTypes: true }));
+    const entries = await runWithMetadataPermit(readDirPermit, async () => {
+      if (verifyTarget) {
+        await verifyTarget();
+        if (aborted2 || signal.aborted) throw signal.reason;
+      }
+      return readDir(target3, { withFileTypes: true });
+    });
     if (aborted2 || signal.aborted) throw signal.reason;
     const slice = entries.slice(0, MAX_LIST_ENTRIES);
     const truncated = entries.length > MAX_LIST_ENTRIES;
-    if (slice.length === 0) return { entries: [], truncated };
     const slots = new Array(slice.length);
-    const settled = new Uint8Array(slice.length);
-    let nextIndex = 0;
-    let firstUnsettled = 0;
-    let earliestErrorIndex = Number.POSITIVE_INFINITY;
-    let earliestError = void 0;
-    const workerCount = Math.min(concurrency, slice.length);
-    const workerAbortController = new AbortController();
-    const abortWorkers = () => {
-      if (!workerAbortController.signal.aborted) {
-        workerAbortController.abort(signal.aborted ? signal.reason : void 0);
-      }
-    };
-    const onRequestAbort = () => abortWorkers();
-    if (requestAbortController.signal.aborted) {
-      abortWorkers();
-    } else {
-      requestAbortController.signal.addEventListener("abort", onRequestAbort, { once: true });
-    }
-    try {
-      await new Promise((resolve13, reject) => {
-        let finished = false;
-        const settleDone = (error62, hasError = false) => {
-          if (finished) return;
-          finished = true;
-          abortWorkers();
-          if (hasError) reject(error62);
-          else resolve13();
-        };
-        const worker = async () => {
-          while (true) {
-            if (aborted2 || signal.aborted || finished) return;
-            if (nextIndex >= slice.length || nextIndex >= earliestErrorIndex) {
-              abortWorkers();
-              return;
-            }
-            let permit;
-            try {
-              permit = await limiter.acquire(workerAbortController.signal);
-            } catch {
-              return;
-            }
-            if (aborted2 || signal.aborted || finished || nextIndex >= slice.length || nextIndex >= earliestErrorIndex) {
-              permit.release();
-              if (nextIndex >= slice.length || nextIndex >= earliestErrorIndex) abortWorkers();
-              return;
-            }
-            const index = nextIndex++;
-            if (nextIndex >= slice.length || nextIndex >= earliestErrorIndex) {
-              abortWorkers();
-            }
-            const name2 = slice[index].name;
-            try {
-              const info = await runWithMetadataPermit(permit, () => statEntry(join11(target3, name2)));
-              if (aborted2 || signal.aborted || finished) return;
-              if (!info.isSymbolicLink()) {
-                slots[index] = {
-                  name: name2,
-                  type: info.isDirectory() ? "directory" : info.isFile() ? "file" : "other",
-                  ...info.isFile() ? { size: info.size } : {}
-                };
-              }
-            } catch (error62) {
-              if (aborted2 || signal.aborted || finished) return;
-              if (index < earliestErrorIndex) {
-                earliestErrorIndex = index;
-                earliestError = error62;
-                if (nextIndex >= earliestErrorIndex) abortWorkers();
-              }
-            }
-            settled[index] = 1;
-            while (firstUnsettled < slice.length && settled[firstUnsettled] === 1) {
-              firstUnsettled++;
-            }
-            if (firstUnsettled >= earliestErrorIndex) {
-              settleDone(earliestError, true);
-              return;
-            }
-            if (firstUnsettled === slice.length) {
-              settleDone();
-              return;
-            }
-          }
-        };
-        for (let i = 0; i < workerCount; i++) {
-          void worker();
+    if (slice.length > 0) {
+      const settled = new Uint8Array(slice.length);
+      let nextIndex = 0;
+      let firstUnsettled = 0;
+      let earliestErrorIndex = Number.POSITIVE_INFINITY;
+      let earliestError = void 0;
+      const workerCount = Math.min(concurrency, slice.length);
+      const workerAbortController = new AbortController();
+      const abortWorkers = () => {
+        if (!workerAbortController.signal.aborted) {
+          workerAbortController.abort(signal.aborted ? signal.reason : void 0);
         }
-      });
-    } finally {
-      requestAbortController.signal.removeEventListener("abort", onRequestAbort);
-      abortWorkers();
+      };
+      const onRequestAbort = () => abortWorkers();
+      if (requestAbortController.signal.aborted) {
+        abortWorkers();
+      } else {
+        requestAbortController.signal.addEventListener("abort", onRequestAbort, { once: true });
+      }
+      try {
+        await new Promise((resolve13, reject) => {
+          let finished = false;
+          const settleDone = (error62, hasError = false) => {
+            if (finished) return;
+            finished = true;
+            abortWorkers();
+            if (hasError) reject(error62);
+            else resolve13();
+          };
+          const worker = async () => {
+            while (true) {
+              if (aborted2 || signal.aborted || finished) return;
+              if (nextIndex >= slice.length || nextIndex >= earliestErrorIndex) {
+                abortWorkers();
+                return;
+              }
+              let permit;
+              try {
+                permit = await limiter.acquire(workerAbortController.signal);
+              } catch {
+                return;
+              }
+              if (aborted2 || signal.aborted || finished || nextIndex >= slice.length || nextIndex >= earliestErrorIndex) {
+                permit.release();
+                if (nextIndex >= slice.length || nextIndex >= earliestErrorIndex) abortWorkers();
+                return;
+              }
+              const index = nextIndex++;
+              if (nextIndex >= slice.length || nextIndex >= earliestErrorIndex) {
+                abortWorkers();
+              }
+              const name2 = slice[index].name;
+              let verificationFailed = false;
+              try {
+                const info = await runWithMetadataPermit(permit, async () => {
+                  if (verifyTarget && permit.queued) {
+                    try {
+                      await verifyTarget();
+                    } catch (verifyError) {
+                      verificationFailed = true;
+                      throw verifyError;
+                    }
+                    if (aborted2 || signal.aborted || finished) throw signal.reason;
+                  }
+                  return statEntry(join11(target3, name2));
+                });
+                if (aborted2 || signal.aborted || finished) return;
+                if (!info.isSymbolicLink()) {
+                  slots[index] = {
+                    name: name2,
+                    type: info.isDirectory() ? "directory" : info.isFile() ? "file" : "other",
+                    ...info.isFile() ? { size: info.size } : {}
+                  };
+                }
+              } catch (error62) {
+                if (aborted2 || signal.aborted || finished) return;
+                if (verificationFailed) {
+                  settleDone(error62, true);
+                  return;
+                }
+                if (index < earliestErrorIndex) {
+                  earliestErrorIndex = index;
+                  earliestError = error62;
+                  if (nextIndex >= earliestErrorIndex) abortWorkers();
+                }
+              }
+              settled[index] = 1;
+              while (firstUnsettled < slice.length && settled[firstUnsettled] === 1) {
+                firstUnsettled++;
+              }
+              if (firstUnsettled >= earliestErrorIndex) {
+                settleDone(earliestError, true);
+                return;
+              }
+              if (firstUnsettled === slice.length) {
+                settleDone();
+                return;
+              }
+            }
+          };
+          for (let i = 0; i < workerCount; i++) {
+            void worker();
+          }
+        });
+      } finally {
+        requestAbortController.signal.removeEventListener("abort", onRequestAbort);
+        abortWorkers();
+      }
     }
     if (aborted2 || signal.aborted) throw signal.reason;
+    if (verifyTarget) {
+      const finalVerifyPermit = await limiter.acquire(requestAbortController.signal);
+      if (aborted2 || signal.aborted) {
+        finalVerifyPermit.release();
+        throw signal.reason;
+      }
+      await runWithMetadataPermit(finalVerifyPermit, () => verifyTarget());
+      if (aborted2 || signal.aborted) throw signal.reason;
+    }
     const result = slots.filter((item) => item !== void 0);
     return { entries: result, truncated };
   })();
@@ -109565,6 +109599,32 @@ var AsyncQueue = class {
     return this;
   }
 };
+function linkAbortSignals(primary, secondary) {
+  const controller = new AbortController();
+  if (primary.aborted) {
+    controller.abort(primary.reason);
+    return { signal: controller.signal, cleanup: () => void 0 };
+  }
+  if (secondary.aborted) {
+    controller.abort(secondary.reason);
+    return { signal: controller.signal, cleanup: () => void 0 };
+  }
+  const onPrimary = () => {
+    cleanup();
+    if (!controller.signal.aborted) controller.abort(primary.reason);
+  };
+  const onSecondary = () => {
+    cleanup();
+    if (!controller.signal.aborted) controller.abort(secondary.reason);
+  };
+  const cleanup = () => {
+    primary.removeEventListener("abort", onPrimary);
+    secondary.removeEventListener("abort", onSecondary);
+  };
+  primary.addEventListener("abort", onPrimary, { once: true });
+  secondary.addEventListener("abort", onSecondary, { once: true });
+  return { signal: controller.signal, cleanup };
+}
 var WorkspaceBridge = class {
   constructor(resolveCwd, terminalEnabled, state2 = new WorkspaceBridgeState(), spawnTerminal = pipeTerminalSpawner(), scope3, listOptions) {
     this.resolveCwd = resolveCwd;
@@ -109576,6 +109636,7 @@ var WorkspaceBridge = class {
   }
   terminal;
   ownedSubscribers = /* @__PURE__ */ new Set();
+  closeController = new AbortController();
   isScope(value) {
     return this.scope.parse(value) !== void 0;
   }
@@ -109615,94 +109676,113 @@ var WorkspaceBridge = class {
     return void 0;
   }
   async closeAll() {
+    if (!this.closeController.signal.aborted) {
+      this.closeController.abort(this.scopeError("WORKSPACE_UNAVAILABLE", "The CodeX workspace connection is closed.", { reason: "connection-closed" }));
+    }
     this.terminal.closeAll();
     for (const queue of this.ownedSubscribers) queue.end();
     this.ownedSubscribers.clear();
   }
   async fileCall(endpoint, sessionId, args, signal) {
-    const root2 = await this.rootFor(sessionId, signal);
-    const path = typeof args.path === "string" ? args.path : ".";
-    signal.throwIfAborted();
-    const directory = endpoint === "workspaceFiles/list";
-    const temp = directory ? void 0 : await tmpFileRoot(path, root2);
-    const target3 = await this.safePath(temp?.root ?? root2, temp?.path ?? path, directory);
-    signal.throwIfAborted();
+    const { signal: effectiveSignal, cleanup } = linkAbortSignals(signal, this.closeController.signal);
     try {
-      if (endpoint === "workspaceFiles/list") {
-        const { entries, truncated } = await listWorkspaceDirectory(target3, signal, this.listOptions);
-        return { ok: true, value: { path, entries, truncated } };
-      }
-      const info = await lstat6(target3);
-      const absolutePath = target3;
-      const version2 = `${info.mtimeMs}:${info.size}`;
-      if (endpoint === "workspaceFiles/stat") {
-        return { ok: true, value: { absolutePath, version: version2, bytes: info.size } };
-      }
-      if (!info.isFile()) throw this.scopeError("WORKSPACE_PATH_DENIED", "The requested workspace path is not a regular file.", { reason: "not-regular-file" });
-      const binary = endpoint === "workspaceFiles/readBytes";
-      if (!binary && info.size > MAX_READ_BYTES) throw this.scopeError("WORKSPACE_TOO_LARGE", "The requested workspace file is too large.", { reason: "too-large" });
-      const offset2 = readOffset(args);
-      const limit = readLimit(args);
-      const start = binary ? offset2 : 0;
-      const capacity = binary ? Math.min(limit, Math.max(0, info.size - start)) : info.size + 1;
-      const file2 = await open6(target3, "r");
-      let bytes;
+      effectiveSignal.throwIfAborted();
+      const root2 = await this.rootFor(sessionId, effectiveSignal);
+      const path = typeof args.path === "string" ? args.path : ".";
+      effectiveSignal.throwIfAborted();
+      const directory = endpoint === "workspaceFiles/list";
+      const temp = directory ? void 0 : await tmpFileRoot(path, root2);
+      const verified = await this.safePathWithIdentity(temp?.root ?? root2, temp?.path ?? path, directory, effectiveSignal);
+      const target3 = verified.canonical;
+      effectiveSignal.throwIfAborted();
       try {
-        const current = await file2.stat();
-        if (!current.isFile() || current.dev !== info.dev || current.ino !== info.ino || current.size !== info.size || current.mtimeMs !== info.mtimeMs || current.ctimeMs !== info.ctimeMs) {
-          throw this.scopeError("WORKSPACE_CHANGED", "The workspace file changed while reading it. Retry the request.");
+        if (endpoint === "workspaceFiles/list") {
+          const baseVerify = () => this.verifyPathContainmentAndIdentity(root2, verified, true, effectiveSignal);
+          const customVerify = this.listOptions?.verifyTarget;
+          const listOptions = {
+            ...this.listOptions,
+            verifyTarget: customVerify ? async () => {
+              await baseVerify();
+              await customVerify();
+            } : baseVerify
+          };
+          const { entries, truncated } = await listWorkspaceDirectory(target3, effectiveSignal, listOptions);
+          return { ok: true, value: { path, entries, truncated } };
         }
-        const buffer3 = Buffer.allocUnsafe(capacity);
-        let length = 0;
-        while (length < buffer3.length) {
-          signal.throwIfAborted();
-          const read = await file2.read(buffer3, length, buffer3.length - length, start + length);
-          if (read.bytesRead === 0) break;
-          length += read.bytesRead;
+        const info = await lstat6(target3);
+        const absolutePath = target3;
+        const version2 = `${info.mtimeMs}:${info.size}`;
+        if (endpoint === "workspaceFiles/stat") {
+          return { ok: true, value: { absolutePath, version: version2, bytes: info.size } };
         }
-        if (!binary && length > MAX_READ_BYTES) throw this.scopeError("WORKSPACE_TOO_LARGE", "The requested workspace file is too large.", { reason: "too-large" });
-        const after = await file2.stat();
-        if (length !== (binary ? capacity : info.size) || after.size !== info.size || after.mtimeMs !== info.mtimeMs || after.ctimeMs !== info.ctimeMs) {
-          throw this.scopeError("WORKSPACE_CHANGED", "The workspace file changed while reading it. Retry the request.");
-        }
-        bytes = buffer3.subarray(0, length);
-      } finally {
-        await file2.close();
-      }
-      if (binary) {
-        return {
-          ok: true,
-          value: {
-            absolutePath,
-            version: version2,
-            bytes: info.size,
-            offset: offset2,
-            data: bytes.toString("base64"),
-            eof: offset2 + bytes.length >= info.size
+        if (!info.isFile()) throw this.scopeError("WORKSPACE_PATH_DENIED", "The requested workspace path is not a regular file.", { reason: "not-regular-file" });
+        const binary = endpoint === "workspaceFiles/readBytes";
+        if (!binary && info.size > MAX_READ_BYTES) throw this.scopeError("WORKSPACE_TOO_LARGE", "The requested workspace file is too large.", { reason: "too-large" });
+        const offset2 = readOffset(args);
+        const limit = readLimit(args);
+        const start = binary ? offset2 : 0;
+        const capacity = binary ? Math.min(limit, Math.max(0, info.size - start)) : info.size + 1;
+        const file2 = await open6(target3, "r");
+        let bytes;
+        try {
+          const current = await file2.stat();
+          if (!current.isFile() || current.dev !== info.dev || current.ino !== info.ino || current.size !== info.size || current.mtimeMs !== info.mtimeMs || current.ctimeMs !== info.ctimeMs) {
+            throw this.scopeError("WORKSPACE_CHANGED", "The workspace file changed while reading it. Retry the request.");
           }
-        };
-      }
-      const text = bytes.toString("utf8");
-      if (endpoint === "workspaceFiles/read") {
-        const lineOffset = Math.max(1, offset2);
-        let pageStart = 0;
-        let pageEnd = 0;
-        let lines = 0;
-        for (let line = 1; pageEnd < text.length && lines < limit; line++) {
-          const newline = text.indexOf("\n", pageEnd);
-          pageEnd = newline === -1 ? text.length : newline + 1;
-          if (line < lineOffset) pageStart = pageEnd;
-          else lines++;
+          const buffer3 = Buffer.allocUnsafe(capacity);
+          let length = 0;
+          while (length < buffer3.length) {
+            effectiveSignal.throwIfAborted();
+            const read = await file2.read(buffer3, length, buffer3.length - length, start + length);
+            if (read.bytesRead === 0) break;
+            length += read.bytesRead;
+          }
+          if (!binary && length > MAX_READ_BYTES) throw this.scopeError("WORKSPACE_TOO_LARGE", "The requested workspace file is too large.", { reason: "too-large" });
+          const after = await file2.stat();
+          if (length !== (binary ? capacity : info.size) || after.size !== info.size || after.mtimeMs !== info.mtimeMs || after.ctimeMs !== info.ctimeMs) {
+            throw this.scopeError("WORKSPACE_CHANGED", "The workspace file changed while reading it. Retry the request.");
+          }
+          bytes = buffer3.subarray(0, length);
+        } finally {
+          await file2.close();
         }
-        return { ok: true, value: { absolutePath, version: version2, text: text.slice(pageStart, pageEnd), offset: lineOffset, lines, eof: pageEnd === text.length } };
+        if (binary) {
+          return {
+            ok: true,
+            value: {
+              absolutePath,
+              version: version2,
+              bytes: info.size,
+              offset: offset2,
+              data: bytes.toString("base64"),
+              eof: offset2 + bytes.length >= info.size
+            }
+          };
+        }
+        const text = bytes.toString("utf8");
+        if (endpoint === "workspaceFiles/read") {
+          const lineOffset = Math.max(1, offset2);
+          let pageStart = 0;
+          let pageEnd = 0;
+          let lines = 0;
+          for (let line = 1; pageEnd < text.length && lines < limit; line++) {
+            const newline = text.indexOf("\n", pageEnd);
+            pageEnd = newline === -1 ? text.length : newline + 1;
+            if (line < lineOffset) pageStart = pageEnd;
+            else lines++;
+          }
+          return { ok: true, value: { absolutePath, version: version2, text: text.slice(pageStart, pageEnd), offset: lineOffset, lines, eof: pageEnd === text.length } };
+        }
+        const slice = text.slice(offset2, offset2 + limit);
+        return { ok: true, value: { absolutePath, version: version2, text: slice, offset: offset2, lines: slice.split("\n").length, eof: offset2 + slice.length >= text.length } };
+      } catch (error62) {
+        if (error62 instanceof RpcError) throw error62;
+        if (effectiveSignal.aborted) effectiveSignal.throwIfAborted();
+        const reason = error62?.code === "ENOENT" ? "not-found" : "io";
+        throw this.scopeError("WORKSPACE_UNAVAILABLE", "The CodeX workspace file is unavailable.", { reason });
       }
-      const slice = text.slice(offset2, offset2 + limit);
-      return { ok: true, value: { absolutePath, version: version2, text: slice, offset: offset2, lines: slice.split("\n").length, eof: offset2 + slice.length >= text.length } };
-    } catch (error62) {
-      if (error62 instanceof RpcError) throw error62;
-      if (signal.aborted) signal.throwIfAborted();
-      const reason = error62?.code === "ENOENT" ? "not-found" : "io";
-      throw this.scopeError("WORKSPACE_UNAVAILABLE", "The CodeX workspace file is unavailable.", { reason });
+    } finally {
+      cleanup();
     }
   }
   async watchChanges(sessionId, args, signal) {
@@ -109746,6 +109826,9 @@ var WorkspaceBridge = class {
     }
   }
   async safePath(root2, path, directory) {
+    return (await this.safePathWithIdentity(root2, path, directory)).canonical;
+  }
+  async safePathWithIdentity(root2, path, directory, signal) {
     const candidate = isAbsolute7(path) ? resolve7(path) : resolve7(root2, path);
     if (process.platform === "win32") {
       const rootDrive = parse4(root2).root.toLowerCase();
@@ -109757,6 +109840,7 @@ var WorkspaceBridge = class {
     const rel = relative4(root2, candidate);
     if (isPathOutside2(rel)) throw this.scopeError("WORKSPACE_PATH_DENIED", "The requested workspace path is outside the CodeX workspace.", { reason: "outside-root" });
     try {
+      signal?.throwIfAborted();
       const rootLstat = await lstat6(root2);
       if (rootLstat.isSymbolicLink() || !rootLstat.isDirectory()) {
         throw this.scopeError("WORKSPACE_PATH_DENIED", "The workspace root is invalid or a symlink.", { reason: "root-invalid" });
@@ -109764,6 +109848,7 @@ var WorkspaceBridge = class {
       const parts = rel.split(sep3).filter((p) => p.length > 0 && p !== ".");
       let currentPath = root2;
       for (let i = 0; i < parts.length - 1; i++) {
+        signal?.throwIfAborted();
         currentPath = join11(currentPath, parts[i]);
         if (isPathOutside2(relative4(root2, currentPath))) {
           throw this.scopeError("WORKSPACE_PATH_DENIED", "The requested workspace path is outside the CodeX workspace.", { reason: "outside-root" });
@@ -109776,10 +109861,12 @@ var WorkspaceBridge = class {
           throw this.scopeError("WORKSPACE_PATH_DENIED", "An ancestor directory is invalid or a symlink.", { reason: "not-regular-file" });
         }
       }
+      signal?.throwIfAborted();
       const info = await lstat6(candidate);
       if (info.isSymbolicLink()) {
         throw this.scopeError("WORKSPACE_PATH_DENIED", "The requested workspace path is not a regular file.", { reason: "symlink" });
       }
+      signal?.throwIfAborted();
       const canonical = await realpath6(candidate);
       if (process.platform === "win32") {
         const rootDrive = parse4(root2).root.toLowerCase();
@@ -109795,9 +109882,88 @@ var WorkspaceBridge = class {
       if (directory && !info.isDirectory()) {
         throw this.scopeError("WORKSPACE_PATH_DENIED", "The requested workspace path is not a directory.", { reason: "not-regular-file" });
       }
-      return canonical;
+      return {
+        canonical,
+        rootDev: rootLstat.dev,
+        rootIno: rootLstat.ino,
+        targetDev: info.dev,
+        targetIno: info.ino
+      };
     } catch (error62) {
       if (error62 instanceof RpcError) throw error62;
+      if (signal?.aborted) signal.throwIfAborted();
+      const reason = error62?.code === "ENOENT" ? "not-found" : "io";
+      throw this.scopeError("WORKSPACE_PATH_DENIED", "The requested workspace path is unavailable.", { reason });
+    }
+  }
+  async verifyPathContainmentAndIdentity(root2, verified, directory, signal) {
+    if (process.platform === "win32") {
+      const rootDrive = parse4(root2).root.toLowerCase();
+      const targetDrive = parse4(verified.canonical).root.toLowerCase();
+      if (rootDrive !== targetDrive) {
+        throw this.scopeError("WORKSPACE_PATH_DENIED", "The requested workspace path is outside the CodeX workspace.", { reason: "outside-root" });
+      }
+    }
+    const rel = relative4(root2, verified.canonical);
+    if (isPathOutside2(rel)) {
+      throw this.scopeError("WORKSPACE_PATH_DENIED", "The requested workspace path is outside the CodeX workspace.", { reason: "outside-root" });
+    }
+    try {
+      signal?.throwIfAborted();
+      const rootLstat = await lstat6(root2);
+      if (rootLstat.isSymbolicLink() || !rootLstat.isDirectory()) {
+        throw this.scopeError("WORKSPACE_PATH_DENIED", "The workspace root is invalid or a symlink.", { reason: "root-invalid" });
+      }
+      if (verified.rootIno !== 0 && (rootLstat.dev !== verified.rootDev || rootLstat.ino !== verified.rootIno)) {
+        throw this.scopeError("WORKSPACE_PATH_DENIED", "The workspace root identity changed.", { reason: "root-invalid" });
+      }
+      signal?.throwIfAborted();
+      const canonicalRoot = await realpath6(root2);
+      if (canonicalRoot !== root2) {
+        throw this.scopeError("WORKSPACE_PATH_DENIED", "The workspace root identity changed.", { reason: "root-invalid" });
+      }
+      const parts = rel.split(sep3).filter((p) => p.length > 0 && p !== ".");
+      let currentPath = root2;
+      for (let i = 0; i < parts.length - 1; i++) {
+        signal?.throwIfAborted();
+        currentPath = join11(currentPath, parts[i]);
+        if (isPathOutside2(relative4(root2, currentPath))) {
+          throw this.scopeError("WORKSPACE_PATH_DENIED", "The requested workspace path is outside the CodeX workspace.", { reason: "outside-root" });
+        }
+        const dirLstat = await lstat6(currentPath);
+        if (dirLstat.isSymbolicLink()) {
+          throw this.scopeError("WORKSPACE_PATH_DENIED", "An ancestor directory is invalid or a symlink.", { reason: "symlink" });
+        }
+        if (!dirLstat.isDirectory()) {
+          throw this.scopeError("WORKSPACE_PATH_DENIED", "An ancestor directory is invalid or a symlink.", { reason: "not-regular-file" });
+        }
+      }
+      signal?.throwIfAborted();
+      const targetLstat = await lstat6(verified.canonical);
+      if (targetLstat.isSymbolicLink()) {
+        throw this.scopeError("WORKSPACE_PATH_DENIED", "The requested workspace path is not a regular file.", { reason: "symlink" });
+      }
+      if (directory && !targetLstat.isDirectory()) {
+        throw this.scopeError("WORKSPACE_PATH_DENIED", "The requested workspace path is not a directory.", { reason: "not-regular-file" });
+      }
+      if (verified.targetIno !== 0 && (targetLstat.dev !== verified.targetDev || targetLstat.ino !== verified.targetIno)) {
+        throw this.scopeError("WORKSPACE_PATH_DENIED", "The requested workspace directory changed while listing it.", { reason: "changed" });
+      }
+      signal?.throwIfAborted();
+      const canonical = await realpath6(verified.canonical);
+      if (process.platform === "win32") {
+        const rootDrive = parse4(root2).root.toLowerCase();
+        const canonicalDrive = parse4(canonical).root.toLowerCase();
+        if (rootDrive !== canonicalDrive) {
+          throw this.scopeError("WORKSPACE_PATH_DENIED", "The requested workspace path is outside the CodeX workspace.", { reason: "outside-root" });
+        }
+      }
+      if (isPathOutside2(relative4(root2, canonical)) || canonical !== verified.canonical) {
+        throw this.scopeError("WORKSPACE_PATH_DENIED", "The requested workspace path is outside the CodeX workspace.", { reason: "outside-root" });
+      }
+    } catch (error62) {
+      if (error62 instanceof RpcError) throw error62;
+      if (signal?.aborted) signal.throwIfAborted();
       const reason = error62?.code === "ENOENT" ? "not-found" : "io";
       throw this.scopeError("WORKSPACE_PATH_DENIED", "The requested workspace path is unavailable.", { reason });
     }

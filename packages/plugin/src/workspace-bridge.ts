@@ -33,6 +33,7 @@ export interface WorkspaceDirectoryEntry {
 
 export interface MetadataIoPermit {
   release(): void
+  readonly queued?: boolean
 }
 
 /**
@@ -79,7 +80,7 @@ export class WorkspaceMetadataIoLimiter {
     }
     if (this.active < this.capacity) {
       this.active += 1
-      return Promise.resolve(this.createPermit())
+      return Promise.resolve(this.createPermit(false))
     }
     return new Promise<MetadataIoPermit>((resolve, reject) => {
       const waiter: (typeof this.waiters)[number] = {
@@ -103,9 +104,10 @@ export class WorkspaceMetadataIoLimiter {
     })
   }
 
-  private createPermit(): MetadataIoPermit {
+  private createPermit(queued: boolean): MetadataIoPermit {
     let released = false
     return {
+      queued,
       release: () => {
         if (released) return
         released = true
@@ -127,7 +129,7 @@ export class WorkspaceMetadataIoLimiter {
         continue
       }
       next.settled = true
-      next.resolve(this.createPermit())
+      next.resolve(this.createPermit(true))
       return
     }
     this.active = Math.max(0, this.active - 1)
@@ -142,6 +144,7 @@ export const DEFAULT_HOST_METADATA_IO_LIMITER = new WorkspaceMetadataIoLimiter(
 export interface ListWorkspaceDirectoryOptions {
   readDir?: (path: string, options: { withFileTypes: true }) => Promise<WorkspaceDirentLike[]>
   statEntry?: (path: string) => Promise<WorkspaceStatsLike>
+  verifyTarget?: () => Promise<void>
   concurrency?: number
   limiter?: WorkspaceMetadataIoLimiter
 }
@@ -179,6 +182,7 @@ export async function listWorkspaceDirectory(
 ): Promise<{ entries: WorkspaceDirectoryEntry[]; truncated: boolean }> {
   const readDir = ops?.readDir ?? ((dir: string, options: { withFileTypes: true }) => readdir(dir, options))
   const statEntry = ops?.statEntry ?? ((entryPath: string) => lstat(entryPath))
+  const verifyTarget = ops?.verifyTarget
   const limiter = ops?.limiter ?? DEFAULT_HOST_METADATA_IO_LIMITER
   const rawConcurrency = ops?.concurrency ?? LIST_LSTAT_CONCURRENCY
   const requestedConcurrency = Number.isFinite(rawConcurrency) ? Math.max(1, Math.floor(rawConcurrency)) : LIST_LSTAT_CONCURRENCY
@@ -211,111 +215,143 @@ export async function listWorkspaceDirectory(
       readDirPermit.release()
       throw signal.reason
     }
-    const entries = await runWithMetadataPermit(readDirPermit, () => readDir(target, { withFileTypes: true }))
+    const entries = await runWithMetadataPermit(readDirPermit, async () => {
+      if (verifyTarget) {
+        await verifyTarget()
+        if (aborted || signal.aborted) throw signal.reason
+      }
+      return readDir(target, { withFileTypes: true })
+    })
     if (aborted || signal.aborted) throw signal.reason
 
     const slice = entries.slice(0, MAX_LIST_ENTRIES)
     const truncated = entries.length > MAX_LIST_ENTRIES
-    if (slice.length === 0) return { entries: [], truncated }
-
     const slots: Array<WorkspaceDirectoryEntry | undefined> = new Array(slice.length)
-    const settled = new Uint8Array(slice.length)
-    let nextIndex = 0
-    let firstUnsettled = 0
-    let earliestErrorIndex = Number.POSITIVE_INFINITY
-    let earliestError: unknown = undefined
 
-    const workerCount = Math.min(concurrency, slice.length)
-    const workerAbortController = new AbortController()
-    const abortWorkers = () => {
-      if (!workerAbortController.signal.aborted) {
-        workerAbortController.abort(signal.aborted ? signal.reason : undefined)
-      }
-    }
-    const onRequestAbort = () => abortWorkers()
-    if (requestAbortController.signal.aborted) {
-      abortWorkers()
-    } else {
-      requestAbortController.signal.addEventListener('abort', onRequestAbort, { once: true })
-    }
+    if (slice.length > 0) {
+      const settled = new Uint8Array(slice.length)
+      let nextIndex = 0
+      let firstUnsettled = 0
+      let earliestErrorIndex = Number.POSITIVE_INFINITY
+      let earliestError: unknown = undefined
 
-    try {
-      await new Promise<void>((resolve, reject) => {
-        let finished = false
-        const settleDone = (error?: unknown, hasError = false): void => {
-          if (finished) return
-          finished = true
-          abortWorkers()
-          if (hasError) reject(error)
-          else resolve()
+      const workerCount = Math.min(concurrency, slice.length)
+      const workerAbortController = new AbortController()
+      const abortWorkers = () => {
+        if (!workerAbortController.signal.aborted) {
+          workerAbortController.abort(signal.aborted ? signal.reason : undefined)
         }
+      }
+      const onRequestAbort = () => abortWorkers()
+      if (requestAbortController.signal.aborted) {
+        abortWorkers()
+      } else {
+        requestAbortController.signal.addEventListener('abort', onRequestAbort, { once: true })
+      }
 
-        const worker = async (): Promise<void> => {
-          while (true) {
-            if (aborted || signal.aborted || finished) return
-            if (nextIndex >= slice.length || nextIndex >= earliestErrorIndex) {
-              abortWorkers()
-              return
-            }
-            let permit: MetadataIoPermit
-            try {
-              permit = await limiter.acquire(workerAbortController.signal)
-            } catch {
-              return
-            }
-            if (aborted || signal.aborted || finished || nextIndex >= slice.length || nextIndex >= earliestErrorIndex) {
-              permit.release()
-              if (nextIndex >= slice.length || nextIndex >= earliestErrorIndex) abortWorkers()
-              return
-            }
-            const index = nextIndex++
-            if (nextIndex >= slice.length || nextIndex >= earliestErrorIndex) {
-              abortWorkers()
-            }
-            const name = slice[index]!.name
-            try {
-              const info = await runWithMetadataPermit(permit, () => statEntry(join(target, name)))
+      try {
+        await new Promise<void>((resolve, reject) => {
+          let finished = false
+          const settleDone = (error?: unknown, hasError = false): void => {
+            if (finished) return
+            finished = true
+            abortWorkers()
+            if (hasError) reject(error)
+            else resolve()
+          }
+
+          const worker = async (): Promise<void> => {
+            while (true) {
               if (aborted || signal.aborted || finished) return
-              if (!info.isSymbolicLink()) {
-                slots[index] = {
-                  name,
-                  type: info.isDirectory() ? 'directory' : info.isFile() ? 'file' : 'other',
-                  ...(info.isFile() ? { size: info.size } : {}),
+              if (nextIndex >= slice.length || nextIndex >= earliestErrorIndex) {
+                abortWorkers()
+                return
+              }
+              let permit: MetadataIoPermit
+              try {
+                permit = await limiter.acquire(workerAbortController.signal)
+              } catch {
+                return
+              }
+              if (aborted || signal.aborted || finished || nextIndex >= slice.length || nextIndex >= earliestErrorIndex) {
+                permit.release()
+                if (nextIndex >= slice.length || nextIndex >= earliestErrorIndex) abortWorkers()
+                return
+              }
+              const index = nextIndex++
+              if (nextIndex >= slice.length || nextIndex >= earliestErrorIndex) {
+                abortWorkers()
+              }
+              const name = slice[index]!.name
+              let verificationFailed = false
+              try {
+                const info = await runWithMetadataPermit(permit, async () => {
+                  if (verifyTarget && permit.queued) {
+                    try {
+                      await verifyTarget()
+                    } catch (verifyError) {
+                      verificationFailed = true
+                      throw verifyError
+                    }
+                    if (aborted || signal.aborted || finished) throw signal.reason
+                  }
+                  return statEntry(join(target, name))
+                })
+                if (aborted || signal.aborted || finished) return
+                if (!info.isSymbolicLink()) {
+                  slots[index] = {
+                    name,
+                    type: info.isDirectory() ? 'directory' : info.isFile() ? 'file' : 'other',
+                    ...(info.isFile() ? { size: info.size } : {}),
+                  }
+                }
+              } catch (error) {
+                if (aborted || signal.aborted || finished) return
+                if (verificationFailed) {
+                  settleDone(error, true)
+                  return
+                }
+                if (index < earliestErrorIndex) {
+                  earliestErrorIndex = index
+                  earliestError = error
+                  if (nextIndex >= earliestErrorIndex) abortWorkers()
                 }
               }
-            } catch (error) {
-              if (aborted || signal.aborted || finished) return
-              if (index < earliestErrorIndex) {
-                earliestErrorIndex = index
-                earliestError = error
-                if (nextIndex >= earliestErrorIndex) abortWorkers()
+              settled[index] = 1
+              while (firstUnsettled < slice.length && settled[firstUnsettled] === 1) {
+                firstUnsettled++
+              }
+              if (firstUnsettled >= earliestErrorIndex) {
+                settleDone(earliestError, true)
+                return
+              }
+              if (firstUnsettled === slice.length) {
+                settleDone()
+                return
               }
             }
-            settled[index] = 1
-            while (firstUnsettled < slice.length && settled[firstUnsettled] === 1) {
-              firstUnsettled++
-            }
-            if (firstUnsettled >= earliestErrorIndex) {
-              settleDone(earliestError, true)
-              return
-            }
-            if (firstUnsettled === slice.length) {
-              settleDone()
-              return
-            }
           }
-        }
 
-        for (let i = 0; i < workerCount; i++) {
-          void worker()
-        }
-      })
-    } finally {
-      requestAbortController.signal.removeEventListener('abort', onRequestAbort)
-      abortWorkers()
+          for (let i = 0; i < workerCount; i++) {
+            void worker()
+          }
+        })
+      } finally {
+        requestAbortController.signal.removeEventListener('abort', onRequestAbort)
+        abortWorkers()
+      }
     }
 
     if (aborted || signal.aborted) throw signal.reason
+    if (verifyTarget) {
+      const finalVerifyPermit = await limiter.acquire(requestAbortController.signal)
+      if (aborted || signal.aborted) {
+        finalVerifyPermit.release()
+        throw signal.reason
+      }
+      await runWithMetadataPermit(finalVerifyPermit, () => verifyTarget())
+      if (aborted || signal.aborted) throw signal.reason
+    }
     const result = slots.filter((item): item is WorkspaceDirectoryEntry => item !== undefined)
     return { entries: result, truncated }
   })()
@@ -357,10 +393,49 @@ class AsyncQueue<T> implements AsyncIterable<T> {
   [Symbol.asyncIterator](): AsyncIterator<T> { return this }
 }
 
+function linkAbortSignals(
+  primary: AbortSignal,
+  secondary: AbortSignal,
+): { signal: AbortSignal; cleanup: () => void } {
+  const controller = new AbortController()
+  if (primary.aborted) {
+    controller.abort(primary.reason)
+    return { signal: controller.signal, cleanup: () => undefined }
+  }
+  if (secondary.aborted) {
+    controller.abort(secondary.reason)
+    return { signal: controller.signal, cleanup: () => undefined }
+  }
+  const onPrimary = () => {
+    cleanup()
+    if (!controller.signal.aborted) controller.abort(primary.reason)
+  }
+  const onSecondary = () => {
+    cleanup()
+    if (!controller.signal.aborted) controller.abort(secondary.reason)
+  }
+  const cleanup = () => {
+    primary.removeEventListener('abort', onPrimary)
+    secondary.removeEventListener('abort', onSecondary)
+  }
+  primary.addEventListener('abort', onPrimary, { once: true })
+  secondary.addEventListener('abort', onSecondary, { once: true })
+  return { signal: controller.signal, cleanup }
+}
+
+interface VerifiedPathIdentity {
+  canonical: string
+  rootDev: number
+  rootIno: number
+  targetDev: number
+  targetIno: number
+}
+
 /** Shared Host-owned workspace files and terminal implementation; authority comes from the backend resolver. */
 export class WorkspaceBridge {
   private readonly terminal: RemoteTerminalController
   private readonly ownedSubscribers = new Set<AsyncQueue<unknown>>()
+  private readonly closeController = new AbortController()
 
   constructor(
     private readonly resolveCwd: WorkspaceCwdResolver,
@@ -409,101 +484,123 @@ export class WorkspaceBridge {
   }
 
   async closeAll(): Promise<void> {
-    // A transport disconnect closes subscriptions but retains Host-owned terminal
+    // A transport disconnect closes subscriptions and cancels queued/in-flight
+    // workspace file calls for this peer while retaining Host-owned terminal
     // processes so a reconnect can use terminal/retain, matching Harness policy.
+    if (!this.closeController.signal.aborted) {
+      this.closeController.abort(this.scopeError('WORKSPACE_UNAVAILABLE', 'The CodeX workspace connection is closed.', { reason: 'connection-closed' }))
+    }
     this.terminal.closeAll()
     for (const queue of this.ownedSubscribers) queue.end()
     this.ownedSubscribers.clear()
   }
 
   private async fileCall(endpoint: string, sessionId: string, args: Record<string, unknown>, signal: AbortSignal): Promise<TypertRpcResult> {
-    const root = await this.rootFor(sessionId, signal)
-    const path = typeof args.path === 'string' ? args.path : '.'
-    signal.throwIfAborted()
-    const directory = endpoint === 'workspaceFiles/list'
-    const temp = directory ? undefined : await tmpFileRoot(path, root)
-    const target = await this.safePath(temp?.root ?? root, temp?.path ?? path, directory)
-    signal.throwIfAborted()
+    const { signal: effectiveSignal, cleanup } = linkAbortSignals(signal, this.closeController.signal)
     try {
-      if (endpoint === 'workspaceFiles/list') {
-        const { entries, truncated } = await listWorkspaceDirectory(target, signal, this.listOptions)
-        return { ok: true, value: { path, entries, truncated } }
-      }
-      const info = await lstat(target)
-      const absolutePath = target
-      const version = `${info.mtimeMs}:${info.size}`
-      if (endpoint === 'workspaceFiles/stat') {
-        return { ok: true, value: { absolutePath, version, bytes: info.size } }
-      }
-      if (!info.isFile()) throw this.scopeError('WORKSPACE_PATH_DENIED', 'The requested workspace path is not a regular file.', { reason: 'not-regular-file' })
-      const binary = endpoint === 'workspaceFiles/readBytes'
-      if (!binary && info.size > MAX_READ_BYTES) throw this.scopeError('WORKSPACE_TOO_LARGE', 'The requested workspace file is too large.', { reason: 'too-large' })
-      const offset = readOffset(args)
-      const limit = readLimit(args)
-      const start = binary ? offset : 0
-      // Binary callers page through large files. Text previews still read at
-      // most one bounded file, with one extra byte to detect unexpected growth.
-      const capacity = binary ? Math.min(limit, Math.max(0, info.size - start)) : info.size + 1
-      const file = await open(target, 'r')
-      let bytes: Buffer
+      effectiveSignal.throwIfAborted()
+      const root = await this.rootFor(sessionId, effectiveSignal)
+      const path = typeof args.path === 'string' ? args.path : '.'
+      effectiveSignal.throwIfAborted()
+      const directory = endpoint === 'workspaceFiles/list'
+      const temp = directory ? undefined : await tmpFileRoot(path, root)
+      const verified = await this.safePathWithIdentity(temp?.root ?? root, temp?.path ?? path, directory, effectiveSignal)
+      const target = verified.canonical
+      effectiveSignal.throwIfAborted()
       try {
-        const current = await file.stat()
-        if (!current.isFile() || current.dev !== info.dev || current.ino !== info.ino
-          || current.size !== info.size || current.mtimeMs !== info.mtimeMs || current.ctimeMs !== info.ctimeMs) {
-          throw this.scopeError('WORKSPACE_CHANGED', 'The workspace file changed while reading it. Retry the request.')
+        if (endpoint === 'workspaceFiles/list') {
+          const baseVerify = () => this.verifyPathContainmentAndIdentity(root, verified, true, effectiveSignal)
+          const customVerify = this.listOptions?.verifyTarget
+          const listOptions: ListWorkspaceDirectoryOptions = {
+            ...this.listOptions,
+            verifyTarget: customVerify
+              ? async () => {
+                  await baseVerify()
+                  await customVerify()
+                }
+              : baseVerify,
+          }
+          const { entries, truncated } = await listWorkspaceDirectory(target, effectiveSignal, listOptions)
+          return { ok: true, value: { path, entries, truncated } }
         }
-        const buffer = Buffer.allocUnsafe(capacity)
-        let length = 0
-        while (length < buffer.length) {
-          signal.throwIfAborted()
-          const read = await file.read(buffer, length, buffer.length - length, start + length)
-          if (read.bytesRead === 0) break
-          length += read.bytesRead
+        const info = await lstat(target)
+        const absolutePath = target
+        const version = `${info.mtimeMs}:${info.size}`
+        if (endpoint === 'workspaceFiles/stat') {
+          return { ok: true, value: { absolutePath, version, bytes: info.size } }
         }
-        if (!binary && length > MAX_READ_BYTES) throw this.scopeError('WORKSPACE_TOO_LARGE', 'The requested workspace file is too large.', { reason: 'too-large' })
-        const after = await file.stat()
-        if (length !== (binary ? capacity : info.size) || after.size !== info.size
-          || after.mtimeMs !== info.mtimeMs || after.ctimeMs !== info.ctimeMs) {
-          throw this.scopeError('WORKSPACE_CHANGED', 'The workspace file changed while reading it. Retry the request.')
+        if (!info.isFile()) throw this.scopeError('WORKSPACE_PATH_DENIED', 'The requested workspace path is not a regular file.', { reason: 'not-regular-file' })
+        const binary = endpoint === 'workspaceFiles/readBytes'
+        if (!binary && info.size > MAX_READ_BYTES) throw this.scopeError('WORKSPACE_TOO_LARGE', 'The requested workspace file is too large.', { reason: 'too-large' })
+        const offset = readOffset(args)
+        const limit = readLimit(args)
+        const start = binary ? offset : 0
+        // Binary callers page through large files. Text previews still read at
+        // most one bounded file, with one extra byte to detect unexpected growth.
+        const capacity = binary ? Math.min(limit, Math.max(0, info.size - start)) : info.size + 1
+        const file = await open(target, 'r')
+        let bytes: Buffer
+        try {
+          const current = await file.stat()
+          if (!current.isFile() || current.dev !== info.dev || current.ino !== info.ino
+            || current.size !== info.size || current.mtimeMs !== info.mtimeMs || current.ctimeMs !== info.ctimeMs) {
+            throw this.scopeError('WORKSPACE_CHANGED', 'The workspace file changed while reading it. Retry the request.')
+          }
+          const buffer = Buffer.allocUnsafe(capacity)
+          let length = 0
+          while (length < buffer.length) {
+            effectiveSignal.throwIfAborted()
+            const read = await file.read(buffer, length, buffer.length - length, start + length)
+            if (read.bytesRead === 0) break
+            length += read.bytesRead
+          }
+          if (!binary && length > MAX_READ_BYTES) throw this.scopeError('WORKSPACE_TOO_LARGE', 'The requested workspace file is too large.', { reason: 'too-large' })
+          const after = await file.stat()
+          if (length !== (binary ? capacity : info.size) || after.size !== info.size
+            || after.mtimeMs !== info.mtimeMs || after.ctimeMs !== info.ctimeMs) {
+            throw this.scopeError('WORKSPACE_CHANGED', 'The workspace file changed while reading it. Retry the request.')
+          }
+          bytes = buffer.subarray(0, length)
+        } finally { await file.close() }
+        if (binary) {
+          return {
+            ok: true,
+            value: {
+              absolutePath,
+              version,
+              bytes: info.size,
+              offset,
+              data: bytes.toString('base64'),
+              eof: offset + bytes.length >= info.size,
+            },
+          }
         }
-        bytes = buffer.subarray(0, length)
-      } finally { await file.close() }
-      if (binary) {
-        return {
-          ok: true,
-          value: {
-            absolutePath,
-            version,
-            bytes: info.size,
-            offset,
-            data: bytes.toString('base64'),
-            eof: offset + bytes.length >= info.size,
-          },
+        const text = bytes.toString('utf8')
+        if (endpoint === 'workspaceFiles/read') {
+          // Text previews use one-based line offsets. Keep the original line
+          // endings so consecutive pages can be concatenated without changes.
+          const lineOffset = Math.max(1, offset)
+          let pageStart = 0
+          let pageEnd = 0
+          let lines = 0
+          for (let line = 1; pageEnd < text.length && lines < limit; line++) {
+            const newline = text.indexOf('\n', pageEnd)
+            pageEnd = newline === -1 ? text.length : newline + 1
+            if (line < lineOffset) pageStart = pageEnd
+            else lines++
+          }
+          return { ok: true, value: { absolutePath, version, text: text.slice(pageStart, pageEnd), offset: lineOffset, lines, eof: pageEnd === text.length } }
         }
+        const slice = text.slice(offset, offset + limit)
+        return { ok: true, value: { absolutePath, version, text: slice, offset, lines: slice.split('\n').length, eof: offset + slice.length >= text.length } }
+      } catch (error) {
+        if (error instanceof RpcError) throw error
+        if (effectiveSignal.aborted) effectiveSignal.throwIfAborted()
+        const reason = (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'not-found' : 'io'
+        throw this.scopeError('WORKSPACE_UNAVAILABLE', 'The CodeX workspace file is unavailable.', { reason })
       }
-      const text = bytes.toString('utf8')
-      if (endpoint === 'workspaceFiles/read') {
-        // Text previews use one-based line offsets. Keep the original line
-        // endings so consecutive pages can be concatenated without changes.
-        const lineOffset = Math.max(1, offset)
-        let pageStart = 0
-        let pageEnd = 0
-        let lines = 0
-        for (let line = 1; pageEnd < text.length && lines < limit; line++) {
-          const newline = text.indexOf('\n', pageEnd)
-          pageEnd = newline === -1 ? text.length : newline + 1
-          if (line < lineOffset) pageStart = pageEnd
-          else lines++
-        }
-        return { ok: true, value: { absolutePath, version, text: text.slice(pageStart, pageEnd), offset: lineOffset, lines, eof: pageEnd === text.length } }
-      }
-      const slice = text.slice(offset, offset + limit)
-      return { ok: true, value: { absolutePath, version, text: slice, offset, lines: slice.split('\n').length, eof: offset + slice.length >= text.length } }
-    } catch (error) {
-      if (error instanceof RpcError) throw error
-      if (signal.aborted) signal.throwIfAborted()
-      const reason = (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'not-found' : 'io'
-      throw this.scopeError('WORKSPACE_UNAVAILABLE', 'The CodeX workspace file is unavailable.', { reason })
+    } finally {
+      cleanup()
     }
   }
 
@@ -544,6 +641,15 @@ export class WorkspaceBridge {
   }
 
   private async safePath(root: string, path: string, directory: boolean): Promise<string> {
+    return (await this.safePathWithIdentity(root, path, directory)).canonical
+  }
+
+  private async safePathWithIdentity(
+    root: string,
+    path: string,
+    directory: boolean,
+    signal?: AbortSignal,
+  ): Promise<VerifiedPathIdentity> {
     // Native clients may pass the displayed absolute workspace path (not only
     // a relative child). Accept it only when lexical and canonical containment
     // still prove that it belongs to this authenticated workspace root.
@@ -558,6 +664,7 @@ export class WorkspaceBridge {
     const rel = relative(root, candidate)
     if (isPathOutside(rel)) throw this.scopeError('WORKSPACE_PATH_DENIED', 'The requested workspace path is outside the CodeX workspace.', { reason: 'outside-root' })
     try {
+      signal?.throwIfAborted()
       const rootLstat = await lstat(root)
       if (rootLstat.isSymbolicLink() || !rootLstat.isDirectory()) {
         throw this.scopeError('WORKSPACE_PATH_DENIED', 'The workspace root is invalid or a symlink.', { reason: 'root-invalid' })
@@ -565,6 +672,7 @@ export class WorkspaceBridge {
       const parts = rel.split(sep).filter(p => p.length > 0 && p !== '.')
       let currentPath = root
       for (let i = 0; i < parts.length - 1; i++) {
+        signal?.throwIfAborted()
         currentPath = join(currentPath, parts[i]!)
         if (isPathOutside(relative(root, currentPath))) {
           throw this.scopeError('WORKSPACE_PATH_DENIED', 'The requested workspace path is outside the CodeX workspace.', { reason: 'outside-root' })
@@ -577,10 +685,12 @@ export class WorkspaceBridge {
           throw this.scopeError('WORKSPACE_PATH_DENIED', 'An ancestor directory is invalid or a symlink.', { reason: 'not-regular-file' })
         }
       }
+      signal?.throwIfAborted()
       const info = await lstat(candidate)
       if (info.isSymbolicLink()) {
         throw this.scopeError('WORKSPACE_PATH_DENIED', 'The requested workspace path is not a regular file.', { reason: 'symlink' })
       }
+      signal?.throwIfAborted()
       const canonical = await realpath(candidate)
       if (process.platform === 'win32') {
         const rootDrive = parse(root).root.toLowerCase()
@@ -596,9 +706,94 @@ export class WorkspaceBridge {
       if (directory && !info.isDirectory()) {
         throw this.scopeError('WORKSPACE_PATH_DENIED', 'The requested workspace path is not a directory.', { reason: 'not-regular-file' })
       }
-      return canonical
+      return {
+        canonical,
+        rootDev: rootLstat.dev,
+        rootIno: rootLstat.ino,
+        targetDev: info.dev,
+        targetIno: info.ino,
+      }
     } catch (error) {
       if (error instanceof RpcError) throw error
+      if (signal?.aborted) signal.throwIfAborted()
+      const reason = (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'not-found' : 'io'
+      throw this.scopeError('WORKSPACE_PATH_DENIED', 'The requested workspace path is unavailable.', { reason })
+    }
+  }
+
+  private async verifyPathContainmentAndIdentity(
+    root: string,
+    verified: VerifiedPathIdentity,
+    directory: boolean,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (process.platform === 'win32') {
+      const rootDrive = parse(root).root.toLowerCase()
+      const targetDrive = parse(verified.canonical).root.toLowerCase()
+      if (rootDrive !== targetDrive) {
+        throw this.scopeError('WORKSPACE_PATH_DENIED', 'The requested workspace path is outside the CodeX workspace.', { reason: 'outside-root' })
+      }
+    }
+    const rel = relative(root, verified.canonical)
+    if (isPathOutside(rel)) {
+      throw this.scopeError('WORKSPACE_PATH_DENIED', 'The requested workspace path is outside the CodeX workspace.', { reason: 'outside-root' })
+    }
+    try {
+      signal?.throwIfAborted()
+      const rootLstat = await lstat(root)
+      if (rootLstat.isSymbolicLink() || !rootLstat.isDirectory()) {
+        throw this.scopeError('WORKSPACE_PATH_DENIED', 'The workspace root is invalid or a symlink.', { reason: 'root-invalid' })
+      }
+      if (verified.rootIno !== 0 && (rootLstat.dev !== verified.rootDev || rootLstat.ino !== verified.rootIno)) {
+        throw this.scopeError('WORKSPACE_PATH_DENIED', 'The workspace root identity changed.', { reason: 'root-invalid' })
+      }
+      signal?.throwIfAborted()
+      const canonicalRoot = await realpath(root)
+      if (canonicalRoot !== root) {
+        throw this.scopeError('WORKSPACE_PATH_DENIED', 'The workspace root identity changed.', { reason: 'root-invalid' })
+      }
+      const parts = rel.split(sep).filter(p => p.length > 0 && p !== '.')
+      let currentPath = root
+      for (let i = 0; i < parts.length - 1; i++) {
+        signal?.throwIfAborted()
+        currentPath = join(currentPath, parts[i]!)
+        if (isPathOutside(relative(root, currentPath))) {
+          throw this.scopeError('WORKSPACE_PATH_DENIED', 'The requested workspace path is outside the CodeX workspace.', { reason: 'outside-root' })
+        }
+        const dirLstat = await lstat(currentPath)
+        if (dirLstat.isSymbolicLink()) {
+          throw this.scopeError('WORKSPACE_PATH_DENIED', 'An ancestor directory is invalid or a symlink.', { reason: 'symlink' })
+        }
+        if (!dirLstat.isDirectory()) {
+          throw this.scopeError('WORKSPACE_PATH_DENIED', 'An ancestor directory is invalid or a symlink.', { reason: 'not-regular-file' })
+        }
+      }
+      signal?.throwIfAborted()
+      const targetLstat = await lstat(verified.canonical)
+      if (targetLstat.isSymbolicLink()) {
+        throw this.scopeError('WORKSPACE_PATH_DENIED', 'The requested workspace path is not a regular file.', { reason: 'symlink' })
+      }
+      if (directory && !targetLstat.isDirectory()) {
+        throw this.scopeError('WORKSPACE_PATH_DENIED', 'The requested workspace path is not a directory.', { reason: 'not-regular-file' })
+      }
+      if (verified.targetIno !== 0 && (targetLstat.dev !== verified.targetDev || targetLstat.ino !== verified.targetIno)) {
+        throw this.scopeError('WORKSPACE_PATH_DENIED', 'The requested workspace directory changed while listing it.', { reason: 'changed' })
+      }
+      signal?.throwIfAborted()
+      const canonical = await realpath(verified.canonical)
+      if (process.platform === 'win32') {
+        const rootDrive = parse(root).root.toLowerCase()
+        const canonicalDrive = parse(canonical).root.toLowerCase()
+        if (rootDrive !== canonicalDrive) {
+          throw this.scopeError('WORKSPACE_PATH_DENIED', 'The requested workspace path is outside the CodeX workspace.', { reason: 'outside-root' })
+        }
+      }
+      if (isPathOutside(relative(root, canonical)) || canonical !== verified.canonical) {
+        throw this.scopeError('WORKSPACE_PATH_DENIED', 'The requested workspace path is outside the CodeX workspace.', { reason: 'outside-root' })
+      }
+    } catch (error) {
+      if (error instanceof RpcError) throw error
+      if (signal?.aborted) signal.throwIfAborted()
       const reason = (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'not-found' : 'io'
       throw this.scopeError('WORKSPACE_PATH_DENIED', 'The requested workspace path is unavailable.', { reason })
     }
