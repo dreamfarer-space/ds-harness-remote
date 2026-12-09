@@ -109303,17 +109303,116 @@ function dimension(value, max) {
 var MAX_READ_BYTES = 4 * 1024 * 1024;
 var MAX_LIST_ENTRIES = 500;
 var LIST_LSTAT_CONCURRENCY = 16;
+var HOST_METADATA_IO_CONCURRENCY = 32;
+var WorkspaceMetadataIoLimiter = class {
+  capacity;
+  maxPerRequest;
+  active = 0;
+  waiters = [];
+  constructor(capacity = HOST_METADATA_IO_CONCURRENCY, maxPerRequest) {
+    this.capacity = Number.isFinite(capacity) ? Math.max(1, Math.floor(capacity)) : HOST_METADATA_IO_CONCURRENCY;
+    const defaultMaxPerRequest = this.capacity <= 1 ? 1 : Math.max(1, Math.min(LIST_LSTAT_CONCURRENCY, Math.floor(this.capacity / 2)));
+    this.maxPerRequest = maxPerRequest !== void 0 && Number.isFinite(maxPerRequest) ? Math.max(1, Math.min(this.capacity, Math.floor(maxPerRequest))) : defaultMaxPerRequest;
+  }
+  get activeCount() {
+    return this.active;
+  }
+  get queuedCount() {
+    return this.waiters.length;
+  }
+  acquire(signal) {
+    if (signal?.aborted) {
+      return Promise.reject(signal.reason);
+    }
+    if (this.active < this.capacity) {
+      this.active += 1;
+      return Promise.resolve(this.createPermit());
+    }
+    return new Promise((resolve13, reject) => {
+      const waiter = {
+        resolve: resolve13,
+        reject,
+        signal,
+        settled: false
+      };
+      if (signal) {
+        const onAbort = () => {
+          if (waiter.settled) return;
+          waiter.settled = true;
+          const idx = this.waiters.indexOf(waiter);
+          if (idx !== -1) this.waiters.splice(idx, 1);
+          reject(signal.reason);
+        };
+        waiter.onAbort = onAbort;
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+      this.waiters.push(waiter);
+    });
+  }
+  createPermit() {
+    let released = false;
+    return {
+      release: () => {
+        if (released) return;
+        released = true;
+        this.releaseOne();
+      }
+    };
+  }
+  releaseOne() {
+    while (this.waiters.length > 0) {
+      const next = this.waiters.shift();
+      if (next.onAbort && next.signal) {
+        next.signal.removeEventListener("abort", next.onAbort);
+      }
+      if (next.settled) continue;
+      if (next.signal?.aborted) {
+        next.settled = true;
+        next.reject(next.signal.reason);
+        continue;
+      }
+      next.settled = true;
+      next.resolve(this.createPermit());
+      return;
+    }
+    this.active = Math.max(0, this.active - 1);
+  }
+};
+var DEFAULT_HOST_METADATA_IO_LIMITER = new WorkspaceMetadataIoLimiter(
+  HOST_METADATA_IO_CONCURRENCY,
+  LIST_LSTAT_CONCURRENCY
+);
+function runWithMetadataPermit(permit, operation) {
+  let promise2;
+  try {
+    promise2 = Promise.resolve(operation());
+  } catch (error62) {
+    permit.release();
+    return Promise.reject(error62);
+  }
+  const tracked = promise2.finally(() => {
+    permit.release();
+  });
+  void tracked.catch(() => void 0);
+  return tracked;
+}
 async function listWorkspaceDirectory(target3, signal, ops) {
   const readDir = ops?.readDir ?? ((dir, options) => readdir4(dir, options));
   const statEntry = ops?.statEntry ?? ((entryPath) => lstat6(entryPath));
+  const limiter = ops?.limiter ?? DEFAULT_HOST_METADATA_IO_LIMITER;
   const rawConcurrency = ops?.concurrency ?? LIST_LSTAT_CONCURRENCY;
-  const concurrency = Number.isFinite(rawConcurrency) ? Math.max(1, Math.floor(rawConcurrency)) : LIST_LSTAT_CONCURRENCY;
+  const requestedConcurrency = Number.isFinite(rawConcurrency) ? Math.max(1, Math.floor(rawConcurrency)) : LIST_LSTAT_CONCURRENCY;
+  const concurrency = Math.min(requestedConcurrency, limiter.maxPerRequest);
   signal.throwIfAborted();
   let aborted2 = false;
   let onAbort;
+  const requestAbortController = new AbortController();
   const abortPromise = new Promise((_, reject) => {
     onAbort = () => {
       aborted2 = true;
+      if (!requestAbortController.signal.aborted) {
+        requestAbortController.abort(signal.reason);
+      }
       reject(signal.reason);
     };
     if (signal.aborted) {
@@ -109324,7 +109423,12 @@ async function listWorkspaceDirectory(target3, signal, ops) {
   });
   void abortPromise.catch(() => void 0);
   const workPromise = (async () => {
-    const entries = await readDir(target3, { withFileTypes: true });
+    const readDirPermit = await limiter.acquire(requestAbortController.signal);
+    if (aborted2 || signal.aborted) {
+      readDirPermit.release();
+      throw signal.reason;
+    }
+    const entries = await runWithMetadataPermit(readDirPermit, () => readDir(target3, { withFileTypes: true }));
     if (aborted2 || signal.aborted) throw signal.reason;
     const slice = entries.slice(0, MAX_LIST_ENTRIES);
     const truncated = entries.length > MAX_LIST_ENTRIES;
@@ -109336,56 +109440,91 @@ async function listWorkspaceDirectory(target3, signal, ops) {
     let earliestErrorIndex = Number.POSITIVE_INFINITY;
     let earliestError = void 0;
     const workerCount = Math.min(concurrency, slice.length);
-    await new Promise((resolve13, reject) => {
-      let finished = false;
-      const settleDone = (error62, hasError = false) => {
-        if (finished) return;
-        finished = true;
-        if (hasError) reject(error62);
-        else resolve13();
-      };
-      const worker = async () => {
-        while (true) {
-          if (aborted2 || signal.aborted || finished) return;
-          const index = nextIndex;
-          if (index >= slice.length || index >= earliestErrorIndex) return;
-          nextIndex = index + 1;
-          const name2 = slice[index].name;
-          try {
-            const info = await statEntry(join11(target3, name2));
-            if (aborted2 || signal.aborted || finished) return;
-            if (!info.isSymbolicLink()) {
-              slots[index] = {
-                name: name2,
-                type: info.isDirectory() ? "directory" : info.isFile() ? "file" : "other",
-                ...info.isFile() ? { size: info.size } : {}
-              };
-            }
-          } catch (error62) {
-            if (aborted2 || signal.aborted || finished) return;
-            if (index < earliestErrorIndex) {
-              earliestErrorIndex = index;
-              earliestError = error62;
-            }
-          }
-          settled[index] = 1;
-          while (firstUnsettled < slice.length && settled[firstUnsettled] === 1) {
-            firstUnsettled++;
-          }
-          if (firstUnsettled >= earliestErrorIndex) {
-            settleDone(earliestError, true);
-            return;
-          }
-          if (firstUnsettled === slice.length) {
-            settleDone();
-            return;
-          }
-        }
-      };
-      for (let i = 0; i < workerCount; i++) {
-        void worker();
+    const workerAbortController = new AbortController();
+    const abortWorkers = () => {
+      if (!workerAbortController.signal.aborted) {
+        workerAbortController.abort(signal.aborted ? signal.reason : void 0);
       }
-    });
+    };
+    const onRequestAbort = () => abortWorkers();
+    if (requestAbortController.signal.aborted) {
+      abortWorkers();
+    } else {
+      requestAbortController.signal.addEventListener("abort", onRequestAbort, { once: true });
+    }
+    try {
+      await new Promise((resolve13, reject) => {
+        let finished = false;
+        const settleDone = (error62, hasError = false) => {
+          if (finished) return;
+          finished = true;
+          abortWorkers();
+          if (hasError) reject(error62);
+          else resolve13();
+        };
+        const worker = async () => {
+          while (true) {
+            if (aborted2 || signal.aborted || finished) return;
+            if (nextIndex >= slice.length || nextIndex >= earliestErrorIndex) {
+              abortWorkers();
+              return;
+            }
+            let permit;
+            try {
+              permit = await limiter.acquire(workerAbortController.signal);
+            } catch {
+              return;
+            }
+            if (aborted2 || signal.aborted || finished || nextIndex >= slice.length || nextIndex >= earliestErrorIndex) {
+              permit.release();
+              if (nextIndex >= slice.length || nextIndex >= earliestErrorIndex) abortWorkers();
+              return;
+            }
+            const index = nextIndex++;
+            if (nextIndex >= slice.length || nextIndex >= earliestErrorIndex) {
+              abortWorkers();
+            }
+            const name2 = slice[index].name;
+            try {
+              const info = await runWithMetadataPermit(permit, () => statEntry(join11(target3, name2)));
+              if (aborted2 || signal.aborted || finished) return;
+              if (!info.isSymbolicLink()) {
+                slots[index] = {
+                  name: name2,
+                  type: info.isDirectory() ? "directory" : info.isFile() ? "file" : "other",
+                  ...info.isFile() ? { size: info.size } : {}
+                };
+              }
+            } catch (error62) {
+              if (aborted2 || signal.aborted || finished) return;
+              if (index < earliestErrorIndex) {
+                earliestErrorIndex = index;
+                earliestError = error62;
+                if (nextIndex >= earliestErrorIndex) abortWorkers();
+              }
+            }
+            settled[index] = 1;
+            while (firstUnsettled < slice.length && settled[firstUnsettled] === 1) {
+              firstUnsettled++;
+            }
+            if (firstUnsettled >= earliestErrorIndex) {
+              settleDone(earliestError, true);
+              return;
+            }
+            if (firstUnsettled === slice.length) {
+              settleDone();
+              return;
+            }
+          }
+        };
+        for (let i = 0; i < workerCount; i++) {
+          void worker();
+        }
+      });
+    } finally {
+      requestAbortController.signal.removeEventListener("abort", onRequestAbort);
+      abortWorkers();
+    }
     if (aborted2 || signal.aborted) throw signal.reason;
     const result = slots.filter((item) => item !== void 0);
     return { entries: result, truncated };
@@ -109395,6 +109534,9 @@ async function listWorkspaceDirectory(target3, signal, ops) {
     return await Promise.race([workPromise, abortPromise]);
   } finally {
     if (onAbort) signal.removeEventListener("abort", onAbort);
+    if (!requestAbortController.signal.aborted) {
+      requestAbortController.abort();
+    }
   }
 }
 var WorkspaceBridgeState = class extends RemoteTerminalState {

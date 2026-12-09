@@ -6,10 +6,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   CodexWorkspaceBridge,
   CodexWorkspaceState,
+  DEFAULT_HOST_METADATA_IO_LIMITER,
+  HOST_METADATA_IO_CONCURRENCY,
   LIST_LSTAT_CONCURRENCY,
   MAX_LIST_ENTRIES,
   WorkspaceBridge,
   WorkspaceBridgeState,
+  WorkspaceMetadataIoLimiter,
   listWorkspaceDirectory,
   subprocessTerminalSpawner,
   type ListWorkspaceDirectoryOptions,
@@ -18,6 +21,8 @@ import {
   type WorkspaceDirentLike,
   type WorkspaceStatsLike,
 } from '../src/codex-workspace-bridge.js'
+import { AcpRemoteGateway } from '../src/acp/gateway.js'
+import type { SafeLogger } from '../src/logging.js'
 
 const signal = new AbortController().signal
 const states: CodexWorkspaceState[] = []
@@ -525,37 +530,51 @@ describe('workspaceFiles/list bounded concurrent lstat, abort control, and deter
       // 2a. Deferred readDir aborted before settle rejects immediately with custom reason; late resolve starts 0 lstat calls.
       const enumResolveReason = new Error('enum-abort-late-resolve')
       const enumResolveController = new AbortController()
+      const enumResolveStarted = deferred<void>()
       const enumResolveGate = deferred<WorkspaceDirentLike[]>()
+      const enumResolveReadDir = vi.fn(() => {
+        enumResolveStarted.resolve()
+        return enumResolveGate.promise
+      })
       const enumResolveStat = vi.fn(async () => fakeStats('file', 1))
 
       const enumResolveListing = listWorkspaceDirectory('/workspace', enumResolveController.signal, {
-        readDir: () => enumResolveGate.promise,
+        readDir: enumResolveReadDir,
         statEntry: enumResolveStat,
       })
 
+      await enumResolveStarted.promise
+      expect(enumResolveReadDir).toHaveBeenCalledTimes(1)
       enumResolveController.abort(enumResolveReason)
       await expect(enumResolveListing).rejects.toBe(enumResolveReason)
 
       enumResolveGate.resolve([fakeDirent('late-a.txt', 'file'), fakeDirent('late-dir', 'dir')])
-      await new Promise(resolve => setTimeout(resolve, 20))
+      await new Promise(resolve => setImmediate(resolve))
       expect(enumResolveStat).not.toHaveBeenCalled()
 
       // 2b. Deferred readDir aborted before settle; late reject emits no unhandledRejection.
       const enumRejectReason = new Error('enum-abort-late-reject')
       const enumRejectController = new AbortController()
+      const enumRejectStarted = deferred<void>()
       const enumRejectGate = deferred<WorkspaceDirentLike[]>()
+      const enumRejectReadDir = vi.fn(() => {
+        enumRejectStarted.resolve()
+        return enumRejectGate.promise
+      })
       const enumRejectStat = vi.fn(async () => fakeStats('file', 1))
 
       const enumRejectListing = listWorkspaceDirectory('/workspace', enumRejectController.signal, {
-        readDir: () => enumRejectGate.promise,
+        readDir: enumRejectReadDir,
         statEntry: enumRejectStat,
       })
 
+      await enumRejectStarted.promise
+      expect(enumRejectReadDir).toHaveBeenCalledTimes(1)
       enumRejectController.abort(enumRejectReason)
       await expect(enumRejectListing).rejects.toBe(enumRejectReason)
 
       enumRejectGate.reject(Object.assign(new Error('late readdir failure'), { code: 'EIO' }))
-      await new Promise(resolve => setTimeout(resolve, 20))
+      await new Promise(resolve => setImmediate(resolve))
       expect(enumRejectStat).not.toHaveBeenCalled()
 
       // 3. Mid-flight abort during concurrent lstat rejects immediately with custom reason, stops scheduling, and handles late settle.
@@ -909,22 +928,56 @@ describe('workspaceFiles/list bounded concurrent lstat, abort control, and deter
           }
         }
 
-        // 3. Real readDir-phase abort with custom reason propagates verbatim (not WORKSPACE_UNAVAILABLE).
-        {
+        // 3. Real readDir-phase abort with custom reason propagates verbatim (not WORKSPACE_UNAVAILABLE),
+        // waiting deterministically for readDir invocation before aborting and verifying both late reject and late resolve.
+        for (const lateOutcome of ['reject', 'resolve'] as const) {
+          const unhandled: unknown[] = []
+          const onUnhandled = (reason: unknown) => { unhandled.push(reason) }
+          process.on('unhandledRejection', onUnhandled)
+
+          const readDirStarted = deferred<void>()
           const readDirGate = deferred<WorkspaceDirentLike[]>()
-          const customReason = new Error(`${scope.name}-readdir-abort`)
+          const customReason = new Error(`${scope.name}-readdir-abort-${lateOutcome}`)
           const controller = new AbortController()
-          const bridge = scope.create({
-            readDir: () => readDirGate.promise,
+          const readDirSpy = vi.fn(() => {
+            readDirStarted.resolve()
+            return readDirGate.promise
           })
+          const statEntrySpy = vi.fn(async () => fakeStats('file', 1))
+          const limiter = new WorkspaceMetadataIoLimiter(2, 1)
+          const bridge = scope.create({
+            limiter,
+            readDir: readDirSpy,
+            statEntry: statEntrySpy,
+          })
+          let gateSettled = false
           try {
             const pending = bridge.call('workspaceFiles/list', { args: { workspaceFileScopeId: scope.scopeId, path: '.' } }, controller.signal)
-            await new Promise(resolve => setTimeout(resolve, 10))
+            await readDirStarted.promise
+            expect(readDirSpy).toHaveBeenCalledTimes(1)
+            expect(limiter.activeCount).toBe(1)
+
             controller.abort(customReason)
             await expect(pending).rejects.toBe(customReason)
-            readDirGate.reject(Object.assign(new Error('late readdir error'), { code: 'EIO' }))
-            await new Promise(resolve => setTimeout(resolve, 10))
+            // Permit stays held until the in-flight readDir actually settles.
+            expect(limiter.activeCount).toBe(1)
+
+            gateSettled = true
+            if (lateOutcome === 'reject') {
+              readDirGate.reject(Object.assign(new Error('late readdir error'), { code: 'EIO' }))
+            } else {
+              readDirGate.resolve([fakeDirent('late.txt', 'file')])
+            }
+            await vi.waitFor(() => expect(limiter.activeCount).toBe(0))
+            await new Promise(resolve => setImmediate(resolve))
+            expect(statEntrySpy).not.toHaveBeenCalled()
+            expect(unhandled).toEqual([])
           } finally {
+            if (!gateSettled) {
+              readDirGate.resolve([])
+              await vi.waitFor(() => expect(limiter.activeCount).toBe(0))
+            }
+            process.off('unhandledRejection', onUnhandled)
             await bridge.closeAll()
           }
         }
@@ -973,6 +1026,246 @@ describe('workspaceFiles/list bounded concurrent lstat, abort control, and deter
       }
     } finally {
       vi.restoreAllMocks()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('enforces Host-shared bounded metadata I/O admission across concurrent lists, aborts, early errors, retries, and scopes without single-request starvation', async () => {
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason) }
+    process.on('unhandledRejection', onUnhandled)
+
+    const root = await mkdtemp(join(tmpdir(), 'dsh-shared-admission-'))
+    const limiter = new WorkspaceMetadataIoLimiter(4) // capacity = 4, default maxPerRequest = 2
+    expect(limiter.capacity).toBe(4)
+    expect(limiter.maxPerRequest).toBe(2)
+
+    let inFlight = 0
+    let peakInFlight = 0
+    const allGates: Array<ReturnType<typeof deferred<WorkspaceStatsLike>>> = []
+    const createTrackedStat = (gatesOut: Array<ReturnType<typeof deferred<WorkspaceStatsLike>>>) =>
+      async (): Promise<WorkspaceStatsLike> => {
+        inFlight += 1
+        if (inFlight > peakInFlight) peakInFlight = inFlight
+        const gate = deferred<WorkspaceStatsLike>()
+        gatesOut.push(gate)
+        allGates.push(gate)
+        try {
+          return await gate.promise
+        } finally {
+          inFlight -= 1
+        }
+      }
+
+    try {
+      // 1. Single slow request cannot monopolize all Host permits (holds at most maxPerRequest = 2 of 4),
+      // so a concurrent normal request in another scope completes immediately.
+      const slowGates: Array<ReturnType<typeof deferred<WorkspaceStatsLike>>> = []
+      const slowController = new AbortController()
+      const slowCodexBridge = new CodexWorkspaceBridge(async () => root, () => true, undefined, undefined, {
+        limiter,
+        concurrency: LIST_LSTAT_CONCURRENCY, // must still be capped to limiter.maxPerRequest (2)
+        readDir: async () => Array.from({ length: 6 }, (_, i) => fakeDirent(`slow-${i}.txt`, 'file')),
+        statEntry: createTrackedStat(slowGates),
+      })
+      const fastAcpBridge = createAcpWorkspaceBridge(async () => root, {
+        limiter,
+        readDir: async () => [fakeDirent('fast-a.txt', 'file'), fakeDirent('fast-b.txt', 'file')],
+        statEntry: async () => fakeStats('file', 12),
+      })
+
+      try {
+        const slowCall = slowCodexBridge.call('workspaceFiles/list', { args: { workspaceFileScopeId: 'codex:one', path: '.' } }, slowController.signal)
+        await vi.waitFor(() => expect(slowGates.length).toBe(2))
+        expect(limiter.activeCount).toBe(2)
+        expect(inFlight).toBe(2)
+
+        // Normal ACP request succeeds while slow CodeX request is completely hung on its 2 permits.
+        const fastResult = await fastAcpBridge.call('workspaceFiles/list', { args: { workspaceFileScopeId: 'acp:codex:one', path: '.' } }, signal)
+        expect(fastResult).toEqual({
+          ok: true,
+          value: {
+            path: '.',
+            truncated: false,
+            entries: [
+              { name: 'fast-a.txt', type: 'file', size: 12 },
+              { name: 'fast-b.txt', type: 'file', size: 12 },
+            ],
+          },
+        })
+        expect(limiter.activeCount).toBe(2)
+
+        // 2. Second slow request fills the remaining 2 permits (total = 4 === capacity).
+        // A third queued request that aborts while waiting rejects immediately with its custom reason and submits 0 I/O.
+        const slow2Gates: Array<ReturnType<typeof deferred<WorkspaceStatsLike>>> = []
+        const slow2AcpBridge = createAcpWorkspaceBridge(async () => root, {
+          limiter,
+          concurrency: 4,
+          readDir: async () => Array.from({ length: 4 }, (_, i) => fakeDirent(`s2-${i}.txt`, 'file')),
+          statEntry: createTrackedStat(slow2Gates),
+        })
+        const queuedReadDirSpy = vi.fn(async () => [fakeDirent('never.txt', 'file')])
+        const queuedStatSpy = vi.fn(async () => fakeStats('file', 1))
+        const queuedBridge = new CodexWorkspaceBridge(async () => root, () => true, undefined, undefined, {
+          limiter,
+          readDir: queuedReadDirSpy,
+          statEntry: queuedStatSpy,
+        })
+
+        try {
+          const slow2Call = slow2AcpBridge.call('workspaceFiles/list', { args: { workspaceFileScopeId: 'acp:codex:two', path: '.' } }, signal)
+          await vi.waitFor(() => expect(slow2Gates.length).toBe(2))
+          expect(limiter.activeCount).toBe(4)
+          expect(inFlight).toBe(4)
+
+          const queuedController = new AbortController()
+          const queuedReason = new Error('queued-waiter-aborted')
+          const queuedCall = queuedBridge.call('workspaceFiles/list', { args: { workspaceFileScopeId: 'codex:three', path: '.' } }, queuedController.signal)
+          await vi.waitFor(() => expect(limiter.queuedCount).toBe(1))
+          queuedController.abort(queuedReason)
+          await expect(queuedCall).rejects.toBe(queuedReason)
+          expect(limiter.queuedCount).toBe(0)
+          expect(queuedReadDirSpy).not.toHaveBeenCalled()
+          expect(queuedStatSpy).not.toHaveBeenCalled()
+
+          // 3. Abort/timeout of slowCall returns immediately, yet its 2 already-dispatched lstats
+          // retain their permits until true settle; a retry submitted now cannot exceed capacity (4).
+          const slowTimeoutReason = new Error('slow-smb-timeout')
+          slowController.abort(slowTimeoutReason)
+          await expect(slowCall).rejects.toBe(slowTimeoutReason)
+          expect(limiter.activeCount).toBe(4)
+          expect(inFlight).toBe(4)
+
+          const retryReadDirSpy = vi.fn(async () => [fakeDirent('retry.txt', 'file')])
+          const retryBridge = new CodexWorkspaceBridge(async () => root, () => true, undefined, undefined, {
+            limiter,
+            readDir: retryReadDirSpy,
+            statEntry: async () => fakeStats('file', 7),
+          })
+          const retryCall = retryBridge.call('workspaceFiles/list', { args: { workspaceFileScopeId: 'codex:retry', path: '.' } }, signal)
+          await vi.waitFor(() => expect(limiter.queuedCount).toBe(1))
+          // Retry cannot dispatch while all 4 permits are still occupied by in-flight operations.
+          expect(retryReadDirSpy).not.toHaveBeenCalled()
+          expect(peakInFlight).toBeLessThanOrEqual(limiter.capacity)
+
+          // 4. Early error on slow2Call (index 0 fails with ENOENT while index 1 is still in-flight):
+          // slow2Call rejects immediately with not-found, yet index 1 retains its permit until it truly settles.
+          slow2Gates[0]!.reject(Object.assign(new Error('missing'), { code: 'ENOENT' }))
+          await expect(slow2Call).rejects.toMatchObject({
+            code: 'ACP_WORKSPACE_UNAVAILABLE',
+            details: { reason: 'not-found' },
+          })
+          // Index 0 settled -> freed 1 permit -> retryCall immediately picks it up and completes!
+          const retryResult = await retryCall
+          expect(retryResult).toEqual({
+            ok: true,
+            value: {
+              path: '.',
+              truncated: false,
+              entries: [{ name: 'retry.txt', type: 'file', size: 7 }],
+            },
+          })
+          // Remaining 3 orphaned operations (slowGates[0], slowGates[1], slow2Gates[1]) still hold 3 permits.
+          expect(limiter.activeCount).toBe(3)
+          expect(inFlight).toBe(3)
+
+          // 5. Late settlements return all remaining permits cleanly with zero unhandledRejection.
+          slowGates[0]!.reject(Object.assign(new Error('late smb error'), { code: 'EIO' }))
+          slowGates[1]!.resolve(fakeStats('file', 99))
+          slow2Gates[1]!.reject(Object.assign(new Error('late nfs error'), { code: 'EIO' }))
+          await vi.waitFor(() => expect(limiter.activeCount).toBe(0))
+          expect(inFlight).toBe(0)
+          expect(limiter.queuedCount).toBe(0)
+          expect(peakInFlight).toBeLessThanOrEqual(limiter.capacity)
+          expect(unhandled).toEqual([])
+          await retryBridge.closeAll()
+        } finally {
+          await slow2AcpBridge.closeAll()
+          await queuedBridge.closeAll()
+        }
+      } finally {
+        await slowCodexBridge.closeAll()
+        await fastAcpBridge.closeAll()
+      }
+    } finally {
+      for (const gate of allGates) gate.resolve(fakeStats('file', 0))
+      process.off('unhandledRejection', onUnhandled)
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('wires real AcpRemoteGateway (multi-connection AcpWorkspaceTools) and CodexWorkspaceBridge through DEFAULT_HOST_METADATA_IO_LIMITER', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-real-host-admission-'))
+    const cwd = await realpath(root)
+    await writeFile(join(cwd, 'shared.txt'), 'ok')
+
+    const noopLogger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } as unknown as SafeLogger
+    let nextNativeId = 0
+    const acpClient = {
+      start: async () => {},
+      isReady: () => true,
+      call: async () => ({ sessionId: `native-${++nextNativeId}` }),
+      respond: async () => {},
+      respondError: async () => {},
+      onInbound: () => () => {},
+      onUnavailable: () => () => {},
+      close: async () => {},
+    }
+    const gateway = new AcpRemoteGateway(
+      { enabled: true, backends: [{ id: 'cursor', enabled: true, command: 'cursor', args: [] }] },
+      noopLogger,
+      () => acpClient,
+      undefined,
+      () => true,
+    )
+    const codexBridge = new CodexWorkspaceBridge(async () => cwd, () => true)
+    const heldPermits: Array<{ release(): void }> = []
+
+    try {
+      await gateway.start()
+      const peer1 = gateway.createPeer({ connectionId: 'conn-1', peerDeviceId: 'dev-1' }, async () => {})!
+      const peer2 = gateway.createPeer({ connectionId: 'conn-2', peerDeviceId: 'dev-2' }, async () => {})!
+      await peer1.call({ method: 'session/new', params: { backend: 'cursor', cwd } })
+      await peer2.call({ method: 'session/new', params: { backend: 'cursor', cwd } })
+
+      // Saturate the real Host-shared DEFAULT_HOST_METADATA_IO_LIMITER.
+      expect(DEFAULT_HOST_METADATA_IO_LIMITER.capacity).toBe(HOST_METADATA_IO_CONCURRENCY)
+      expect(DEFAULT_HOST_METADATA_IO_LIMITER.maxPerRequest).toBe(LIST_LSTAT_CONCURRENCY)
+      for (let i = 0; i < DEFAULT_HOST_METADATA_IO_LIMITER.capacity; i++) {
+        heldPermits.push(await DEFAULT_HOST_METADATA_IO_LIMITER.acquire())
+      }
+      expect(DEFAULT_HOST_METADATA_IO_LIMITER.activeCount).toBe(HOST_METADATA_IO_CONCURRENCY)
+
+      // Dispatch workspaceFiles/list across 2 real ACP peer connections + 1 real CodeX bridge simultaneously.
+      const acpList1 = peer1.call({
+        method: 'dsh/toolCall',
+        params: { backend: 'cursor', sessionId: 'native-1', endpoint: 'workspaceFiles/list', args: { workspaceFileScopeId: 'cursor:native-1', path: '.' } },
+      })
+      const acpList2 = peer2.call({
+        method: 'dsh/toolCall',
+        params: { backend: 'cursor', sessionId: 'native-2', endpoint: 'workspaceFiles/list', args: { workspaceFileScopeId: 'cursor:native-2', path: '.' } },
+      })
+      const codexList = codexBridge.call('workspaceFiles/list', { args: { workspaceFileScopeId: 'codex:one', path: '.' } }, signal)
+
+      // All 3 real connections must queue behind the same DEFAULT_HOST_METADATA_IO_LIMITER.
+      await vi.waitFor(() => expect(DEFAULT_HOST_METADATA_IO_LIMITER.queuedCount).toBe(3))
+
+      // Release all held permits -> all 3 real connections complete and return activeCount to 0.
+      while (heldPermits.length > 0) heldPermits.pop()!.release()
+
+      const [res1, res2, res3] = await Promise.all([acpList1, acpList2, codexList])
+      expect(res1).toMatchObject({ path: '.', entries: [{ name: 'shared.txt', type: 'file', size: 2 }], truncated: false })
+      expect(res2).toMatchObject({ path: '.', entries: [{ name: 'shared.txt', type: 'file', size: 2 }], truncated: false })
+      expect(res3).toEqual({
+        ok: true,
+        value: { path: '.', entries: [{ name: 'shared.txt', type: 'file', size: 2 }], truncated: false },
+      })
+      expect(DEFAULT_HOST_METADATA_IO_LIMITER.activeCount).toBe(0)
+      expect(DEFAULT_HOST_METADATA_IO_LIMITER.queuedCount).toBe(0)
+    } finally {
+      while (heldPermits.length > 0) heldPermits.pop()!.release()
+      await codexBridge.closeAll()
+      await gateway.close()
       await rm(root, { recursive: true, force: true })
     }
   })

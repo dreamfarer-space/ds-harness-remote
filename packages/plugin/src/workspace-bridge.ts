@@ -10,6 +10,7 @@ export * from './remote-terminal-provider.js'
 const MAX_READ_BYTES = 4 * 1024 * 1024
 export const MAX_LIST_ENTRIES = 500
 export const LIST_LSTAT_CONCURRENCY = 16
+export const HOST_METADATA_IO_CONCURRENCY = 32
 
 export interface WorkspaceDirentLike {
   name: string
@@ -30,18 +31,146 @@ export interface WorkspaceDirectoryEntry {
   size?: number
 }
 
+export interface MetadataIoPermit {
+  release(): void
+}
+
+/**
+ * Host-shared bounded admission controller for workspace metadata I/O (`readdir`
+ * and `lstat`). Ensures total in-flight metadata operations across all peer
+ * connections and scopes (CodeX and ACP) stay within `capacity`, caps any single
+ * request to `maxPerRequest` so one slow directory cannot monopolize the pool,
+ * immediately cancels queued waiters on abort without dispatching I/O, and holds
+ * permits of already-dispatched operations until they truly settle.
+ */
+export class WorkspaceMetadataIoLimiter {
+  readonly capacity: number
+  readonly maxPerRequest: number
+  private active = 0
+  private readonly waiters: Array<{
+    resolve: (permit: MetadataIoPermit) => void
+    reject: (reason?: unknown) => void
+    signal?: AbortSignal
+    onAbort?: () => void
+    settled: boolean
+  }> = []
+
+  constructor(capacity = HOST_METADATA_IO_CONCURRENCY, maxPerRequest?: number) {
+    this.capacity = Number.isFinite(capacity) ? Math.max(1, Math.floor(capacity)) : HOST_METADATA_IO_CONCURRENCY
+    const defaultMaxPerRequest = this.capacity <= 1
+      ? 1
+      : Math.max(1, Math.min(LIST_LSTAT_CONCURRENCY, Math.floor(this.capacity / 2)))
+    this.maxPerRequest = maxPerRequest !== undefined && Number.isFinite(maxPerRequest)
+      ? Math.max(1, Math.min(this.capacity, Math.floor(maxPerRequest)))
+      : defaultMaxPerRequest
+  }
+
+  get activeCount(): number {
+    return this.active
+  }
+
+  get queuedCount(): number {
+    return this.waiters.length
+  }
+
+  acquire(signal?: AbortSignal): Promise<MetadataIoPermit> {
+    if (signal?.aborted) {
+      return Promise.reject(signal.reason)
+    }
+    if (this.active < this.capacity) {
+      this.active += 1
+      return Promise.resolve(this.createPermit())
+    }
+    return new Promise<MetadataIoPermit>((resolve, reject) => {
+      const waiter: (typeof this.waiters)[number] = {
+        resolve,
+        reject,
+        signal,
+        settled: false,
+      }
+      if (signal) {
+        const onAbort = () => {
+          if (waiter.settled) return
+          waiter.settled = true
+          const idx = this.waiters.indexOf(waiter)
+          if (idx !== -1) this.waiters.splice(idx, 1)
+          reject(signal.reason)
+        }
+        waiter.onAbort = onAbort
+        signal.addEventListener('abort', onAbort, { once: true })
+      }
+      this.waiters.push(waiter)
+    })
+  }
+
+  private createPermit(): MetadataIoPermit {
+    let released = false
+    return {
+      release: () => {
+        if (released) return
+        released = true
+        this.releaseOne()
+      },
+    }
+  }
+
+  private releaseOne(): void {
+    while (this.waiters.length > 0) {
+      const next = this.waiters.shift()!
+      if (next.onAbort && next.signal) {
+        next.signal.removeEventListener('abort', next.onAbort)
+      }
+      if (next.settled) continue
+      if (next.signal?.aborted) {
+        next.settled = true
+        next.reject(next.signal.reason)
+        continue
+      }
+      next.settled = true
+      next.resolve(this.createPermit())
+      return
+    }
+    this.active = Math.max(0, this.active - 1)
+  }
+}
+
+export const DEFAULT_HOST_METADATA_IO_LIMITER = new WorkspaceMetadataIoLimiter(
+  HOST_METADATA_IO_CONCURRENCY,
+  LIST_LSTAT_CONCURRENCY,
+)
+
 export interface ListWorkspaceDirectoryOptions {
   readDir?: (path: string, options: { withFileTypes: true }) => Promise<WorkspaceDirentLike[]>
   statEntry?: (path: string) => Promise<WorkspaceStatsLike>
   concurrency?: number
+  limiter?: WorkspaceMetadataIoLimiter
+}
+
+function runWithMetadataPermit<T>(
+  permit: MetadataIoPermit,
+  operation: () => Promise<T>,
+): Promise<T> {
+  let promise: Promise<T>
+  try {
+    promise = Promise.resolve(operation())
+  } catch (error) {
+    permit.release()
+    return Promise.reject(error)
+  }
+  const tracked = promise.finally(() => {
+    permit.release()
+  })
+  void tracked.catch(() => undefined)
+  return tracked
 }
 
 /**
  * Lists up to `MAX_LIST_ENTRIES` entries in `target`, verifying every entry
- * via bounded concurrent `lstat` so post-`readdir` deletions, symlink/junction
- * replacements, and Windows reparse points retain exact `lstat` semantics while
- * preserving `readdir` entry ordering, earliest-index error priority, and
- * prompt `AbortSignal` rejection across both enumeration and stat phases.
+ * via bounded concurrent `lstat` admitted through a Host-shared metadata I/O
+ * limiter so post-`readdir` deletions, symlink/junction replacements, and
+ * Windows reparse points retain exact `lstat` semantics while preserving
+ * `readdir` entry ordering, earliest-index error priority, and prompt
+ * `AbortSignal` rejection across queuing, enumeration, and stat phases.
  */
 export async function listWorkspaceDirectory(
   target: string,
@@ -50,16 +179,22 @@ export async function listWorkspaceDirectory(
 ): Promise<{ entries: WorkspaceDirectoryEntry[]; truncated: boolean }> {
   const readDir = ops?.readDir ?? ((dir: string, options: { withFileTypes: true }) => readdir(dir, options))
   const statEntry = ops?.statEntry ?? ((entryPath: string) => lstat(entryPath))
+  const limiter = ops?.limiter ?? DEFAULT_HOST_METADATA_IO_LIMITER
   const rawConcurrency = ops?.concurrency ?? LIST_LSTAT_CONCURRENCY
-  const concurrency = Number.isFinite(rawConcurrency) ? Math.max(1, Math.floor(rawConcurrency)) : LIST_LSTAT_CONCURRENCY
+  const requestedConcurrency = Number.isFinite(rawConcurrency) ? Math.max(1, Math.floor(rawConcurrency)) : LIST_LSTAT_CONCURRENCY
+  const concurrency = Math.min(requestedConcurrency, limiter.maxPerRequest)
 
   signal.throwIfAborted()
 
   let aborted = false
   let onAbort: (() => void) | undefined
+  const requestAbortController = new AbortController()
   const abortPromise = new Promise<never>((_, reject) => {
     onAbort = () => {
       aborted = true
+      if (!requestAbortController.signal.aborted) {
+        requestAbortController.abort(signal.reason)
+      }
       reject(signal.reason)
     }
     if (signal.aborted) {
@@ -71,7 +206,12 @@ export async function listWorkspaceDirectory(
   void abortPromise.catch(() => undefined)
 
   const workPromise = (async (): Promise<{ entries: WorkspaceDirectoryEntry[]; truncated: boolean }> => {
-    const entries = await readDir(target, { withFileTypes: true })
+    const readDirPermit = await limiter.acquire(requestAbortController.signal)
+    if (aborted || signal.aborted) {
+      readDirPermit.release()
+      throw signal.reason
+    }
+    const entries = await runWithMetadataPermit(readDirPermit, () => readDir(target, { withFileTypes: true }))
     if (aborted || signal.aborted) throw signal.reason
 
     const slice = entries.slice(0, MAX_LIST_ENTRIES)
@@ -86,59 +226,94 @@ export async function listWorkspaceDirectory(
     let earliestError: unknown = undefined
 
     const workerCount = Math.min(concurrency, slice.length)
-
-    await new Promise<void>((resolve, reject) => {
-      let finished = false
-      const settleDone = (error?: unknown, hasError = false): void => {
-        if (finished) return
-        finished = true
-        if (hasError) reject(error)
-        else resolve()
+    const workerAbortController = new AbortController()
+    const abortWorkers = () => {
+      if (!workerAbortController.signal.aborted) {
+        workerAbortController.abort(signal.aborted ? signal.reason : undefined)
       }
+    }
+    const onRequestAbort = () => abortWorkers()
+    if (requestAbortController.signal.aborted) {
+      abortWorkers()
+    } else {
+      requestAbortController.signal.addEventListener('abort', onRequestAbort, { once: true })
+    }
 
-      const worker = async (): Promise<void> => {
-        while (true) {
-          if (aborted || signal.aborted || finished) return
-          const index = nextIndex
-          if (index >= slice.length || index >= earliestErrorIndex) return
-          nextIndex = index + 1
-          const name = slice[index]!.name
-          try {
-            const info = await statEntry(join(target, name))
+    try {
+      await new Promise<void>((resolve, reject) => {
+        let finished = false
+        const settleDone = (error?: unknown, hasError = false): void => {
+          if (finished) return
+          finished = true
+          abortWorkers()
+          if (hasError) reject(error)
+          else resolve()
+        }
+
+        const worker = async (): Promise<void> => {
+          while (true) {
             if (aborted || signal.aborted || finished) return
-            if (!info.isSymbolicLink()) {
-              slots[index] = {
-                name,
-                type: info.isDirectory() ? 'directory' : info.isFile() ? 'file' : 'other',
-                ...(info.isFile() ? { size: info.size } : {}),
+            if (nextIndex >= slice.length || nextIndex >= earliestErrorIndex) {
+              abortWorkers()
+              return
+            }
+            let permit: MetadataIoPermit
+            try {
+              permit = await limiter.acquire(workerAbortController.signal)
+            } catch {
+              return
+            }
+            if (aborted || signal.aborted || finished || nextIndex >= slice.length || nextIndex >= earliestErrorIndex) {
+              permit.release()
+              if (nextIndex >= slice.length || nextIndex >= earliestErrorIndex) abortWorkers()
+              return
+            }
+            const index = nextIndex++
+            if (nextIndex >= slice.length || nextIndex >= earliestErrorIndex) {
+              abortWorkers()
+            }
+            const name = slice[index]!.name
+            try {
+              const info = await runWithMetadataPermit(permit, () => statEntry(join(target, name)))
+              if (aborted || signal.aborted || finished) return
+              if (!info.isSymbolicLink()) {
+                slots[index] = {
+                  name,
+                  type: info.isDirectory() ? 'directory' : info.isFile() ? 'file' : 'other',
+                  ...(info.isFile() ? { size: info.size } : {}),
+                }
+              }
+            } catch (error) {
+              if (aborted || signal.aborted || finished) return
+              if (index < earliestErrorIndex) {
+                earliestErrorIndex = index
+                earliestError = error
+                if (nextIndex >= earliestErrorIndex) abortWorkers()
               }
             }
-          } catch (error) {
-            if (aborted || signal.aborted || finished) return
-            if (index < earliestErrorIndex) {
-              earliestErrorIndex = index
-              earliestError = error
+            settled[index] = 1
+            while (firstUnsettled < slice.length && settled[firstUnsettled] === 1) {
+              firstUnsettled++
+            }
+            if (firstUnsettled >= earliestErrorIndex) {
+              settleDone(earliestError, true)
+              return
+            }
+            if (firstUnsettled === slice.length) {
+              settleDone()
+              return
             }
           }
-          settled[index] = 1
-          while (firstUnsettled < slice.length && settled[firstUnsettled] === 1) {
-            firstUnsettled++
-          }
-          if (firstUnsettled >= earliestErrorIndex) {
-            settleDone(earliestError, true)
-            return
-          }
-          if (firstUnsettled === slice.length) {
-            settleDone()
-            return
-          }
         }
-      }
 
-      for (let i = 0; i < workerCount; i++) {
-        void worker()
-      }
-    })
+        for (let i = 0; i < workerCount; i++) {
+          void worker()
+        }
+      })
+    } finally {
+      requestAbortController.signal.removeEventListener('abort', onRequestAbort)
+      abortWorkers()
+    }
 
     if (aborted || signal.aborted) throw signal.reason
     const result = slots.filter((item): item is WorkspaceDirectoryEntry => item !== undefined)
@@ -150,6 +325,9 @@ export async function listWorkspaceDirectory(
     return await Promise.race([workPromise, abortPromise])
   } finally {
     if (onAbort) signal.removeEventListener('abort', onAbort)
+    if (!requestAbortController.signal.aborted) {
+      requestAbortController.abort()
+    }
   }
 }
 
