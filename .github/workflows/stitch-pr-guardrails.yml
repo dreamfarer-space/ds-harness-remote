@@ -1,0 +1,47 @@
+name: Stitch PR guardrails (fork-only)
+
+# Fork-only PR hygiene check: enforces `.stitch/GUARDRAILS.md` invariants
+# and runs fork script tests in seconds without waiting for pnpm install.
+# Never submit this file to the upstream repository.
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  stitch-pr-guardrails:
+    # Fork-only guard: never run on upstream or other forks accidentally.
+    if: github.repository == 'dreamfarer-space/ds-harness-remote'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out PR head with history
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24.22.3
+
+      - name: Ensure PR base and head commits exist locally
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null || git fetch --no-tags origin "${BASE_SHA}"
+          git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null || git fetch --no-tags origin "refs/pull/${PR_NUMBER}/head"
+
+      - name: Run Stitch PR guardrail checks
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: node .stitch/check-pr-guardrails.mjs
+
+      - name: Run fork automation unit tests
+        run: node --test .stitch/sync-upstream-main.test.mjs .stitch/check-pr-guardrails.test.mjs

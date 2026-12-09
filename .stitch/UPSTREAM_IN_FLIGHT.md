@@ -1,15 +1,16 @@
 # Upstream In-Flight Work (Do-Not-Overlap Registry)
 
 > Auto-generated fork-only registry from `liguobao/ds-harness-remote` by `.github/workflows/sync-upstream-in-flight.yml`.
-> **Do NOT submit `.stitch/` or `.github/workflows/sync-upstream-in-flight.yml` upstream.**
+> **Do NOT submit `.stitch/` or fork-only workflows (`.github/workflows/sync-upstream-*.yml`, `.github/workflows/stitch-pr-guardrails.yml`) upstream.**
 
 ## Instructions for Stitch Loop & Automated Agents
 
-1. **Read this file before selecting any optimization, bugfix, or refactor target.**
+1. **Read this file and `.stitch/GUARDRAILS.md` before selecting any optimization, bugfix, or refactor target.**
 2. **Skip any topic that overlaps with an Active Upstream Open PR below**, even if the issue still exists on `main`.
 3. **Avoid editing files listed under Hot-Zone Files** unless the change is strictly orthogonal and addresses a distinct root cause.
 4. **Prefer under-served modules** not currently claimed in the Hot-Zone Directories table.
-5. When promoting a change upstream, always branch from clean upstream `main` (never include `.stitch/`).
+5. **Follow `.stitch/GUARDRAILS.md`** for security/concurrency invariants, required bundle rebuilds, and verification commands before opening a PR.
+6. When promoting a change upstream, always branch from clean upstream `main` (never include `.stitch/`).
 
 ## Hot-Zone Directories (Currently Claimed by Open Upstream PRs)
 
