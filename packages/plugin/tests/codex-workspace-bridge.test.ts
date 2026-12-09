@@ -1,9 +1,20 @@
-import { mkdtemp, open, realpath, symlink, writeFile, rm } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, open, realpath, symlink, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { CodexWorkspaceBridge, CodexWorkspaceState, subprocessTerminalSpawner, type RemoteTerminalProcess, type RemoteTerminalSpawner } from '../src/codex-workspace-bridge.js'
+import {
+  CodexWorkspaceBridge,
+  CodexWorkspaceState,
+  LIST_LSTAT_CONCURRENCY,
+  MAX_LIST_ENTRIES,
+  listWorkspaceDirectory,
+  subprocessTerminalSpawner,
+  type RemoteTerminalProcess,
+  type RemoteTerminalSpawner,
+  type WorkspaceDirentLike,
+  type WorkspaceStatsLike,
+} from '../src/codex-workspace-bridge.js'
 
 const signal = new AbortController().signal
 const states: CodexWorkspaceState[] = []
@@ -294,5 +305,379 @@ describe('CodeX workspace and terminal bridge', () => {
     await bridge.call('terminal/close', { args: { agentId: 'codex:one', id: 't1' } }, signal)
     await expect(frame(stream)).resolves.toMatchObject({ type: 'state', info: { state: 'exited' } })
     await bridge.closeAll(); await rm(root, { recursive: true, force: true })
+  })
+})
+
+function fakeDirent(name: string, kind: 'dir' | 'file' | 'symlink' | 'unknown' | 'other'): WorkspaceDirentLike {
+  return {
+    name,
+    isDirectory: () => kind === 'dir',
+    isSymbolicLink: () => kind === 'symlink',
+  }
+}
+
+function fakeStats(kind: 'dir' | 'file' | 'symlink' | 'other', size = 0): WorkspaceStatsLike {
+  return {
+    isSymbolicLink: () => kind === 'symlink',
+    isDirectory: () => kind === 'dir',
+    isFile: () => kind === 'file',
+    size,
+  }
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+describe('workspaceFiles/list dirent fast paths and bounded lstat', () => {
+  it('skips lstat for directories and POSIX symlinks while resolving files, DT_UNKNOWN, and other nodes in order', async () => {
+    const entries: WorkspaceDirentLike[] = [
+      fakeDirent('dir-a', 'dir'),
+      fakeDirent('link-posix', 'symlink'),
+      fakeDirent('file-a.txt', 'file'),
+      fakeDirent('unknown-link', 'unknown'),
+      fakeDirent('unknown-dir', 'unknown'),
+      fakeDirent('unknown-file.bin', 'unknown'),
+      fakeDirent('unknown-fifo', 'unknown'),
+      fakeDirent('socket-node', 'other'),
+      fakeDirent('dir-b', 'dir'),
+    ]
+    const statCalls: string[] = []
+    const statMap: Record<string, WorkspaceStatsLike> = {
+      'file-a.txt': fakeStats('file', 42),
+      'unknown-link': fakeStats('symlink', 0),
+      'unknown-dir': fakeStats('dir', 0),
+      'unknown-file.bin': fakeStats('file', 128),
+      'unknown-fifo': fakeStats('other', 0),
+      'socket-node': fakeStats('other', 0),
+    }
+
+    const result = await listWorkspaceDirectory('/workspace', signal, {
+      platform: 'linux',
+      readDir: async () => entries,
+      statEntry: async entryPath => {
+        const name = entryPath.slice('/workspace'.length + 1)
+        statCalls.push(name)
+        const info = statMap[name]
+        if (!info) throw new Error(`unexpected lstat for ${name}`)
+        return info
+      },
+    })
+
+    expect(statCalls).toEqual([
+      'file-a.txt',
+      'unknown-link',
+      'unknown-dir',
+      'unknown-file.bin',
+      'unknown-fifo',
+      'socket-node',
+    ])
+    expect(result).toEqual({
+      truncated: false,
+      entries: [
+        { name: 'dir-a', type: 'directory' },
+        { name: 'file-a.txt', type: 'file', size: 42 },
+        { name: 'unknown-dir', type: 'directory' },
+        { name: 'unknown-file.bin', type: 'file', size: 128 },
+        { name: 'unknown-fifo', type: 'other' },
+        { name: 'socket-node', type: 'other' },
+        { name: 'dir-b', type: 'directory' },
+      ],
+    })
+  })
+
+  it('routes win32 isSymbolicLink dirents through lstat to keep non-symlink reparse points and omit true symlinks', async () => {
+    const entries: WorkspaceDirentLike[] = [
+      fakeDirent('plain-dir', 'dir'),
+      fakeDirent('true-symlink', 'symlink'),
+      fakeDirent('onedrive-file.docx', 'symlink'),
+      fakeDirent('onedrive-folder', 'symlink'),
+    ]
+    const statCalls: string[] = []
+    const statMap: Record<string, WorkspaceStatsLike> = {
+      'true-symlink': fakeStats('symlink', 0),
+      'onedrive-file.docx': fakeStats('file', 4096),
+      'onedrive-folder': fakeStats('dir', 0),
+    }
+
+    const result = await listWorkspaceDirectory('/win-workspace', signal, {
+      platform: 'win32',
+      readDir: async () => entries,
+      statEntry: async entryPath => {
+        const name = entryPath.slice('/win-workspace'.length + 1)
+        statCalls.push(name)
+        const info = statMap[name]
+        if (!info) throw new Error(`unexpected lstat for ${name}`)
+        return info
+      },
+    })
+
+    expect(statCalls).toEqual(['true-symlink', 'onedrive-file.docx', 'onedrive-folder'])
+    expect(result).toEqual({
+      truncated: false,
+      entries: [
+        { name: 'plain-dir', type: 'directory' },
+        { name: 'onedrive-file.docx', type: 'file', size: 4096 },
+        { name: 'onedrive-folder', type: 'directory' },
+      ],
+    })
+  })
+
+  it('bounds concurrent lstat calls and preserves readdir order even when lstat resolves out of order', async () => {
+    const total = LIST_LSTAT_CONCURRENCY + 10
+    const entries: WorkspaceDirentLike[] = Array.from({ length: total }, (_, i) => fakeDirent(`f-${i}.txt`, 'file'))
+    let inFlight = 0
+    let peakInFlight = 0
+    const gates = new Map<string, ReturnType<typeof deferred<WorkspaceStatsLike>>>()
+
+    const listing = listWorkspaceDirectory('/workspace', signal, {
+      platform: 'linux',
+      concurrency: LIST_LSTAT_CONCURRENCY,
+      readDir: async () => entries,
+      statEntry: async entryPath => {
+        const name = entryPath.slice('/workspace'.length + 1)
+        inFlight++
+        if (inFlight > peakInFlight) peakInFlight = inFlight
+        const gate = deferred<WorkspaceStatsLike>()
+        gates.set(name, gate)
+        try {
+          return await gate.promise
+        } finally {
+          inFlight--
+        }
+      },
+    })
+
+    // Wait until the first batch of workers has dispatched.
+    await vi.waitFor(() => {
+      expect(gates.size).toBe(LIST_LSTAT_CONCURRENCY)
+    })
+    expect(peakInFlight).toBe(LIST_LSTAT_CONCURRENCY)
+
+    // Resolve the first batch in reverse order so completions happen out of order.
+    for (let i = LIST_LSTAT_CONCURRENCY - 1; i >= 0; i--) {
+      gates.get(`f-${i}.txt`)!.resolve(fakeStats('file', i * 10))
+    }
+
+    await vi.waitFor(() => {
+      expect(gates.size).toBe(total)
+    })
+    expect(peakInFlight).toBe(LIST_LSTAT_CONCURRENCY)
+
+    for (let i = total - 1; i >= LIST_LSTAT_CONCURRENCY; i--) {
+      gates.get(`f-${i}.txt`)!.resolve(fakeStats('file', i * 10))
+    }
+
+    const result = await listing
+    expect(result.truncated).toBe(false)
+    expect(result.entries).toEqual(
+      Array.from({ length: total }, (_, i) => ({ name: `f-${i}.txt`, type: 'file', size: i * 10 })),
+    )
+  })
+
+  it('handles pre-aborted and mid-flight aborted signals without extra lstat calls or unhandled rejections', async () => {
+    const preAborted = new AbortController()
+    preAborted.abort()
+    const preReadDir = vi.fn(async () => [fakeDirent('a.txt', 'file')])
+    const preStat = vi.fn(async () => fakeStats('file', 1))
+
+    await expect(listWorkspaceDirectory('/workspace', preAborted.signal, {
+      platform: 'linux',
+      readDir: preReadDir,
+      statEntry: preStat,
+    })).rejects.toMatchObject({ name: 'AbortError' })
+    expect(preReadDir).not.toHaveBeenCalled()
+    expect(preStat).not.toHaveBeenCalled()
+
+    const midController = new AbortController()
+    const entries = Array.from({ length: 10 }, (_, i) => fakeDirent(`item-${i}.txt`, 'file'))
+    const gates: Array<ReturnType<typeof deferred<WorkspaceStatsLike>>> = []
+    const statCalls: string[] = []
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason) }
+    process.on('unhandledRejection', onUnhandled)
+
+    try {
+      const listing = listWorkspaceDirectory('/workspace', midController.signal, {
+        platform: 'linux',
+        concurrency: 2,
+        readDir: async () => entries,
+        statEntry: async entryPath => {
+          statCalls.push(entryPath)
+          const gate = deferred<WorkspaceStatsLike>()
+          gates.push(gate)
+          return gate.promise
+        },
+      })
+
+      await vi.waitFor(() => {
+        expect(gates.length).toBe(2)
+      })
+
+      midController.abort()
+      await expect(listing).rejects.toMatchObject({ name: 'AbortError' })
+
+      // Rejecting and resolving in-flight lstat calls after abort must neither
+      // schedule remaining queued items nor emit unhandledRejection.
+      gates[0]!.reject(Object.assign(new Error('late io failure'), { code: 'EIO' }))
+      gates[1]!.resolve(fakeStats('file', 10))
+      await new Promise(resolve => setTimeout(resolve, 20))
+
+      expect(statCalls).toHaveLength(2)
+      expect(unhandled).toEqual([])
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+    }
+  })
+
+  it('stops scheduling remaining lstat calls when an lstat fails with ENOENT or EACCES', async () => {
+    for (const code of ['ENOENT', 'EACCES'] as const) {
+      const entries = Array.from({ length: 10 }, (_, i) => fakeDirent(`item-${i}.txt`, 'file'))
+      const gates: Array<ReturnType<typeof deferred<WorkspaceStatsLike>>> = []
+      const statCalls: string[] = []
+
+      const listing = listWorkspaceDirectory('/workspace', signal, {
+        platform: 'linux',
+        concurrency: 2,
+        readDir: async () => entries,
+        statEntry: async entryPath => {
+          statCalls.push(entryPath)
+          const gate = deferred<WorkspaceStatsLike>()
+          gates.push(gate)
+          return gate.promise
+        },
+      })
+
+      await vi.waitFor(() => {
+        expect(gates.length).toBe(2)
+      })
+
+      const fsError = Object.assign(new Error(`failed: ${code}`), { code })
+      gates[0]!.reject(fsError)
+      gates[1]!.resolve(fakeStats('file', 10))
+
+      await expect(listing).rejects.toMatchObject({ code })
+      expect(statCalls).toHaveLength(2)
+    }
+  })
+
+  it('lists mixed files, subdirectories, and omits directory links on a real filesystem', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-codex-list-'))
+    const outside = await mkdtemp(join(tmpdir(), 'dsh-codex-list-outside-'))
+    const bridge = new CodexWorkspaceBridge(async () => root, () => true)
+    try {
+      await mkdir(join(root, 'subdir'))
+      await writeFile(join(root, 'alpha.txt'), 'abcde')
+      await writeFile(join(root, 'empty.txt'), '')
+      await symlink(outside, join(root, 'linked-dir'), process.platform === 'win32' ? 'junction' : 'dir')
+
+      const listed = await bridge.call('workspaceFiles/list', { args: { workspaceFileScopeId: 'codex:one', path: '.' } }, signal)
+      expect(listed?.ok).toBe(true)
+      const value = listed?.ok ? listed.value as { path: string; entries: Array<{ name: string; type: string; size?: number }>; truncated: boolean } : undefined
+      expect(value?.path).toBe('.')
+      expect(value?.truncated).toBe(false)
+      expect(value?.entries).toHaveLength(3)
+      expect(value?.entries).toEqual(expect.arrayContaining([
+        { name: 'subdir', type: 'directory' },
+        { name: 'alpha.txt', type: 'file', size: 5 },
+        { name: 'empty.txt', type: 'file', size: 0 },
+      ]))
+      expect(value?.entries.find(e => e.name === 'linked-dir')).toBeUndefined()
+      expect(value?.entries.find(e => e.name === 'subdir')?.size).toBeUndefined()
+    } finally {
+      await bridge.closeAll()
+      await rm(root, { recursive: true, force: true })
+      await rm(outside, { recursive: true, force: true })
+    }
+  })
+
+  it('enforces 500-entry truncation and exact-500 boundary on a real filesystem', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-codex-trunc-'))
+    const bridge = new CodexWorkspaceBridge(async () => root, () => true)
+    try {
+      const exactDir = join(root, 'exact')
+      const overDir = join(root, 'over')
+      await mkdir(exactDir)
+      await mkdir(overDir)
+
+      await Promise.all(Array.from({ length: MAX_LIST_ENTRIES }, (_, i) => writeFile(join(exactDir, `f-${String(i).padStart(3, '0')}.txt`), 'x')))
+      await Promise.all(Array.from({ length: MAX_LIST_ENTRIES + 5 }, (_, i) => writeFile(join(overDir, `f-${String(i).padStart(3, '0')}.txt`), 'x')))
+
+      const exactResult = await bridge.call('workspaceFiles/list', { args: { workspaceFileScopeId: 'codex:one', path: 'exact' } }, signal)
+      expect(exactResult?.ok).toBe(true)
+      const exactValue = exactResult?.ok ? exactResult.value as { entries: unknown[]; truncated: boolean } : undefined
+      expect(exactValue?.truncated).toBe(false)
+      expect(exactValue?.entries).toHaveLength(MAX_LIST_ENTRIES)
+
+      const overResult = await bridge.call('workspaceFiles/list', { args: { workspaceFileScopeId: 'codex:one', path: 'over' } }, signal)
+      expect(overResult?.ok).toBe(true)
+      const overValue = overResult?.ok ? overResult.value as { entries: unknown[]; truncated: boolean } : undefined
+      expect(overValue?.truncated).toBe(true)
+      expect(overValue?.entries.length).toBeLessThanOrEqual(MAX_LIST_ENTRIES)
+      expect(overValue?.entries).toHaveLength(MAX_LIST_ENTRIES)
+    } finally {
+      await bridge.closeAll()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('propagates AbortError for pre-aborted and mid-flight aborted calls while preserving ENOENT and IO error mapping', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-codex-abort-'))
+    const unreadable = join(root, 'unreadable')
+    const bridge = new CodexWorkspaceBridge(async () => root, () => true)
+    try {
+      await writeFile(join(root, 'hello.txt'), 'hello')
+      await mkdir(unreadable)
+
+      // Pre-aborted signal rejects with AbortError, not CODEX_WORKSPACE_UNAVAILABLE.
+      const preController = new AbortController()
+      preController.abort()
+      await expect(
+        bridge.call('workspaceFiles/list', { args: { workspaceFileScopeId: 'codex:one', path: '.' } }, preController.signal),
+      ).rejects.toMatchObject({ name: 'AbortError' })
+
+      // Mid-flight abort after safePath rejects with AbortError, not { reason: 'io' }.
+      const midController = new AbortController()
+      const bridgeWithSafePath = bridge as unknown as {
+        safePath: (r: string, p: string, dir: boolean) => Promise<string>
+      }
+      const origSafePath = bridgeWithSafePath.safePath.bind(bridge)
+      vi.spyOn(bridgeWithSafePath, 'safePath').mockImplementationOnce(async (r, p, dir) => {
+        const resolved = await origSafePath(r, p, dir)
+        midController.abort()
+        return resolved
+      })
+      await expect(
+        bridge.call('workspaceFiles/list', { args: { workspaceFileScopeId: 'codex:one', path: '.' } }, midController.signal),
+      ).rejects.toMatchObject({ name: 'AbortError' })
+
+      // ENOENT inside fileCall try block still maps to CODEX_WORKSPACE_UNAVAILABLE { reason: 'not-found' }.
+      vi.spyOn(bridgeWithSafePath, 'safePath').mockResolvedValueOnce(join(root, 'vanished-after-safepath'))
+      await expect(
+        bridge.call('workspaceFiles/list', { args: { workspaceFileScopeId: 'codex:one', path: '.' } }, signal),
+      ).rejects.toMatchObject({ code: 'CODEX_WORKSPACE_UNAVAILABLE', details: { reason: 'not-found' } })
+
+      // EACCES inside fileCall try block still maps to CODEX_WORKSPACE_UNAVAILABLE { reason: 'io' }.
+      if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+        await chmod(unreadable, 0o000)
+        try {
+          await expect(
+            bridge.call('workspaceFiles/list', { args: { workspaceFileScopeId: 'codex:one', path: 'unreadable' } }, signal),
+          ).rejects.toMatchObject({ code: 'CODEX_WORKSPACE_UNAVAILABLE', details: { reason: 'io' } })
+        } finally {
+          await chmod(unreadable, 0o755)
+        }
+      }
+    } finally {
+      vi.restoreAllMocks()
+      await bridge.closeAll()
+      await rm(root, { recursive: true, force: true })
+    }
   })
 })

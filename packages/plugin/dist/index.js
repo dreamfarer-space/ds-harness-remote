@@ -109301,6 +109301,83 @@ function dimension(value, max) {
 
 // packages/plugin/src/workspace-bridge.ts
 var MAX_READ_BYTES = 4 * 1024 * 1024;
+var MAX_LIST_ENTRIES = 500;
+var LIST_LSTAT_CONCURRENCY = 16;
+async function listWorkspaceDirectory(target3, signal, ops) {
+  const readDir = ops?.readDir ?? ((dir, options) => readdir4(dir, options));
+  const statEntry = ops?.statEntry ?? ((entryPath) => lstat6(entryPath));
+  const platform3 = ops?.platform ?? process.platform;
+  const concurrency = ops?.concurrency ?? LIST_LSTAT_CONCURRENCY;
+  signal.throwIfAborted();
+  const entries = await readDir(target3, { withFileTypes: true });
+  signal.throwIfAborted();
+  const slice = entries.slice(0, MAX_LIST_ENTRIES);
+  const truncated = entries.length > MAX_LIST_ENTRIES;
+  const slots = new Array(slice.length);
+  const pending = [];
+  for (let i = 0; i < slice.length; i++) {
+    const entry = slice[i];
+    if (entry.isSymbolicLink()) {
+      if (platform3 === "win32") pending.push({ index: i, name: entry.name });
+      continue;
+    }
+    if (entry.isDirectory()) {
+      slots[i] = { name: entry.name, type: "directory" };
+      continue;
+    }
+    pending.push({ index: i, name: entry.name });
+  }
+  if (pending.length > 0) {
+    let nextIndex = 0;
+    let stopped = false;
+    const workerCount = Math.min(Math.max(1, concurrency), pending.length);
+    const worker = async () => {
+      while (true) {
+        if (stopped) return;
+        signal.throwIfAborted();
+        const current = nextIndex++;
+        if (current >= pending.length) return;
+        const { index, name: name2 } = pending[current];
+        try {
+          const info = await statEntry(join11(target3, name2));
+          if (stopped) return;
+          signal.throwIfAborted();
+          if (info.isSymbolicLink()) continue;
+          slots[index] = {
+            name: name2,
+            type: info.isDirectory() ? "directory" : info.isFile() ? "file" : "other",
+            ...info.isFile() ? { size: info.size } : {}
+          };
+        } catch (error62) {
+          stopped = true;
+          throw error62;
+        }
+      }
+    };
+    const workersPromise = Promise.all(Array.from({ length: workerCount }, () => worker()));
+    void workersPromise.catch(() => void 0);
+    let onAbort;
+    const abortPromise = new Promise((_, reject) => {
+      onAbort = () => {
+        stopped = true;
+        reject(signal.reason);
+      };
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
+    try {
+      await Promise.race([workersPromise, abortPromise]);
+    } finally {
+      if (onAbort) signal.removeEventListener("abort", onAbort);
+    }
+  }
+  signal.throwIfAborted();
+  const result = slots.filter((item) => item !== void 0);
+  return { entries: result, truncated };
+}
 var WorkspaceBridgeState = class extends RemoteTerminalState {
 };
 var AsyncQueue = class {
@@ -109387,17 +109464,11 @@ var WorkspaceBridge = class {
     const directory = endpoint === "workspaceFiles/list";
     const temp = directory ? void 0 : await tmpFileRoot(path, root2);
     const target3 = await this.safePath(temp?.root ?? root2, temp?.path ?? path, directory);
+    signal.throwIfAborted();
     try {
       if (endpoint === "workspaceFiles/list") {
-        const entries = await readdir4(target3, { withFileTypes: true });
-        const result = [];
-        for (const entry of entries.slice(0, 500)) {
-          const item = join11(target3, entry.name);
-          const info2 = await lstat6(item);
-          if (info2.isSymbolicLink()) continue;
-          result.push({ name: entry.name, type: info2.isDirectory() ? "directory" : info2.isFile() ? "file" : "other", ...info2.isFile() ? { size: info2.size } : {} });
-        }
-        return { ok: true, value: { path, entries: result, truncated: entries.length > 500 } };
+        const { entries, truncated } = await listWorkspaceDirectory(target3, signal);
+        return { ok: true, value: { path, entries, truncated } };
       }
       const info = await lstat6(target3);
       const absolutePath = target3;
@@ -109467,6 +109538,7 @@ var WorkspaceBridge = class {
       return { ok: true, value: { absolutePath, version: version2, text: slice, offset: offset2, lines: slice.split("\n").length, eof: offset2 + slice.length >= text.length } };
     } catch (error62) {
       if (error62 instanceof RpcError) throw error62;
+      if (signal.aborted) signal.throwIfAborted();
       const reason = error62?.code === "ENOENT" ? "not-found" : "io";
       throw this.scopeError("WORKSPACE_UNAVAILABLE", "The CodeX workspace file is unavailable.", { reason });
     }
