@@ -8,8 +8,11 @@ import {
   CodexWorkspaceState,
   LIST_LSTAT_CONCURRENCY,
   MAX_LIST_ENTRIES,
+  WorkspaceBridge,
+  WorkspaceBridgeState,
   listWorkspaceDirectory,
   subprocessTerminalSpawner,
+  type ListWorkspaceDirectoryOptions,
   type RemoteTerminalProcess,
   type RemoteTerminalSpawner,
   type WorkspaceDirentLike,
@@ -335,8 +338,27 @@ function deferred<T>() {
   return { promise, resolve, reject }
 }
 
-describe('workspaceFiles/list dirent fast paths and bounded lstat', () => {
-  it('skips lstat for directories and POSIX symlinks while resolving files, DT_UNKNOWN, and other nodes in order', async () => {
+function createAcpWorkspaceBridge(
+  resolveCwd: (nativeId: string, s: AbortSignal) => Promise<string | undefined>,
+  listOptions?: ListWorkspaceDirectoryOptions,
+): WorkspaceBridge {
+  return new WorkspaceBridge(
+    resolveCwd,
+    () => true,
+    new WorkspaceBridgeState(),
+    undefined,
+    {
+      domain: 'ACP',
+      owns: value => typeof value === 'string' && value.startsWith('acp:'),
+      parse: value => typeof value === 'string' && value.startsWith('acp:') && value.length > 4
+        ? { sessionId: value, nativeId: value } : undefined,
+    },
+    listOptions,
+  )
+}
+
+describe('workspaceFiles/list bounded concurrent lstat, abort control, and deterministic error priority', () => {
+  it('verifies every entry via lstat (including directories, symlinks, DT_UNKNOWN, other, and win32 reparse points) in readdir order', async () => {
     const entries: WorkspaceDirentLike[] = [
       fakeDirent('dir-a', 'dir'),
       fakeDirent('link-posix', 'symlink'),
@@ -346,20 +368,26 @@ describe('workspaceFiles/list dirent fast paths and bounded lstat', () => {
       fakeDirent('unknown-file.bin', 'unknown'),
       fakeDirent('unknown-fifo', 'unknown'),
       fakeDirent('socket-node', 'other'),
+      fakeDirent('onedrive-file.docx', 'symlink'),
+      fakeDirent('onedrive-folder', 'symlink'),
       fakeDirent('dir-b', 'dir'),
     ]
     const statCalls: string[] = []
     const statMap: Record<string, WorkspaceStatsLike> = {
+      'dir-a': fakeStats('dir', 0),
+      'link-posix': fakeStats('symlink', 0),
       'file-a.txt': fakeStats('file', 42),
       'unknown-link': fakeStats('symlink', 0),
       'unknown-dir': fakeStats('dir', 0),
       'unknown-file.bin': fakeStats('file', 128),
       'unknown-fifo': fakeStats('other', 0),
       'socket-node': fakeStats('other', 0),
+      'onedrive-file.docx': fakeStats('file', 4096),
+      'onedrive-folder': fakeStats('dir', 0),
+      'dir-b': fakeStats('dir', 0),
     }
 
     const result = await listWorkspaceDirectory('/workspace', signal, {
-      platform: 'linux',
       readDir: async () => entries,
       statEntry: async entryPath => {
         const name = entryPath.slice('/workspace'.length + 1)
@@ -370,14 +398,7 @@ describe('workspaceFiles/list dirent fast paths and bounded lstat', () => {
       },
     })
 
-    expect(statCalls).toEqual([
-      'file-a.txt',
-      'unknown-link',
-      'unknown-dir',
-      'unknown-file.bin',
-      'unknown-fifo',
-      'socket-node',
-    ])
+    expect(statCalls).toEqual(entries.map(e => e.name))
     expect(result).toEqual({
       truncated: false,
       entries: [
@@ -387,44 +408,47 @@ describe('workspaceFiles/list dirent fast paths and bounded lstat', () => {
         { name: 'unknown-file.bin', type: 'file', size: 128 },
         { name: 'unknown-fifo', type: 'other' },
         { name: 'socket-node', type: 'other' },
+        { name: 'onedrive-file.docx', type: 'file', size: 4096 },
+        { name: 'onedrive-folder', type: 'directory' },
         { name: 'dir-b', type: 'directory' },
       ],
     })
   })
 
-  it('routes win32 isSymbolicLink dirents through lstat to keep non-symlink reparse points and omit true symlinks', async () => {
-    const entries: WorkspaceDirentLike[] = [
-      fakeDirent('plain-dir', 'dir'),
-      fakeDirent('true-symlink', 'symlink'),
-      fakeDirent('onedrive-file.docx', 'symlink'),
-      fakeDirent('onedrive-folder', 'symlink'),
-    ]
-    const statCalls: string[] = []
-    const statMap: Record<string, WorkspaceStatsLike> = {
-      'true-symlink': fakeStats('symlink', 0),
-      'onedrive-file.docx': fakeStats('file', 4096),
-      'onedrive-folder': fakeStats('dir', 0),
-    }
+  it('handles post-readdir TOCTOU transitions: deleted directory, directory replaced with symlink, and POSIX symlink replaced with regular entry', async () => {
+    // 1. Directory deleted between readdir and lstat -> rejects with ENOENT.
+    await expect(listWorkspaceDirectory('/workspace', signal, {
+      readDir: async () => [fakeDirent('vanished-dir', 'dir')],
+      statEntry: async () => {
+        throw Object.assign(new Error('ENOENT: no such file or directory'), { code: 'ENOENT' })
+      },
+    })).rejects.toMatchObject({ code: 'ENOENT' })
 
-    const result = await listWorkspaceDirectory('/win-workspace', signal, {
-      platform: 'win32',
-      readDir: async () => entries,
+    // 2. Directory replaced with symlink/junction between readdir and lstat -> omitted.
+    // 3. POSIX symlink replaced with regular file or directory between readdir and lstat -> returned accurately.
+    const result = await listWorkspaceDirectory('/workspace', signal, {
+      readDir: async () => [
+        fakeDirent('dir-now-link', 'dir'),
+        fakeDirent('link-now-file', 'symlink'),
+        fakeDirent('link-now-dir', 'symlink'),
+        fakeDirent('still-dir', 'dir'),
+      ],
       statEntry: async entryPath => {
-        const name = entryPath.slice('/win-workspace'.length + 1)
-        statCalls.push(name)
-        const info = statMap[name]
-        if (!info) throw new Error(`unexpected lstat for ${name}`)
-        return info
+        const name = entryPath.slice('/workspace'.length + 1)
+        if (name === 'dir-now-link') return fakeStats('symlink', 0)
+        if (name === 'link-now-file') return fakeStats('file', 99)
+        if (name === 'link-now-dir') return fakeStats('dir', 0)
+        if (name === 'still-dir') return fakeStats('dir', 0)
+        throw new Error(`unexpected lstat for ${name}`)
       },
     })
 
-    expect(statCalls).toEqual(['true-symlink', 'onedrive-file.docx', 'onedrive-folder'])
     expect(result).toEqual({
       truncated: false,
       entries: [
-        { name: 'plain-dir', type: 'directory' },
-        { name: 'onedrive-file.docx', type: 'file', size: 4096 },
-        { name: 'onedrive-folder', type: 'directory' },
+        { name: 'link-now-file', type: 'file', size: 99 },
+        { name: 'link-now-dir', type: 'directory' },
+        { name: 'still-dir', type: 'directory' },
       ],
     })
   })
@@ -437,7 +461,6 @@ describe('workspaceFiles/list dirent fast paths and bounded lstat', () => {
     const gates = new Map<string, ReturnType<typeof deferred<WorkspaceStatsLike>>>()
 
     const listing = listWorkspaceDirectory('/workspace', signal, {
-      platform: 'linux',
       concurrency: LIST_LSTAT_CONCURRENCY,
       readDir: async () => entries,
       statEntry: async entryPath => {
@@ -454,13 +477,11 @@ describe('workspaceFiles/list dirent fast paths and bounded lstat', () => {
       },
     })
 
-    // Wait until the first batch of workers has dispatched.
     await vi.waitFor(() => {
       expect(gates.size).toBe(LIST_LSTAT_CONCURRENCY)
     })
     expect(peakInFlight).toBe(LIST_LSTAT_CONCURRENCY)
 
-    // Resolve the first batch in reverse order so completions happen out of order.
     for (let i = LIST_LSTAT_CONCURRENCY - 1; i >= 0; i--) {
       gates.get(`f-${i}.txt`)!.resolve(fakeStats('file', i * 10))
     }
@@ -481,31 +502,70 @@ describe('workspaceFiles/list dirent fast paths and bounded lstat', () => {
     )
   })
 
-  it('handles pre-aborted and mid-flight aborted signals without extra lstat calls or unhandled rejections', async () => {
-    const preAborted = new AbortController()
-    preAborted.abort()
-    const preReadDir = vi.fn(async () => [fakeDirent('a.txt', 'file')])
-    const preStat = vi.fn(async () => fakeStats('file', 1))
-
-    await expect(listWorkspaceDirectory('/workspace', preAborted.signal, {
-      platform: 'linux',
-      readDir: preReadDir,
-      statEntry: preStat,
-    })).rejects.toMatchObject({ name: 'AbortError' })
-    expect(preReadDir).not.toHaveBeenCalled()
-    expect(preStat).not.toHaveBeenCalled()
-
-    const midController = new AbortController()
-    const entries = Array.from({ length: 10 }, (_, i) => fakeDirent(`item-${i}.txt`, 'file'))
-    const gates: Array<ReturnType<typeof deferred<WorkspaceStatsLike>>> = []
-    const statCalls: string[] = []
+  it('aborts promptly with exact custom reason across pre-abort, deferred readDir, and concurrent lstat phases with no unhandled rejections', async () => {
     const unhandled: unknown[] = []
     const onUnhandled = (reason: unknown) => { unhandled.push(reason) }
     process.on('unhandledRejection', onUnhandled)
 
     try {
+      // 1. Pre-aborted signal with custom reason makes 0 readDir and 0 lstat calls.
+      const preReason = new Error('pre-aborted custom reason')
+      const preController = new AbortController()
+      preController.abort(preReason)
+      const preReadDir = vi.fn(async () => [fakeDirent('a.txt', 'file')])
+      const preStat = vi.fn(async () => fakeStats('file', 1))
+
+      await expect(listWorkspaceDirectory('/workspace', preController.signal, {
+        readDir: preReadDir,
+        statEntry: preStat,
+      })).rejects.toBe(preReason)
+      expect(preReadDir).not.toHaveBeenCalled()
+      expect(preStat).not.toHaveBeenCalled()
+
+      // 2a. Deferred readDir aborted before settle rejects immediately with custom reason; late resolve starts 0 lstat calls.
+      const enumResolveReason = new Error('enum-abort-late-resolve')
+      const enumResolveController = new AbortController()
+      const enumResolveGate = deferred<WorkspaceDirentLike[]>()
+      const enumResolveStat = vi.fn(async () => fakeStats('file', 1))
+
+      const enumResolveListing = listWorkspaceDirectory('/workspace', enumResolveController.signal, {
+        readDir: () => enumResolveGate.promise,
+        statEntry: enumResolveStat,
+      })
+
+      enumResolveController.abort(enumResolveReason)
+      await expect(enumResolveListing).rejects.toBe(enumResolveReason)
+
+      enumResolveGate.resolve([fakeDirent('late-a.txt', 'file'), fakeDirent('late-dir', 'dir')])
+      await new Promise(resolve => setTimeout(resolve, 20))
+      expect(enumResolveStat).not.toHaveBeenCalled()
+
+      // 2b. Deferred readDir aborted before settle; late reject emits no unhandledRejection.
+      const enumRejectReason = new Error('enum-abort-late-reject')
+      const enumRejectController = new AbortController()
+      const enumRejectGate = deferred<WorkspaceDirentLike[]>()
+      const enumRejectStat = vi.fn(async () => fakeStats('file', 1))
+
+      const enumRejectListing = listWorkspaceDirectory('/workspace', enumRejectController.signal, {
+        readDir: () => enumRejectGate.promise,
+        statEntry: enumRejectStat,
+      })
+
+      enumRejectController.abort(enumRejectReason)
+      await expect(enumRejectListing).rejects.toBe(enumRejectReason)
+
+      enumRejectGate.reject(Object.assign(new Error('late readdir failure'), { code: 'EIO' }))
+      await new Promise(resolve => setTimeout(resolve, 20))
+      expect(enumRejectStat).not.toHaveBeenCalled()
+
+      // 3. Mid-flight abort during concurrent lstat rejects immediately with custom reason, stops scheduling, and handles late settle.
+      const statReason = new Error('stat-phase-abort')
+      const midController = new AbortController()
+      const entries = Array.from({ length: 10 }, (_, i) => fakeDirent(`item-${i}.txt`, 'file'))
+      const gates: Array<ReturnType<typeof deferred<WorkspaceStatsLike>>> = []
+      const statCalls: string[] = []
+
       const listing = listWorkspaceDirectory('/workspace', midController.signal, {
-        platform: 'linux',
         concurrency: 2,
         readDir: async () => entries,
         statEntry: async entryPath => {
@@ -520,11 +580,9 @@ describe('workspaceFiles/list dirent fast paths and bounded lstat', () => {
         expect(gates.length).toBe(2)
       })
 
-      midController.abort()
-      await expect(listing).rejects.toMatchObject({ name: 'AbortError' })
+      midController.abort(statReason)
+      await expect(listing).rejects.toBe(statReason)
 
-      // Rejecting and resolving in-flight lstat calls after abort must neither
-      // schedule remaining queued items nor emit unhandledRejection.
       gates[0]!.reject(Object.assign(new Error('late io failure'), { code: 'EIO' }))
       gates[1]!.resolve(fakeStats('file', 10))
       await new Promise(resolve => setTimeout(resolve, 20))
@@ -536,62 +594,207 @@ describe('workspaceFiles/list dirent fast paths and bounded lstat', () => {
     }
   })
 
-  it('stops scheduling remaining lstat calls when an lstat fails with ENOENT or EACCES', async () => {
-    for (const code of ['ENOENT', 'EACCES'] as const) {
+  it('preserves deterministic earliest-index error priority regardless of completion order while honoring abort priority', async () => {
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason) }
+    process.on('unhandledRejection', onUnhandled)
+
+    try {
       const entries = Array.from({ length: 10 }, (_, i) => fakeDirent(`item-${i}.txt`, 'file'))
-      const gates: Array<ReturnType<typeof deferred<WorkspaceStatsLike>>> = []
-      const statCalls: string[] = []
 
-      const listing = listWorkspaceDirectory('/workspace', signal, {
-        platform: 'linux',
-        concurrency: 2,
-        readDir: async () => entries,
-        statEntry: async entryPath => {
-          statCalls.push(entryPath)
-          const gate = deferred<WorkspaceStatsLike>()
-          gates.push(gate)
-          return gate.promise
-        },
-      })
+      // Case A: index 0 slow ENOENT, index 1 fast EACCES -> waits for index 0, stops dispatching 2+, rejects with ENOENT.
+      {
+        const gates: Array<ReturnType<typeof deferred<WorkspaceStatsLike>>> = []
+        const statCalls: string[] = []
+        const listing = listWorkspaceDirectory('/workspace', signal, {
+          concurrency: 2,
+          readDir: async () => entries,
+          statEntry: async entryPath => {
+            statCalls.push(entryPath)
+            const gate = deferred<WorkspaceStatsLike>()
+            gates.push(gate)
+            return gate.promise
+          },
+        })
+        await vi.waitFor(() => expect(gates.length).toBe(2))
 
-      await vi.waitFor(() => {
-        expect(gates.length).toBe(2)
-      })
+        gates[1]!.reject(Object.assign(new Error('permission denied'), { code: 'EACCES' }))
+        await new Promise(resolve => setTimeout(resolve, 15))
+        // Must not dispatch item-2 while waiting for earlier item-0.
+        expect(statCalls).toHaveLength(2)
 
-      const fsError = Object.assign(new Error(`failed: ${code}`), { code })
-      gates[0]!.reject(fsError)
-      gates[1]!.resolve(fakeStats('file', 10))
+        gates[0]!.reject(Object.assign(new Error('not found'), { code: 'ENOENT' }))
+        await expect(listing).rejects.toMatchObject({ code: 'ENOENT' })
+        expect(statCalls).toHaveLength(2)
+      }
 
-      await expect(listing).rejects.toMatchObject({ code })
-      expect(statCalls).toHaveLength(2)
+      // Case B: index 0 fast ENOENT, index 1 slow EACCES -> rejects immediately with ENOENT without waiting for index 1.
+      {
+        const gates: Array<ReturnType<typeof deferred<WorkspaceStatsLike>>> = []
+        const statCalls: string[] = []
+        const listing = listWorkspaceDirectory('/workspace', signal, {
+          concurrency: 2,
+          readDir: async () => entries,
+          statEntry: async entryPath => {
+            statCalls.push(entryPath)
+            const gate = deferred<WorkspaceStatsLike>()
+            gates.push(gate)
+            return gate.promise
+          },
+        })
+        await vi.waitFor(() => expect(gates.length).toBe(2))
+
+        gates[0]!.reject(Object.assign(new Error('not found'), { code: 'ENOENT' }))
+        await expect(listing).rejects.toMatchObject({ code: 'ENOENT' })
+        expect(statCalls).toHaveLength(2)
+
+        // Late rejection on index 1 must not trigger unhandledRejection or further dispatch.
+        gates[1]!.reject(Object.assign(new Error('permission denied'), { code: 'EACCES' }))
+        await new Promise(resolve => setTimeout(resolve, 15))
+        expect(statCalls).toHaveLength(2)
+      }
+
+      // Case C: index 0 slow EACCES, index 1 fast ENOENT -> waits for index 0, rejects with EACCES.
+      {
+        const gates: Array<ReturnType<typeof deferred<WorkspaceStatsLike>>> = []
+        const statCalls: string[] = []
+        const listing = listWorkspaceDirectory('/workspace', signal, {
+          concurrency: 2,
+          readDir: async () => entries,
+          statEntry: async entryPath => {
+            statCalls.push(entryPath)
+            const gate = deferred<WorkspaceStatsLike>()
+            gates.push(gate)
+            return gate.promise
+          },
+        })
+        await vi.waitFor(() => expect(gates.length).toBe(2))
+
+        gates[1]!.reject(Object.assign(new Error('not found'), { code: 'ENOENT' }))
+        await new Promise(resolve => setTimeout(resolve, 15))
+        expect(statCalls).toHaveLength(2)
+
+        gates[0]!.reject(Object.assign(new Error('permission denied'), { code: 'EACCES' }))
+        await expect(listing).rejects.toMatchObject({ code: 'EACCES' })
+        expect(statCalls).toHaveLength(2)
+      }
+
+      // Case D: index 0 slow succeeds, index 1 fast EACCES -> waits for index 0, then rejects with EACCES.
+      {
+        const gates: Array<ReturnType<typeof deferred<WorkspaceStatsLike>>> = []
+        const statCalls: string[] = []
+        const listing = listWorkspaceDirectory('/workspace', signal, {
+          concurrency: 2,
+          readDir: async () => entries,
+          statEntry: async entryPath => {
+            statCalls.push(entryPath)
+            const gate = deferred<WorkspaceStatsLike>()
+            gates.push(gate)
+            return gate.promise
+          },
+        })
+        await vi.waitFor(() => expect(gates.length).toBe(2))
+
+        gates[1]!.reject(Object.assign(new Error('permission denied'), { code: 'EACCES' }))
+        await new Promise(resolve => setTimeout(resolve, 15))
+        expect(statCalls).toHaveLength(2)
+
+        gates[0]!.resolve(fakeStats('file', 12))
+        await expect(listing).rejects.toMatchObject({ code: 'EACCES' })
+        expect(statCalls).toHaveLength(2)
+      }
+
+      // Case E: index 0 unsettled, index 1 fast EACCES, then abort(customReason) -> abort wins immediately.
+      {
+        const abortReason = new Error('abort-beats-pending-error')
+        const controller = new AbortController()
+        const gates: Array<ReturnType<typeof deferred<WorkspaceStatsLike>>> = []
+        const listing = listWorkspaceDirectory('/workspace', controller.signal, {
+          concurrency: 2,
+          readDir: async () => entries,
+          statEntry: async () => {
+            const gate = deferred<WorkspaceStatsLike>()
+            gates.push(gate)
+            return gate.promise
+          },
+        })
+        await vi.waitFor(() => expect(gates.length).toBe(2))
+
+        gates[1]!.reject(Object.assign(new Error('permission denied'), { code: 'EACCES' }))
+        await new Promise(resolve => setTimeout(resolve, 15))
+        controller.abort(abortReason)
+        await expect(listing).rejects.toBe(abortReason)
+
+        gates[0]!.reject(Object.assign(new Error('late enoent'), { code: 'ENOENT' }))
+        await new Promise(resolve => setTimeout(resolve, 15))
+      }
+
+      expect(unhandled).toEqual([])
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
     }
   })
 
-  it('lists mixed files, subdirectories, and omits directory links on a real filesystem', async () => {
+  it('enforces 500/505 raw-entry truncation even when filtered symlinks occupy the first 500 entries', async () => {
+    const statCalls505: string[] = []
+    const entries505: WorkspaceDirentLike[] = [
+      ...Array.from({ length: MAX_LIST_ENTRIES }, (_, i) => fakeDirent(`link-${i}`, 'symlink')),
+      ...Array.from({ length: 5 }, (_, i) => fakeDirent(`tail-${i}.txt`, 'file')),
+    ]
+    const over = await listWorkspaceDirectory('/workspace', signal, {
+      readDir: async () => entries505,
+      statEntry: async entryPath => {
+        const name = entryPath.slice('/workspace'.length + 1)
+        statCalls505.push(name)
+        return name.startsWith('link-') ? fakeStats('symlink', 0) : fakeStats('file', 10)
+      },
+    })
+    expect(over.truncated).toBe(true)
+    expect(over.entries).toEqual([])
+    expect(statCalls505).toHaveLength(MAX_LIST_ENTRIES)
+    expect(statCalls505.some(name => name.startsWith('tail-'))).toBe(false)
+
+    const entries500: WorkspaceDirentLike[] = Array.from({ length: MAX_LIST_ENTRIES }, (_, i) => fakeDirent(`link-${i}`, 'symlink'))
+    const exact = await listWorkspaceDirectory('/workspace', signal, {
+      readDir: async () => entries500,
+      statEntry: async () => fakeStats('symlink', 0),
+    })
+    expect(exact.truncated).toBe(false)
+    expect(exact.entries).toEqual([])
+  })
+
+  it('lists mixed files, subdirectories, and omits directory links on a real filesystem for both CodeX and ACP scopes', async () => {
     const root = await mkdtemp(join(tmpdir(), 'dsh-codex-list-'))
     const outside = await mkdtemp(join(tmpdir(), 'dsh-codex-list-outside-'))
-    const bridge = new CodexWorkspaceBridge(async () => root, () => true)
+    const codexBridge = new CodexWorkspaceBridge(async () => root, () => true)
+    const acpBridge = createAcpWorkspaceBridge(async () => root)
     try {
       await mkdir(join(root, 'subdir'))
       await writeFile(join(root, 'alpha.txt'), 'abcde')
       await writeFile(join(root, 'empty.txt'), '')
       await symlink(outside, join(root, 'linked-dir'), process.platform === 'win32' ? 'junction' : 'dir')
 
-      const listed = await bridge.call('workspaceFiles/list', { args: { workspaceFileScopeId: 'codex:one', path: '.' } }, signal)
-      expect(listed?.ok).toBe(true)
-      const value = listed?.ok ? listed.value as { path: string; entries: Array<{ name: string; type: string; size?: number }>; truncated: boolean } : undefined
-      expect(value?.path).toBe('.')
-      expect(value?.truncated).toBe(false)
-      expect(value?.entries).toHaveLength(3)
-      expect(value?.entries).toEqual(expect.arrayContaining([
-        { name: 'subdir', type: 'directory' },
-        { name: 'alpha.txt', type: 'file', size: 5 },
-        { name: 'empty.txt', type: 'file', size: 0 },
-      ]))
-      expect(value?.entries.find(e => e.name === 'linked-dir')).toBeUndefined()
-      expect(value?.entries.find(e => e.name === 'subdir')?.size).toBeUndefined()
+      for (const { bridge, scopeId } of [
+        { bridge: codexBridge, scopeId: 'codex:one' },
+        { bridge: acpBridge, scopeId: 'acp:codex:one' },
+      ]) {
+        const listed = await bridge.call('workspaceFiles/list', { args: { workspaceFileScopeId: scopeId, path: '.' } }, signal)
+        expect(listed?.ok).toBe(true)
+        const value = listed?.ok ? listed.value as { path: string; entries: Array<{ name: string; type: string; size?: number }>; truncated: boolean } : undefined
+        expect(value?.path).toBe('.')
+        expect(value?.truncated).toBe(false)
+        expect(value?.entries).toHaveLength(3)
+        expect(value?.entries).toEqual(expect.arrayContaining([
+          { name: 'subdir', type: 'directory' },
+          { name: 'alpha.txt', type: 'file', size: 5 },
+          { name: 'empty.txt', type: 'file', size: 0 },
+        ]))
+        expect(value?.entries.find(e => e.name === 'linked-dir')).toBeUndefined()
+        expect(value?.entries.find(e => e.name === 'subdir')?.size).toBeUndefined()
+      }
     } finally {
-      await bridge.closeAll()
+      await codexBridge.closeAll()
+      await acpBridge.closeAll()
       await rm(root, { recursive: true, force: true })
       await rm(outside, { recursive: true, force: true })
     }
@@ -627,56 +830,149 @@ describe('workspaceFiles/list dirent fast paths and bounded lstat', () => {
     }
   })
 
-  it('propagates AbortError for pre-aborted and mid-flight aborted calls while preserving ENOENT and IO error mapping', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'dsh-codex-abort-'))
+  it('maps deterministic error priority and injected ENOENT/EACCES and propagates custom abort reasons across readDir and lstat phases for both CodeX and ACP scopes', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-codex-bridge-rpc-'))
     const unreadable = join(root, 'unreadable')
-    const bridge = new CodexWorkspaceBridge(async () => root, () => true)
+    await writeFile(join(root, 'hello.txt'), 'hello')
+    await mkdir(unreadable)
+
+    const scopes: Array<{
+      name: string
+      scopeId: string
+      unavailableCode: string
+      create: (ops?: ListWorkspaceDirectoryOptions) => WorkspaceBridge
+    }> = [
+      {
+        name: 'CODEX',
+        scopeId: 'codex:one',
+        unavailableCode: 'CODEX_WORKSPACE_UNAVAILABLE',
+        create: ops => new CodexWorkspaceBridge(async () => root, () => true, undefined, undefined, ops),
+      },
+      {
+        name: 'ACP',
+        scopeId: 'acp:codex:one',
+        unavailableCode: 'ACP_WORKSPACE_UNAVAILABLE',
+        create: ops => createAcpWorkspaceBridge(async () => root, ops),
+      },
+    ]
+
     try {
-      await writeFile(join(root, 'hello.txt'), 'hello')
-      await mkdir(unreadable)
+      for (const scope of scopes) {
+        // 1. Opposite completion orders map to deterministic RPC reason ('not-found' vs 'io').
+        for (const scenario of [
+          { firstCode: 'ENOENT', secondCode: 'EACCES', expectedReason: 'not-found' },
+          { firstCode: 'EACCES', secondCode: 'ENOENT', expectedReason: 'io' },
+        ] as const) {
+          const gates: Array<ReturnType<typeof deferred<WorkspaceStatsLike>>> = []
+          const bridge = scope.create({
+            concurrency: 2,
+            readDir: async () => [fakeDirent('a.txt', 'file'), fakeDirent('b.txt', 'file')],
+            statEntry: async () => {
+              const gate = deferred<WorkspaceStatsLike>()
+              gates.push(gate)
+              return gate.promise
+            },
+          })
+          try {
+            const pending = bridge.call('workspaceFiles/list', { args: { workspaceFileScopeId: scope.scopeId, path: '.' } }, signal)
+            await vi.waitFor(() => expect(gates.length).toBe(2))
+            // Second entry fails first; first entry fails later and must still win.
+            gates[1]!.reject(Object.assign(new Error(scenario.secondCode), { code: scenario.secondCode }))
+            await new Promise(resolve => setTimeout(resolve, 10))
+            gates[0]!.reject(Object.assign(new Error(scenario.firstCode), { code: scenario.firstCode }))
+            await expect(pending).rejects.toMatchObject({
+              code: scope.unavailableCode,
+              details: { reason: scenario.expectedReason },
+            })
+          } finally {
+            await bridge.closeAll()
+          }
+        }
 
-      // Pre-aborted signal rejects with AbortError, not CODEX_WORKSPACE_UNAVAILABLE.
-      const preController = new AbortController()
-      preController.abort()
-      await expect(
-        bridge.call('workspaceFiles/list', { args: { workspaceFileScopeId: 'codex:one', path: '.' } }, preController.signal),
-      ).rejects.toMatchObject({ name: 'AbortError' })
+        // 2. Platform-independent injected EACCES & ENOENT (does not rely on chmod / non-root).
+        for (const { code, expectedReason } of [
+          { code: 'ENOENT', expectedReason: 'not-found' },
+          { code: 'EACCES', expectedReason: 'io' },
+        ] as const) {
+          const bridge = scope.create({
+            readDir: async () => { throw Object.assign(new Error(`injected ${code}`), { code }) },
+          })
+          try {
+            await expect(
+              bridge.call('workspaceFiles/list', { args: { workspaceFileScopeId: scope.scopeId, path: '.' } }, signal),
+            ).rejects.toMatchObject({
+              code: scope.unavailableCode,
+              details: { reason: expectedReason },
+            })
+          } finally {
+            await bridge.closeAll()
+          }
+        }
 
-      // Mid-flight abort after safePath rejects with AbortError, not { reason: 'io' }.
-      const midController = new AbortController()
-      const bridgeWithSafePath = bridge as unknown as {
-        safePath: (r: string, p: string, dir: boolean) => Promise<string>
+        // 3. Real readDir-phase abort with custom reason propagates verbatim (not WORKSPACE_UNAVAILABLE).
+        {
+          const readDirGate = deferred<WorkspaceDirentLike[]>()
+          const customReason = new Error(`${scope.name}-readdir-abort`)
+          const controller = new AbortController()
+          const bridge = scope.create({
+            readDir: () => readDirGate.promise,
+          })
+          try {
+            const pending = bridge.call('workspaceFiles/list', { args: { workspaceFileScopeId: scope.scopeId, path: '.' } }, controller.signal)
+            await new Promise(resolve => setTimeout(resolve, 10))
+            controller.abort(customReason)
+            await expect(pending).rejects.toBe(customReason)
+            readDirGate.reject(Object.assign(new Error('late readdir error'), { code: 'EIO' }))
+            await new Promise(resolve => setTimeout(resolve, 10))
+          } finally {
+            await bridge.closeAll()
+          }
+        }
+
+        // 4. Real concurrent lstat-phase abort with custom reason propagates verbatim (not WORKSPACE_UNAVAILABLE).
+        {
+          const gates: Array<ReturnType<typeof deferred<WorkspaceStatsLike>>> = []
+          const customReason = new Error(`${scope.name}-lstat-abort`)
+          const controller = new AbortController()
+          const bridge = scope.create({
+            concurrency: 2,
+            readDir: async () => [fakeDirent('a.txt', 'file'), fakeDirent('b.txt', 'file'), fakeDirent('c.txt', 'file')],
+            statEntry: async () => {
+              const gate = deferred<WorkspaceStatsLike>()
+              gates.push(gate)
+              return gate.promise
+            },
+          })
+          try {
+            const pending = bridge.call('workspaceFiles/list', { args: { workspaceFileScopeId: scope.scopeId, path: '.' } }, controller.signal)
+            await vi.waitFor(() => expect(gates.length).toBe(2))
+            controller.abort(customReason)
+            await expect(pending).rejects.toBe(customReason)
+            gates[0]!.reject(Object.assign(new Error('late lstat error'), { code: 'EIO' }))
+            gates[1]!.resolve(fakeStats('file', 1))
+            await new Promise(resolve => setTimeout(resolve, 10))
+            expect(gates).toHaveLength(2)
+          } finally {
+            await bridge.closeAll()
+          }
+        }
       }
-      const origSafePath = bridgeWithSafePath.safePath.bind(bridge)
-      vi.spyOn(bridgeWithSafePath, 'safePath').mockImplementationOnce(async (r, p, dir) => {
-        const resolved = await origSafePath(r, p, dir)
-        midController.abort()
-        return resolved
-      })
-      await expect(
-        bridge.call('workspaceFiles/list', { args: { workspaceFileScopeId: 'codex:one', path: '.' } }, midController.signal),
-      ).rejects.toMatchObject({ name: 'AbortError' })
 
-      // ENOENT inside fileCall try block still maps to CODEX_WORKSPACE_UNAVAILABLE { reason: 'not-found' }.
-      vi.spyOn(bridgeWithSafePath, 'safePath').mockResolvedValueOnce(join(root, 'vanished-after-safepath'))
-      await expect(
-        bridge.call('workspaceFiles/list', { args: { workspaceFileScopeId: 'codex:one', path: '.' } }, signal),
-      ).rejects.toMatchObject({ code: 'CODEX_WORKSPACE_UNAVAILABLE', details: { reason: 'not-found' } })
-
-      // EACCES inside fileCall try block still maps to CODEX_WORKSPACE_UNAVAILABLE { reason: 'io' }.
+      // 5. Real OS chmod EACCES check on POSIX non-root (supplementing the platform-independent injected test above).
       if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+        const realBridge = new CodexWorkspaceBridge(async () => root, () => true)
         await chmod(unreadable, 0o000)
         try {
           await expect(
-            bridge.call('workspaceFiles/list', { args: { workspaceFileScopeId: 'codex:one', path: 'unreadable' } }, signal),
+            realBridge.call('workspaceFiles/list', { args: { workspaceFileScopeId: 'codex:one', path: 'unreadable' } }, signal),
           ).rejects.toMatchObject({ code: 'CODEX_WORKSPACE_UNAVAILABLE', details: { reason: 'io' } })
         } finally {
           await chmod(unreadable, 0o755)
+          await realBridge.closeAll()
         }
       }
     } finally {
       vi.restoreAllMocks()
-      await bridge.closeAll()
       await rm(root, { recursive: true, force: true })
     }
   })

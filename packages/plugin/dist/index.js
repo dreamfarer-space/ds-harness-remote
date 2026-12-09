@@ -109306,77 +109306,96 @@ var LIST_LSTAT_CONCURRENCY = 16;
 async function listWorkspaceDirectory(target3, signal, ops) {
   const readDir = ops?.readDir ?? ((dir, options) => readdir4(dir, options));
   const statEntry = ops?.statEntry ?? ((entryPath) => lstat6(entryPath));
-  const platform3 = ops?.platform ?? process.platform;
-  const concurrency = ops?.concurrency ?? LIST_LSTAT_CONCURRENCY;
+  const rawConcurrency = ops?.concurrency ?? LIST_LSTAT_CONCURRENCY;
+  const concurrency = Number.isFinite(rawConcurrency) ? Math.max(1, Math.floor(rawConcurrency)) : LIST_LSTAT_CONCURRENCY;
   signal.throwIfAborted();
-  const entries = await readDir(target3, { withFileTypes: true });
-  signal.throwIfAborted();
-  const slice = entries.slice(0, MAX_LIST_ENTRIES);
-  const truncated = entries.length > MAX_LIST_ENTRIES;
-  const slots = new Array(slice.length);
-  const pending = [];
-  for (let i = 0; i < slice.length; i++) {
-    const entry = slice[i];
-    if (entry.isSymbolicLink()) {
-      if (platform3 === "win32") pending.push({ index: i, name: entry.name });
-      continue;
-    }
-    if (entry.isDirectory()) {
-      slots[i] = { name: entry.name, type: "directory" };
-      continue;
-    }
-    pending.push({ index: i, name: entry.name });
-  }
-  if (pending.length > 0) {
-    let nextIndex = 0;
-    let stopped = false;
-    const workerCount = Math.min(Math.max(1, concurrency), pending.length);
-    const worker = async () => {
-      while (true) {
-        if (stopped) return;
-        signal.throwIfAborted();
-        const current = nextIndex++;
-        if (current >= pending.length) return;
-        const { index, name: name2 } = pending[current];
-        try {
-          const info = await statEntry(join11(target3, name2));
-          if (stopped) return;
-          signal.throwIfAborted();
-          if (info.isSymbolicLink()) continue;
-          slots[index] = {
-            name: name2,
-            type: info.isDirectory() ? "directory" : info.isFile() ? "file" : "other",
-            ...info.isFile() ? { size: info.size } : {}
-          };
-        } catch (error62) {
-          stopped = true;
-          throw error62;
-        }
-      }
+  let aborted2 = false;
+  let onAbort;
+  const abortPromise = new Promise((_, reject) => {
+    onAbort = () => {
+      aborted2 = true;
+      reject(signal.reason);
     };
-    const workersPromise = Promise.all(Array.from({ length: workerCount }, () => worker()));
-    void workersPromise.catch(() => void 0);
-    let onAbort;
-    const abortPromise = new Promise((_, reject) => {
-      onAbort = () => {
-        stopped = true;
-        reject(signal.reason);
-      };
-      if (signal.aborted) {
-        onAbort();
-        return;
-      }
-      signal.addEventListener("abort", onAbort, { once: true });
-    });
-    try {
-      await Promise.race([workersPromise, abortPromise]);
-    } finally {
-      if (onAbort) signal.removeEventListener("abort", onAbort);
+    if (signal.aborted) {
+      onAbort();
+      return;
     }
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  void abortPromise.catch(() => void 0);
+  const workPromise = (async () => {
+    const entries = await readDir(target3, { withFileTypes: true });
+    if (aborted2 || signal.aborted) throw signal.reason;
+    const slice = entries.slice(0, MAX_LIST_ENTRIES);
+    const truncated = entries.length > MAX_LIST_ENTRIES;
+    if (slice.length === 0) return { entries: [], truncated };
+    const slots = new Array(slice.length);
+    const settled = new Uint8Array(slice.length);
+    let nextIndex = 0;
+    let firstUnsettled = 0;
+    let earliestErrorIndex = Number.POSITIVE_INFINITY;
+    let earliestError = void 0;
+    const workerCount = Math.min(concurrency, slice.length);
+    await new Promise((resolve13, reject) => {
+      let finished = false;
+      const settleDone = (error62, hasError = false) => {
+        if (finished) return;
+        finished = true;
+        if (hasError) reject(error62);
+        else resolve13();
+      };
+      const worker = async () => {
+        while (true) {
+          if (aborted2 || signal.aborted || finished) return;
+          const index = nextIndex;
+          if (index >= slice.length || index >= earliestErrorIndex) return;
+          nextIndex = index + 1;
+          const name2 = slice[index].name;
+          try {
+            const info = await statEntry(join11(target3, name2));
+            if (aborted2 || signal.aborted || finished) return;
+            if (!info.isSymbolicLink()) {
+              slots[index] = {
+                name: name2,
+                type: info.isDirectory() ? "directory" : info.isFile() ? "file" : "other",
+                ...info.isFile() ? { size: info.size } : {}
+              };
+            }
+          } catch (error62) {
+            if (aborted2 || signal.aborted || finished) return;
+            if (index < earliestErrorIndex) {
+              earliestErrorIndex = index;
+              earliestError = error62;
+            }
+          }
+          settled[index] = 1;
+          while (firstUnsettled < slice.length && settled[firstUnsettled] === 1) {
+            firstUnsettled++;
+          }
+          if (firstUnsettled >= earliestErrorIndex) {
+            settleDone(earliestError, true);
+            return;
+          }
+          if (firstUnsettled === slice.length) {
+            settleDone();
+            return;
+          }
+        }
+      };
+      for (let i = 0; i < workerCount; i++) {
+        void worker();
+      }
+    });
+    if (aborted2 || signal.aborted) throw signal.reason;
+    const result = slots.filter((item) => item !== void 0);
+    return { entries: result, truncated };
+  })();
+  void workPromise.catch(() => void 0);
+  try {
+    return await Promise.race([workPromise, abortPromise]);
+  } finally {
+    if (onAbort) signal.removeEventListener("abort", onAbort);
   }
-  signal.throwIfAborted();
-  const result = slots.filter((item) => item !== void 0);
-  return { entries: result, truncated };
 }
 var WorkspaceBridgeState = class extends RemoteTerminalState {
 };
@@ -109405,11 +109424,12 @@ var AsyncQueue = class {
   }
 };
 var WorkspaceBridge = class {
-  constructor(resolveCwd, terminalEnabled, state2 = new WorkspaceBridgeState(), spawnTerminal = pipeTerminalSpawner(), scope3) {
+  constructor(resolveCwd, terminalEnabled, state2 = new WorkspaceBridgeState(), spawnTerminal = pipeTerminalSpawner(), scope3, listOptions) {
     this.resolveCwd = resolveCwd;
     this.terminalEnabled = terminalEnabled;
     this.state = state2;
     this.scope = scope3;
+    this.listOptions = listOptions;
     this.terminal = new RemoteTerminalController(state2, spawnTerminal, terminalEnabled, (code, message) => this.scopeError(code, message));
   }
   terminal;
@@ -109467,7 +109487,7 @@ var WorkspaceBridge = class {
     signal.throwIfAborted();
     try {
       if (endpoint === "workspaceFiles/list") {
-        const { entries, truncated } = await listWorkspaceDirectory(target3, signal);
+        const { entries, truncated } = await listWorkspaceDirectory(target3, signal, this.listOptions);
         return { ok: true, value: { path, entries, truncated } };
       }
       const info = await lstat6(target3);
@@ -124598,7 +124618,7 @@ function errorText(error62) {
 
 // packages/plugin/src/codex-workspace-bridge.ts
 var CodexWorkspaceBridge = class extends WorkspaceBridge {
-  constructor(resolveCwd, terminalEnabled, state2 = new WorkspaceBridgeState(), spawnTerminal = pipeTerminalSpawner()) {
+  constructor(resolveCwd, terminalEnabled, state2 = new WorkspaceBridgeState(), spawnTerminal = pipeTerminalSpawner(), listOptions) {
     super(resolveCwd, terminalEnabled, state2, spawnTerminal, {
       parse: (value) => {
         const parsed = parseCodexSessionId(value);
@@ -124606,7 +124626,7 @@ var CodexWorkspaceBridge = class extends WorkspaceBridge {
       },
       domain: "CODEX",
       owns: (value) => typeof value === "string" && value.startsWith("codex:")
-    });
+    }, listOptions);
   }
   isCodeXScope(value) {
     return this.isScope(value);
