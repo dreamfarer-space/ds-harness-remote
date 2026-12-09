@@ -181,6 +181,8 @@ export function responseHasBody(method: string, status: number): boolean {
 	return method !== "HEAD" && status >= 200 && status !== 204 && status !== 205 && status !== 304;
 }
 
+const SUBPROTOCOL_TOKEN_RE = /^[ \t]*([!#$%&'*+.^_`|~0-9A-Za-z-]+)[ \t]*$/;
+
 /**
  * Parses a Sec-WebSocket-Protocol header. Returns null when it is malformed:
  * subprotocols must be unique HTTP tokens (RFC 6455 §4.1).
@@ -189,9 +191,18 @@ export function parseSubprotocols(header: string | null): string[] | null {
 	if (header === null) {
 		return [];
 	}
-	const protocols = header.split(",").map((protocol) => protocol.replace(/^[ \t]+|[ \t]+$/g, ""));
-	const valid = protocols.every((protocol) => /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(protocol));
-	return valid && new Set(protocols).size === protocols.length ? protocols : null;
+	const protocols: string[] = [];
+	const seen = new Set<string>();
+	for (const part of header.split(",")) {
+		const match = SUBPROTOCOL_TOKEN_RE.exec(part);
+		const protocol = match?.[1];
+		if (!protocol || seen.has(protocol)) {
+			return null;
+		}
+		seen.add(protocol);
+		protocols.push(protocol);
+	}
+	return protocols;
 }
 
 function parseJson(bytes: Uint8Array): Record<string, unknown> {

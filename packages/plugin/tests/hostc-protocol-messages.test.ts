@@ -215,5 +215,11 @@ describe('hostc protocol messages', () => {
         expect(parseSubprotocols(invalid)).toBeNull()
       }
     })
+
+    it('rejects oversized OWS-interleaved malformed headers without quadratic backtracking', () => {
+      expect(parseSubprotocols(`a${' '.repeat(100_000)}b`)).toBeNull()
+      expect(parseSubprotocols(`a${'\t'.repeat(100_000)}b`)).toBeNull()
+      expect(parseSubprotocols(`chat, a${' \t'.repeat(50_000)}b`)).toBeNull()
+    })
   })
 })
