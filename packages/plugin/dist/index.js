@@ -81635,8 +81635,27 @@ var CodexSessionHistoryCache = class _CodexSessionHistoryCache {
     this.pendingPages.clear();
   }
 };
+function buildCachedAcpEntry(events, metadata, forceTruncated) {
+  const truncated = forceTruncated || metadata.truncated === true;
+  return {
+    events,
+    blank: metadata.blank,
+    hydrated: metadata.hydrated,
+    ...metadata.stale === void 0 ? {} : { stale: metadata.stale },
+    ...truncated ? { truncated: true } : metadata.truncated === void 0 ? {} : { truncated: metadata.truncated },
+    ...metadata.title === void 0 ? {} : { title: metadata.title },
+    ...metadata.titleOverridden === void 0 ? {} : { titleOverridden: metadata.titleOverridden },
+    ...metadata.titleFromPrompt === void 0 ? {} : { titleFromPrompt: metadata.titleFromPrompt },
+    hostUpdatedAt: metadata.hostUpdatedAt,
+    ...metadata.selectedModel === void 0 ? {} : { selectedModel: cloneStructured(metadata.selectedModel) },
+    ...metadata.permissionPreset === void 0 ? {} : { permissionPreset: cloneStructured(metadata.permissionPreset) }
+  };
+}
 var AcpSessionHistoryCache = class {
   sessions = /* @__PURE__ */ new Map();
+  getHostUpdatedAt(sessionId) {
+    return this.sessions.get(sessionId)?.hostUpdatedAt;
+  }
   getFresh(sessionId) {
     const entry = this.sessions.get(sessionId);
     if (entry === void 0 || entry.stale || entry.truncated || !entry.hydrated || entry.events.length === 0) return void 0;
@@ -81655,6 +81674,39 @@ var AcpSessionHistoryCache = class {
       cloned.truncated = true;
     }
     touchLru(this.sessions, sessionId, cloned, MAX_CACHED_SESSIONS);
+  }
+  appendEvent(sessionId, event2, metadata, priorEventCount, priorLastSeq) {
+    if (priorEventCount < 0) return false;
+    const entry = this.sessions.get(sessionId);
+    if (entry === void 0) return false;
+    const expectedCachedLen = Math.min(priorEventCount, MAX_ACP_CACHED_EVENTS_PER_SESSION);
+    if (entry.events.length !== expectedCachedLen) return false;
+    if (priorEventCount > MAX_ACP_CACHED_EVENTS_PER_SESSION && entry.truncated !== true) return false;
+    const cachedLastSeq = entry.events.length > 0 ? entry.events[entry.events.length - 1]?.event.seq : void 0;
+    if (cachedLastSeq !== priorLastSeq) return false;
+    entry.events.push(cloneStructured(event2));
+    let events = entry.events;
+    let truncatedByCap = priorEventCount + 1 > MAX_ACP_CACHED_EVENTS_PER_SESSION;
+    if (events.length > MAX_ACP_CACHED_EVENTS_PER_SESSION) {
+      events = events.slice(events.length - MAX_ACP_CACHED_EVENTS_PER_SESSION);
+      truncatedByCap = true;
+    }
+    const updated = buildCachedAcpEntry(events, metadata, truncatedByCap);
+    touchLru(this.sessions, sessionId, updated, MAX_CACHED_SESSIONS);
+    return true;
+  }
+  updateMetadata(sessionId, metadata, expectedEventCount, expectedLastSeq) {
+    if (expectedEventCount < 0) return false;
+    const entry = this.sessions.get(sessionId);
+    if (entry === void 0) return false;
+    const expectedCachedLen = Math.min(expectedEventCount, MAX_ACP_CACHED_EVENTS_PER_SESSION);
+    if (entry.events.length !== expectedCachedLen) return false;
+    if (expectedEventCount > MAX_ACP_CACHED_EVENTS_PER_SESSION && entry.truncated !== true) return false;
+    const cachedLastSeq = entry.events.length > 0 ? entry.events[entry.events.length - 1]?.event.seq : void 0;
+    if (cachedLastSeq !== expectedLastSeq) return false;
+    const updated = buildCachedAcpEntry(entry.events, metadata, expectedEventCount > MAX_ACP_CACHED_EVENTS_PER_SESSION);
+    touchLru(this.sessions, sessionId, updated, MAX_CACHED_SESSIONS);
+    return true;
   }
   markStale(sessionId) {
     const entry = this.sessions.get(sessionId);
@@ -84151,8 +84203,9 @@ var AcpLiveProjection = class {
       ...isSurfaceEvent(type) ? { surfaceOp: "append" } : {}
     };
     if (session2 !== void 0) {
-      session2.events.push({ type: "event", event: event2 });
-      this.context.syncSessionCache?.(session2);
+      const entry = { type: "event", event: event2 };
+      session2.events.push(entry);
+      this.context.syncSessionCache?.(session2, entry);
     }
     for (const f of this.context.follows) {
       if (f.sessionId === follow.sessionId) {
@@ -84366,7 +84419,7 @@ var AcpVirtualHarness = class _AcpVirtualHarness {
       permissionsProjection: (...args) => owner.permissionsProjection(...args),
       permissionSelection: (...args) => owner.permissionSelection(...args),
       rememberOpenedSession: (sessionId) => owner.rememberOpenedSession(sessionId),
-      syncSessionCache: (session2) => owner.syncSessionCache(session2)
+      syncSessionCache: (session2, appendedEvent) => owner.syncSessionCache(session2, appendedEvent)
     });
     this.events = new AcpEventCarrier({
       get archivedSessionIds() {
@@ -85190,7 +85243,7 @@ var AcpVirtualHarness = class _AcpVirtualHarness {
       this.titles.applyPrompt(session2, extractPromptText(array2(record4(firstUser?.event.data).content)));
       session2.blank = false;
       for (const event2 of session2.events) this.cacheImageAttachments(session2.sessionId, array2(record4(event2.event.data).content ?? record4(record4(event2.event.data).message).content));
-      this.syncSessionCache(session2);
+      this.syncSessionCache(session2, void 0, true);
     }
   }
   async loadOlderHostPage(session2) {
@@ -85275,14 +85328,13 @@ var AcpVirtualHarness = class _AcpVirtualHarness {
       this.cacheImageAttachments(session2.sessionId, array2(record4(event2.event.data).content ?? record4(record4(event2.event.data).message).content));
     }
   }
-  syncSessionCache(session2) {
-    const existing = this.historyCache.getStale(session2.sessionId);
+  syncSessionCache(session2, appendedEvent, forceFullSync = false) {
+    const existingHostUpdatedAt = this.historyCache.getHostUpdatedAt(session2.sessionId);
     const isStale = Boolean(session2.running || session2.staleHistory);
-    const hostUpdatedAt = session2.staleHistory && existing !== void 0 ? existing.hostUpdatedAt : session2.updatedAt;
+    const hostUpdatedAt = session2.staleHistory && existingHostUpdatedAt !== void 0 ? existingHostUpdatedAt : session2.updatedAt;
     const selectedModel = this.selectedModels.get(session2.sessionId);
     const permissionPreset2 = this.selectedPermissions.get(session2.sessionId);
-    this.historyCache.set(session2.sessionId, {
-      events: session2.events,
+    const metadata = {
       blank: session2.blank && session2.events.length === 0,
       hydrated: Boolean((session2.hydrated || session2.events.length > 0) && !session2.staleHistory),
       stale: isStale,
@@ -85293,6 +85345,25 @@ var AcpVirtualHarness = class _AcpVirtualHarness {
       hostUpdatedAt,
       ...selectedModel === void 0 ? {} : { selectedModel },
       ...permissionPreset2 === void 0 ? {} : { permissionPreset: permissionPreset2 }
+    };
+    if (!forceFullSync) {
+      if (appendedEvent !== void 0 && session2.events.length > 0 && session2.events[session2.events.length - 1] === appendedEvent) {
+        const priorEventCount = session2.events.length - 1;
+        const priorLastSeq = priorEventCount > 0 ? session2.events[priorEventCount - 1]?.event.seq : void 0;
+        if (this.historyCache.appendEvent(session2.sessionId, appendedEvent, metadata, priorEventCount, priorLastSeq)) {
+          return;
+        }
+      } else if (appendedEvent === void 0) {
+        const expectedEventCount = session2.events.length;
+        const expectedLastSeq = expectedEventCount > 0 ? session2.events[expectedEventCount - 1]?.event.seq : void 0;
+        if (this.historyCache.updateMetadata(session2.sessionId, metadata, expectedEventCount, expectedLastSeq)) {
+          return;
+        }
+      }
+    }
+    this.historyCache.set(session2.sessionId, {
+      events: session2.events,
+      ...metadata
     });
   }
   async sessionHistory(request2) {

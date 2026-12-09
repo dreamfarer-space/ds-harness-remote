@@ -6,7 +6,7 @@ import {
   acpCwdWorkspaceId,
   type AcpClientLike,
 } from '../src/acp/virtual-harness.js'
-import { AcpSessionHistoryCache } from '../src/session-history-cache.js'
+import { AcpSessionHistoryCache, MAX_ACP_CACHED_EVENTS_PER_SESSION } from '../src/session-history-cache.js'
 import { utf8JsonByteLength, VIRTUAL_HISTORY_MAX_BYTES, VIRTUAL_HISTORY_MAX_MESSAGES } from '../src/virtual-history-pagination.js'
 import {
   createRpcResponse,
@@ -1953,6 +1953,275 @@ describe('AcpVirtualHarness', () => {
         },
       },
     ])
+  })
+
+  it('uses incremental cache sync during live pushes without calling getStale or full set once cached', async () => {
+    let onFrame!: (frame: AgentAcpFrameData) => void
+    const seededEvent = {
+      type: 'event' as const,
+      event: { type: 'user/message', seq: 0, time: 1, data: { content: [{ type: 'text', text: 'Seeded prompt' }] } },
+    }
+    const client = {
+      ...fakeAcp(),
+      loadSessionHistory: vi.fn(async () => [seededEvent]),
+      openStream: vi.fn(async (_id: string, handler: typeof onFrame) => {
+        onFrame = handler
+        return { close: async () => undefined }
+      }),
+    }
+    const cache = new AcpSessionHistoryCache()
+    const target = new AcpVirtualHarness(client, { deviceId: 'host', name: 'Host' }, 'opencode', undefined, cache)
+    const signal = new AbortController().signal
+    try {
+      const workspace = await target.selectOrCreateWorkspace('/live-cache')
+      const sessionId = workspace.sessionIds[0]!
+      const request = { sessionId }
+
+      // Initial hydration populates cache via full set once.
+      const initialHistory = await target.dispatch('session/history', { args: { request } }, signal)
+      expect(initialHistory).toMatchObject({ ok: true, value: { records: [seededEvent] } })
+
+      const getStaleSpy = vi.spyOn(cache, 'getStale')
+      const setSpy = vi.spyOn(cache, 'set')
+      const appendSpy = vi.spyOn(cache, 'appendEvent')
+      const updateMetadataSpy = vi.spyOn(cache, 'updateMetadata')
+
+      // Start a live prompt and stream multiple tool/assistant events.
+      await target.dispatch('session/prompt', {
+        args: { request: { sessionId, content: [{ type: 'text', text: 'Run incremental check' }] } },
+      }, signal)
+      for (let i = 0; i < 5; i += 1) {
+        onFrame({
+          frame: {
+            method: 'session/update',
+            params: {
+              sessionId: 'remote-history',
+              update: {
+                sessionUpdate: 'tool_call',
+                toolCallId: `call-${i}`,
+                title: `tool-${i}`,
+                status: 'completed',
+                rawInput: { step: i },
+                rawOutput: `ok-${i}`,
+              },
+            },
+          },
+        } as AgentAcpFrameData)
+      }
+      onFrame({
+        frame: {
+          method: 'session/update',
+          params: {
+            sessionId: 'remote-history',
+            update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done!' } },
+          },
+        },
+      } as AgentAcpFrameData)
+      onFrame({
+        frame: {
+          method: 'session/update',
+          params: {
+            sessionId: 'remote-history',
+            update: { sessionUpdate: 'prompt_completed' },
+          },
+        },
+      } as AgentAcpFrameData)
+
+      expect(getStaleSpy).not.toHaveBeenCalled()
+      expect(setSpy).not.toHaveBeenCalled()
+      expect(appendSpy).toHaveBeenCalled()
+      expect(updateMetadataSpy).toHaveBeenCalled()
+
+      const history = await target.dispatch('session/history', { args: { request } }, signal) as {
+        ok: true
+        value: { records: Array<{ type: 'event'; event: { seq: number; type: string } }> }
+      }
+      expect(history.ok).toBe(true)
+      const fresh = cache.getFresh(sessionId)
+      const stale = cache.getStale(sessionId)
+      expect(fresh).toBeDefined()
+      expect(stale).toBeDefined()
+      expect(fresh!.events).toEqual(history.value.records)
+      expect(stale!.events).toEqual(history.value.records)
+      expect(fresh!.stale).toBe(false)
+      expect(fresh!.hydrated).toBe(true)
+    } finally {
+      await target.close()
+    }
+  })
+
+  it('falls back to full set on prompt rollback, LRU eviction, and preserves staleHistory hostUpdatedAt', async () => {
+    await runScenarios(['prompt rollback', 'lru eviction', 'staleHistory preservation'].map(name => ({
+      name,
+      run: async () => {
+        const seededEvent = {
+          type: 'event' as const,
+          event: { type: 'user/message', seq: 0, time: 1, data: { content: [{ type: 'text', text: 'Seeded' }] } },
+        }
+        let onFrame!: (frame: AgentAcpFrameData) => void
+        const client = {
+          ...fakeAcp(),
+          listSessions: vi.fn(async () => [{ conversationId: 'remote-history', title: 'Remote history', createdAt: 1, updatedAt: 500 }]),
+          loadSessionHistory: vi.fn(async () => [seededEvent]),
+          openStream: vi.fn(async (_id: string, handler: typeof onFrame) => {
+            onFrame = handler
+            return { close: async () => undefined }
+          }),
+        }
+        const cache = new AcpSessionHistoryCache()
+        const target = new AcpVirtualHarness(client, { deviceId: 'host', name: 'Host' }, 'opencode', undefined, cache)
+        const signal = new AbortController().signal
+        try {
+          const workspace = await target.selectOrCreateWorkspace('/fallback-cases')
+          const sessionId = workspace.sessionIds[0]!
+          const request = { sessionId }
+
+          if (name === 'prompt rollback') {
+            await target.dispatch('session/history', { args: { request } }, signal)
+            const setSpy = vi.spyOn(cache, 'set')
+            client.prompt.mockRejectedValueOnce(new Error('upstream prompt rejected'))
+            const result = await target.dispatch('session/prompt', {
+              args: { request: { sessionId, content: [{ type: 'text', text: 'Will fail' }] } },
+            }, signal)
+            expect(result).toMatchObject({ ok: false })
+            // Rollback shrinks session.events back to 1, so updateMetadata returns false and falls back to set.
+            expect(setSpy).toHaveBeenCalledTimes(1)
+            const cached = cache.getFresh(sessionId)
+            expect(cached?.events).toEqual([seededEvent])
+            expect(cached?.stale).toBe(false)
+          } else if (name === 'lru eviction') {
+            await target.dispatch('session/history', { args: { request } }, signal)
+            // Evict sessionId by filling 32 other sessions in the LRU cache.
+            for (let i = 0; i < 32; i += 1) {
+              cache.set(`opencode:evict-${i}`, {
+                events: [seededEvent],
+                blank: false,
+                hydrated: true,
+                hostUpdatedAt: i,
+              })
+            }
+            expect(cache.getStale(sessionId)).toBeUndefined()
+            const setSpy = vi.spyOn(cache, 'set')
+            const appendSpy = vi.spyOn(cache, 'appendEvent')
+
+            await target.dispatch('session/prompt', {
+              args: { request: { sessionId, content: [{ type: 'text', text: 'After eviction' }] } },
+            }, signal)
+            onFrame({
+              frame: {
+                method: 'session/update',
+                params: { sessionId: 'remote-history', update: { sessionUpdate: 'prompt_completed' } },
+              },
+            } as AgentAcpFrameData)
+
+            // First push after eviction falls back to set once to restore full history; later pushes append incrementally.
+            expect(setSpy).toHaveBeenCalledTimes(1)
+            expect(appendSpy.mock.results.some(r => r.value === false)).toBe(true)
+            expect(appendSpy.mock.results.some(r => r.value === true)).toBe(true)
+            const cached = cache.getFresh(sessionId)
+            expect(cached?.events[0]).toEqual(seededEvent)
+            expect(cached?.events.length).toBeGreaterThan(1)
+          } else {
+            // Seed a stale cached entry with an older hostUpdatedAt (100), then force loadSessionHistory to fail
+            // so AcpVirtualHarness restores from stale cache with session.staleHistory = true.
+            cache.set(sessionId, {
+              events: [seededEvent],
+              blank: false,
+              hydrated: false,
+              stale: true,
+              hostUpdatedAt: 100,
+            })
+            client.loadSessionHistory.mockRejectedValueOnce(new Error('host busy'))
+            await target.dispatch('session/history', { args: { request } }, signal)
+            const getStaleSpy = vi.spyOn(cache, 'getStale')
+            const setSpy = vi.spyOn(cache, 'set')
+
+            await target.dispatch('session/rename', { args: { request: { sessionId, title: 'Renamed while stale' } } }, signal)
+            expect(getStaleSpy).not.toHaveBeenCalled()
+            expect(setSpy).not.toHaveBeenCalled()
+            expect(cache.getHostUpdatedAt(sessionId)).toBe(100)
+            const cached = cache.getStale(sessionId)
+            expect(cached?.hostUpdatedAt).toBe(100)
+            expect(cached?.stale).toBe(true)
+            expect(cached?.hydrated).toBe(false)
+            expect(cached?.title).toBe('Renamed while stale')
+          }
+        } finally {
+          await target.close()
+        }
+      },
+    })))
+  })
+
+  it('enforces MAX_ACP_CACHED_EVENTS_PER_SESSION truncation and mutation isolation in AcpSessionHistoryCache', () => {
+    const cache = new AcpSessionHistoryCache()
+    const makeEvent = (seq: number, label = `msg-${seq}`) => ({
+      type: 'event' as const,
+      event: { type: 'user/message', seq, time: seq, data: { nested: { label } } },
+    })
+
+    // Seed MAX_ACP_CACHED_EVENTS_PER_SESSION events (seq 0..9999).
+    const initialEvents = Array.from({ length: MAX_ACP_CACHED_EVENTS_PER_SESSION }, (_, seq) => makeEvent(seq))
+    const selectedModel = { provider: 'opencode', model: 'anthropic/sonnet' }
+    cache.set('s1', {
+      events: initialEvents,
+      blank: false,
+      hydrated: true,
+      stale: false,
+      hostUpdatedAt: 10,
+      selectedModel,
+      permissionPreset: 'workspace-write',
+    })
+
+    // Append event #10,000 (total 10,001) -> trims oldest event (seq 0), keeps 1..10000, sets truncated: true.
+    const pushed1 = makeEvent(MAX_ACP_CACHED_EVENTS_PER_SESSION, 'mutable-1')
+    const mutableModel = { provider: 'opencode', model: 'anthropic/opus' }
+    expect(cache.appendEvent('s1', pushed1, {
+      blank: false,
+      hydrated: true,
+      stale: false,
+      hostUpdatedAt: 11,
+      selectedModel: mutableModel,
+      permissionPreset: 'danger-full-access',
+    }, MAX_ACP_CACHED_EVENTS_PER_SESSION, MAX_ACP_CACHED_EVENTS_PER_SESSION - 1)).toBe(true)
+
+    // Mutate caller objects after appendEvent; cached copy must remain isolated.
+    ;(pushed1.event.data as { nested: { label: string } }).nested.label = 'corrupted'
+    mutableModel.model = 'corrupted-model'
+
+    // Append event #10,001 (total 10,002) -> still succeeds incrementally while staying capped at 10,000.
+    const pushed2 = makeEvent(MAX_ACP_CACHED_EVENTS_PER_SESSION + 1, 'second-over-cap')
+    expect(cache.appendEvent('s1', pushed2, {
+      blank: false,
+      hydrated: true,
+      stale: false,
+      hostUpdatedAt: 12,
+      selectedModel: { provider: 'opencode', model: 'anthropic/opus' },
+      permissionPreset: 'danger-full-access',
+    }, MAX_ACP_CACHED_EVENTS_PER_SESSION + 1, MAX_ACP_CACHED_EVENTS_PER_SESSION)).toBe(true)
+
+    // updateMetadata after truncation preserves truncated: true and isolates metadata mutations.
+    const updatedModel = { provider: 'opencode', model: 'anthropic/haiku' }
+    expect(cache.updateMetadata('s1', {
+      blank: false,
+      hydrated: true,
+      stale: false,
+      hostUpdatedAt: 13,
+      selectedModel: updatedModel,
+    }, MAX_ACP_CACHED_EVENTS_PER_SESSION + 2, MAX_ACP_CACHED_EVENTS_PER_SESSION + 1)).toBe(true)
+    updatedModel.model = 'mutated-after-update'
+
+    // Truncated entries are not returned by getFresh, only getStale.
+    expect(cache.getFresh('s1')).toBeUndefined()
+    const snapshot = cache.getStale('s1')
+    expect(snapshot).toBeDefined()
+    expect(snapshot!.truncated).toBe(true)
+    expect(snapshot!.events).toHaveLength(MAX_ACP_CACHED_EVENTS_PER_SESSION)
+    expect(snapshot!.events[0]!.event.seq).toBe(2)
+    expect(snapshot!.events[snapshot!.events.length - 2]!.event.data).toEqual({ nested: { label: 'mutable-1' } })
+    expect(snapshot!.events[snapshot!.events.length - 1]!.event.seq).toBe(MAX_ACP_CACHED_EVENTS_PER_SESSION + 1)
+    expect(snapshot!.selectedModel).toEqual({ provider: 'opencode', model: 'anthropic/haiku' })
+    expect(snapshot!.permissionPreset).toBeUndefined()
   })
 })
 

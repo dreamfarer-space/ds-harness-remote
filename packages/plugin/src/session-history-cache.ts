@@ -8,7 +8,7 @@ import type { VirtualHistoryTurnWindow } from './virtual-history-pagination.js'
 
 const MAX_CACHED_SESSIONS = 32
 const MAX_CACHED_RECORDS_PER_SESSION = 200
-const MAX_ACP_CACHED_EVENTS_PER_SESSION = 10_000
+export const MAX_ACP_CACHED_EVENTS_PER_SESSION = 10_000
 const MAX_UNARY_PAGES_PER_SESSION = 8
 const MAX_INVALIDATION_KEYS = 256
 
@@ -636,12 +636,39 @@ export interface CachedAcpSessionHistory {
   permissionPreset?: AcpPermissionPreset
 }
 
+export type CachedAcpSessionMetadata = Omit<CachedAcpSessionHistory, 'events'>
+
+function buildCachedAcpEntry(
+  events: Array<{ type: 'event'; event: AcpNativeEvent }>,
+  metadata: CachedAcpSessionMetadata,
+  forceTruncated: boolean,
+): CachedAcpSessionHistory {
+  const truncated = forceTruncated || metadata.truncated === true
+  return {
+    events,
+    blank: metadata.blank,
+    hydrated: metadata.hydrated,
+    ...(metadata.stale === undefined ? {} : { stale: metadata.stale }),
+    ...(truncated ? { truncated: true } : metadata.truncated === undefined ? {} : { truncated: metadata.truncated }),
+    ...(metadata.title === undefined ? {} : { title: metadata.title }),
+    ...(metadata.titleOverridden === undefined ? {} : { titleOverridden: metadata.titleOverridden }),
+    ...(metadata.titleFromPrompt === undefined ? {} : { titleFromPrompt: metadata.titleFromPrompt }),
+    hostUpdatedAt: metadata.hostUpdatedAt,
+    ...(metadata.selectedModel === undefined ? {} : { selectedModel: cloneStructured(metadata.selectedModel) }),
+    ...(metadata.permissionPreset === undefined ? {} : { permissionPreset: cloneStructured(metadata.permissionPreset) }),
+  }
+}
+
 /**
  * Bounded LRU cache for ACP virtual session histories (Claude, Hermes,
  * OpenCode, Pi, Antigravity, Cursor) across project switches.
  */
 export class AcpSessionHistoryCache {
   private readonly sessions = new Map<string, CachedAcpSessionHistory>()
+
+  getHostUpdatedAt(sessionId: string): number | undefined {
+    return this.sessions.get(sessionId)?.hostUpdatedAt
+  }
 
   getFresh(sessionId: string): CachedAcpSessionHistory | undefined {
     const entry = this.sessions.get(sessionId)
@@ -663,6 +690,54 @@ export class AcpSessionHistoryCache {
       cloned.truncated = true
     }
     touchLru(this.sessions, sessionId, cloned, MAX_CACHED_SESSIONS)
+  }
+
+  appendEvent(
+    sessionId: string,
+    event: { type: 'event'; event: AcpNativeEvent },
+    metadata: CachedAcpSessionMetadata,
+    priorEventCount: number,
+    priorLastSeq: number | undefined,
+  ): boolean {
+    if (priorEventCount < 0) return false
+    const entry = this.sessions.get(sessionId)
+    if (entry === undefined) return false
+    const expectedCachedLen = Math.min(priorEventCount, MAX_ACP_CACHED_EVENTS_PER_SESSION)
+    if (entry.events.length !== expectedCachedLen) return false
+    if (priorEventCount > MAX_ACP_CACHED_EVENTS_PER_SESSION && entry.truncated !== true) return false
+    const cachedLastSeq = entry.events.length > 0 ? entry.events[entry.events.length - 1]?.event.seq : undefined
+    if (cachedLastSeq !== priorLastSeq) return false
+
+    entry.events.push(cloneStructured(event))
+    let events = entry.events
+    let truncatedByCap = priorEventCount + 1 > MAX_ACP_CACHED_EVENTS_PER_SESSION
+    if (events.length > MAX_ACP_CACHED_EVENTS_PER_SESSION) {
+      events = events.slice(events.length - MAX_ACP_CACHED_EVENTS_PER_SESSION)
+      truncatedByCap = true
+    }
+    const updated = buildCachedAcpEntry(events, metadata, truncatedByCap)
+    touchLru(this.sessions, sessionId, updated, MAX_CACHED_SESSIONS)
+    return true
+  }
+
+  updateMetadata(
+    sessionId: string,
+    metadata: CachedAcpSessionMetadata,
+    expectedEventCount: number,
+    expectedLastSeq: number | undefined,
+  ): boolean {
+    if (expectedEventCount < 0) return false
+    const entry = this.sessions.get(sessionId)
+    if (entry === undefined) return false
+    const expectedCachedLen = Math.min(expectedEventCount, MAX_ACP_CACHED_EVENTS_PER_SESSION)
+    if (entry.events.length !== expectedCachedLen) return false
+    if (expectedEventCount > MAX_ACP_CACHED_EVENTS_PER_SESSION && entry.truncated !== true) return false
+    const cachedLastSeq = entry.events.length > 0 ? entry.events[entry.events.length - 1]?.event.seq : undefined
+    if (cachedLastSeq !== expectedLastSeq) return false
+
+    const updated = buildCachedAcpEntry(entry.events, metadata, expectedEventCount > MAX_ACP_CACHED_EVENTS_PER_SESSION)
+    touchLru(this.sessions, sessionId, updated, MAX_CACHED_SESSIONS)
+    return true
   }
 
   markStale(sessionId: string): void {

@@ -1,7 +1,7 @@
 import { AgentAcpClient } from '@dsh-remote/client-core'
 import type { AcpAvailableCommand, AcpSessionModels, AcpSessionModes } from '@dsh-remote/protocol'
 import { ACP_TOOL_CALL_ENDPOINTS, ACP_TOOL_STREAM_ENDPOINTS } from '@dsh-remote/protocol'
-import { AcpSessionHistoryCache, type CachedAcpSessionHistory } from '../session-history-cache.js'
+import { AcpSessionHistoryCache, type CachedAcpSessionHistory, type CachedAcpSessionMetadata } from '../session-history-cache.js'
 import type { RemoteTypertGatewayTarget, TypertGatewayRequest, TypertRpcResult } from '../typert-gateway-contract.js'
 import {
   normalizeVirtualHistoryTurnWindow,
@@ -123,7 +123,7 @@ export class AcpVirtualHarness implements RemoteTypertGatewayTarget {
       permissionsProjection: (...args) => owner.permissionsProjection(...args),
       permissionSelection: (...args) => owner.permissionSelection(...args),
       rememberOpenedSession: sessionId => owner.rememberOpenedSession(sessionId),
-      syncSessionCache: session => owner.syncSessionCache(session),
+      syncSessionCache: (session, appendedEvent) => owner.syncSessionCache(session, appendedEvent),
     })
     this.events = new AcpEventCarrier({
       get archivedSessionIds() { return owner.archivedSessionIds },
@@ -928,7 +928,7 @@ export class AcpVirtualHarness implements RemoteTypertGatewayTarget {
       this.titles.applyPrompt(session, extractPromptText(array(record(firstUser?.event.data).content)))
       session.blank = false
       for (const event of session.events) this.cacheImageAttachments(session.sessionId, array(record(event.event.data).content ?? record(record(event.event.data).message).content))
-      this.syncSessionCache(session)
+      this.syncSessionCache(session, undefined, true)
     }
   }
 
@@ -1025,16 +1025,19 @@ export class AcpVirtualHarness implements RemoteTypertGatewayTarget {
     }
   }
 
-  private syncSessionCache(session: AcpSessionState): void {
-    const existing = this.historyCache.getStale(session.sessionId)
+  private syncSessionCache(
+    session: AcpSessionState,
+    appendedEvent?: { type: 'event'; event: NativeEvent },
+    forceFullSync = false,
+  ): void {
+    const existingHostUpdatedAt = this.historyCache.getHostUpdatedAt(session.sessionId)
     const isStale = Boolean(session.running || session.staleHistory)
-    const hostUpdatedAt = session.staleHistory && existing !== undefined
-      ? existing.hostUpdatedAt
+    const hostUpdatedAt = session.staleHistory && existingHostUpdatedAt !== undefined
+      ? existingHostUpdatedAt
       : session.updatedAt
     const selectedModel = this.selectedModels.get(session.sessionId)
     const permissionPreset = this.selectedPermissions.get(session.sessionId)
-    this.historyCache.set(session.sessionId, {
-      events: session.events,
+    const metadata: CachedAcpSessionMetadata = {
       blank: session.blank && session.events.length === 0,
       hydrated: Boolean((session.hydrated || session.events.length > 0) && !session.staleHistory),
       stale: isStale,
@@ -1045,6 +1048,29 @@ export class AcpVirtualHarness implements RemoteTypertGatewayTarget {
       hostUpdatedAt,
       ...(selectedModel === undefined ? {} : { selectedModel }),
       ...(permissionPreset === undefined ? {} : { permissionPreset }),
+    }
+    if (!forceFullSync) {
+      if (
+        appendedEvent !== undefined
+        && session.events.length > 0
+        && session.events[session.events.length - 1] === appendedEvent
+      ) {
+        const priorEventCount = session.events.length - 1
+        const priorLastSeq = priorEventCount > 0 ? session.events[priorEventCount - 1]?.event.seq : undefined
+        if (this.historyCache.appendEvent(session.sessionId, appendedEvent, metadata, priorEventCount, priorLastSeq)) {
+          return
+        }
+      } else if (appendedEvent === undefined) {
+        const expectedEventCount = session.events.length
+        const expectedLastSeq = expectedEventCount > 0 ? session.events[expectedEventCount - 1]?.event.seq : undefined
+        if (this.historyCache.updateMetadata(session.sessionId, metadata, expectedEventCount, expectedLastSeq)) {
+          return
+        }
+      }
+    }
+    this.historyCache.set(session.sessionId, {
+      events: session.events,
+      ...metadata,
     })
   }
 
