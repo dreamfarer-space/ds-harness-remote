@@ -13,7 +13,10 @@
    - Plugin & Host boundaries: `docs/design/plugin/functional-design.md`, `docs/plugin-integration.md`, `docs/device-pairing-v1.md`, `docs/design/dsh-web-lan.md`
    - Codex / ACP / Remote Tools: `docs/codex-remote.md`, `docs/acp-remote.md`, `docs/remote-tools.md`, `docs/session-transfer.md`
    - Self-hosted Server scope: `apps/server/README.zh.md` (do **not** implement full-site `docs/server.md` features in `apps/server`)
-   - Code-health Loop baseline (fork-only): run `node .stitch/code-health.mjs` and inspect `artifacts/code-health-baseline.json` (never commit `artifacts/`).
+   - Fork-only metric & benchmark runners (never commit `artifacts/`):
+     - Loop 1 code health: `node .stitch/code-health.mjs` → `artifacts/code-health-baseline.json`
+     - Loop 2/4/5/7 deterministic static & contract metrics: `node .stitch/metrics.mjs` → `artifacts/stitch-metrics.json`
+     - Loop 6 offline performance benchmarks (same-host A/B via `--compare`): `node .stitch/perf-benchmark.mjs` → `artifacts/perf-benchmark.json`
 3. Respect repository boundaries (`AGENTS.md` + `scripts/check-repository-contracts.mjs`):
    - **Forbidden**: multi-account Server, Remote Web session UI, Admin UI/API, DB/ORM/queue, K8s/Terraform, general Host FS writes (only the 7 registered write exceptions), `apps/server-web`, `apps/web`, or `examples/mock-host`.
    - **Static capability allowlists**: do **not** add FS-write, socket `.listen()`, or `child_process` calls outside the files allowlisted in `scripts/check-repository-contracts.mjs`. Never widen allowlists merely to make ordinary handlers pass CI; only maintain allowlists (and `scripts/check-repository-contracts.test.mjs`) when intentionally introducing, splitting, renaming, or removing a dedicated boundary-owner module.
