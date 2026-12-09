@@ -167,6 +167,21 @@ function runWithMetadataPermit<T>(
   return tracked
 }
 
+async function runAdmittedMetadataIo<T>(
+  limiter: WorkspaceMetadataIoLimiter,
+  signal: AbortSignal,
+  operation: () => Promise<T>,
+): Promise<T> {
+  signal.throwIfAborted()
+  const permit = await limiter.acquire(signal)
+  if (signal.aborted) {
+    permit.release()
+    signal.throwIfAborted()
+  }
+  const tracked = runWithMetadataPermit(permit, operation)
+  return raceWithAbort(tracked, signal)
+}
+
 /**
  * Lists up to `MAX_LIST_ENTRIES` entries in `target`, verifying every entry
  * via bounded concurrent `lstat` admitted through a Host-shared metadata I/O
@@ -283,16 +298,10 @@ export async function listWorkspaceDirectory(
                 abortWorkers()
               }
               const name = slice[index]!.name
-              let verificationFailed = false
               try {
                 const info = await runWithMetadataPermit(permit, async () => {
                   if (verifyTarget && permit.queued) {
-                    try {
-                      await verifyTarget()
-                    } catch (verifyError) {
-                      verificationFailed = true
-                      throw verifyError
-                    }
+                    await verifyTarget()
                     if (aborted || signal.aborted || finished) throw signal.reason
                   }
                   return statEntry(join(target, name))
@@ -307,10 +316,6 @@ export async function listWorkspaceDirectory(
                 }
               } catch (error) {
                 if (aborted || signal.aborted || finished) return
-                if (verificationFailed) {
-                  settleDone(error, true)
-                  return
-                }
                 if (index < earliestErrorIndex) {
                   earliestErrorIndex = index
                   earliestError = error
@@ -511,7 +516,7 @@ export class WorkspaceBridge {
     // workspace file calls for this peer while retaining Host-owned terminal
     // processes so a reconnect can use terminal/retain, matching Harness policy.
     if (!this.closeController.signal.aborted) {
-      this.closeController.abort(this.scopeError('WORKSPACE_UNAVAILABLE', 'The CodeX workspace connection is closed.', { reason: 'connection-closed' }))
+      this.closeController.abort(this.scopeError('WORKSPACE_UNAVAILABLE', 'The CodeX workspace connection is closed.', { reason: 'authority-unavailable' }))
     }
     this.terminal.closeAll()
     for (const queue of this.ownedSubscribers) queue.end()
@@ -522,16 +527,20 @@ export class WorkspaceBridge {
     const { signal: effectiveSignal, cleanup } = linkAbortSignals(signal, this.closeController.signal)
     try {
       effectiveSignal.throwIfAborted()
-      const root = await this.rootFor(sessionId, effectiveSignal)
       const path = typeof args.path === 'string' ? args.path : '.'
-      effectiveSignal.throwIfAborted()
-      const directory = endpoint === 'workspaceFiles/list'
-      const temp = directory ? undefined : await tmpFileRoot(path, root)
-      const verified = await this.safePathWithIdentity(temp?.root ?? root, temp?.path ?? path, directory, effectiveSignal)
-      const target = verified.canonical
-      effectiveSignal.throwIfAborted()
-      try {
-        if (endpoint === 'workspaceFiles/list') {
+      if (endpoint === 'workspaceFiles/list') {
+        const cwd = await this.resolveSessionCwd(sessionId, effectiveSignal)
+        effectiveSignal.throwIfAborted()
+        const limiter = this.listOptions?.limiter ?? DEFAULT_HOST_METADATA_IO_LIMITER
+        const { root, verified } = await runAdmittedMetadataIo(limiter, effectiveSignal, async () => {
+          const resolvedRoot = await this.resolveRootPath(cwd, effectiveSignal)
+          effectiveSignal.throwIfAborted()
+          const verifiedPath = await this.safePathWithIdentity(resolvedRoot, path, true, effectiveSignal, undefined, false)
+          return { root: resolvedRoot, verified: verifiedPath }
+        })
+        const target = verified.canonical
+        effectiveSignal.throwIfAborted()
+        try {
           const baseVerify = () => this.verifyPathContainmentAndIdentity(root, verified, true, effectiveSignal)
           const customVerify = this.listOptions?.verifyTarget
           const listOptions: ListWorkspaceDirectoryOptions = {
@@ -545,7 +554,20 @@ export class WorkspaceBridge {
           }
           const { entries, truncated } = await listWorkspaceDirectory(target, effectiveSignal, listOptions)
           return { ok: true, value: { path, entries, truncated } }
+        } catch (error) {
+          if (effectiveSignal.aborted) effectiveSignal.throwIfAborted()
+          if (error instanceof RpcError) throw error
+          const reason = (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'not-found' : 'io'
+          throw this.scopeError('WORKSPACE_UNAVAILABLE', 'The CodeX workspace file is unavailable.', { reason })
         }
+      }
+      const root = await this.rootFor(sessionId, effectiveSignal)
+      effectiveSignal.throwIfAborted()
+      const temp = await tmpFileRoot(path, root)
+      const verified = await this.safePathWithIdentity(temp?.root ?? root, temp?.path ?? path, false, effectiveSignal)
+      const target = verified.canonical
+      effectiveSignal.throwIfAborted()
+      try {
         const info = await lstat(target)
         const absolutePath = target
         const version = `${info.mtimeMs}:${info.size}`
@@ -647,20 +669,42 @@ export class WorkspaceBridge {
     return new RpcError(`${this.scope.domain}_${code}`, message.replaceAll('CodeX', this.scope.domain === 'CODEX' ? 'CodeX' : this.scope.domain), details)
   }
 
-  private async rootFor(sessionId: string, signal: AbortSignal): Promise<string> {
+  private async resolveSessionCwd(sessionId: string, signal: AbortSignal): Promise<string> {
     const parsed = this.scope.parse(sessionId)
     if (!parsed) throw this.scopeError('SESSION_INVALID', 'The CodeX session identifier is invalid.')
     const cwd = await this.resolveCwd(parsed.nativeId, signal)
     if (!cwd) throw this.scopeError('WORKSPACE_UNAVAILABLE', 'The CodeX thread has no available workspace.', { reason: 'authority-unavailable' })
+    return cwd
+  }
+
+  private async resolveRootPath(
+    cwd: string,
+    signal?: AbortSignal,
+    fsOps?: {
+      realpath?: typeof realpath
+      stat?: typeof stat
+    },
+  ): Promise<string> {
+    const realpathPath = fsOps?.realpath ?? realpath
+    const statPath = fsOps?.stat ?? stat
     try {
-      const root = await realpath(cwd)
-      const info = await stat(root)
+      signal?.throwIfAborted()
+      const root = await realpathPath(cwd)
+      signal?.throwIfAborted()
+      const info = await statPath(root)
+      signal?.throwIfAborted()
       if (!info.isDirectory()) throw this.scopeError('WORKSPACE_UNAVAILABLE', 'The CodeX workspace is unavailable.', { reason: 'root-invalid' })
       return root
     } catch (error) {
+      if (signal?.aborted) signal.throwIfAborted()
       if (error instanceof RpcError) throw error
       throw this.scopeError('WORKSPACE_UNAVAILABLE', 'The CodeX workspace is unavailable.', { reason: 'authority-unavailable' })
     }
+  }
+
+  private async rootFor(sessionId: string, signal: AbortSignal): Promise<string> {
+    const cwd = await this.resolveSessionCwd(sessionId, signal)
+    return this.resolveRootPath(cwd, signal)
   }
 
   private async safePath(root: string, path: string, directory: boolean, signal?: AbortSignal): Promise<string> {
@@ -676,9 +720,11 @@ export class WorkspaceBridge {
       lstat?: typeof lstat
       realpath?: typeof realpath
     },
+    raceAbort = true,
   ): Promise<VerifiedPathIdentity> {
     const lstatPath = fsOps?.lstat ?? lstat
     const realpathPath = fsOps?.realpath ?? realpath
+    const maybeRace = <T>(promise: Promise<T>): Promise<T> => (raceAbort ? raceWithAbort(promise, signal) : promise)
     // Native clients may pass the displayed absolute workspace path (not only
     // a relative child). Accept it only when lexical and canonical containment
     // still prove that it belongs to this authenticated workspace root.
@@ -694,7 +740,7 @@ export class WorkspaceBridge {
     if (isPathOutside(rel)) throw this.scopeError('WORKSPACE_PATH_DENIED', 'The requested workspace path is outside the CodeX workspace.', { reason: 'outside-root' })
     try {
       signal?.throwIfAborted()
-      const rootLstat = await raceWithAbort(lstatPath(root), signal)
+      const rootLstat = await maybeRace(lstatPath(root))
       signal?.throwIfAborted()
       if (rootLstat.isSymbolicLink() || !rootLstat.isDirectory()) {
         throw this.scopeError('WORKSPACE_PATH_DENIED', 'The workspace root is invalid or a symlink.', { reason: 'root-invalid' })
@@ -707,7 +753,7 @@ export class WorkspaceBridge {
         if (isPathOutside(relative(root, currentPath))) {
           throw this.scopeError('WORKSPACE_PATH_DENIED', 'The requested workspace path is outside the CodeX workspace.', { reason: 'outside-root' })
         }
-        const dirLstat = await raceWithAbort(lstatPath(currentPath), signal)
+        const dirLstat = await maybeRace(lstatPath(currentPath))
         signal?.throwIfAborted()
         if (dirLstat.isSymbolicLink()) {
           throw this.scopeError('WORKSPACE_PATH_DENIED', 'An ancestor directory is invalid or a symlink.', { reason: 'symlink' })
@@ -717,13 +763,13 @@ export class WorkspaceBridge {
         }
       }
       signal?.throwIfAborted()
-      const info = await raceWithAbort(lstatPath(candidate), signal)
+      const info = await maybeRace(lstatPath(candidate))
       signal?.throwIfAborted()
       if (info.isSymbolicLink()) {
         throw this.scopeError('WORKSPACE_PATH_DENIED', 'The requested workspace path is not a regular file.', { reason: 'symlink' })
       }
       signal?.throwIfAborted()
-      const canonical = await raceWithAbort(realpathPath(candidate), signal)
+      const canonical = await maybeRace(realpathPath(candidate))
       signal?.throwIfAborted()
       if (process.platform === 'win32') {
         const rootDrive = parse(root).root.toLowerCase()
@@ -759,7 +805,13 @@ export class WorkspaceBridge {
     verified: VerifiedPathIdentity,
     directory: boolean,
     signal?: AbortSignal,
+    fsOps?: {
+      lstat?: typeof lstat
+      realpath?: typeof realpath
+    },
   ): Promise<void> {
+    const lstatPath = fsOps?.lstat ?? lstat
+    const realpathPath = fsOps?.realpath ?? realpath
     if (process.platform === 'win32') {
       const rootDrive = parse(root).root.toLowerCase()
       const targetDrive = parse(verified.canonical).root.toLowerCase()
@@ -773,7 +825,7 @@ export class WorkspaceBridge {
     }
     try {
       signal?.throwIfAborted()
-      const rootLstat = await raceWithAbort(lstat(root), signal)
+      const rootLstat = await lstatPath(root)
       signal?.throwIfAborted()
       if (rootLstat.isSymbolicLink() || !rootLstat.isDirectory()) {
         throw this.scopeError('WORKSPACE_PATH_DENIED', 'The workspace root is invalid or a symlink.', { reason: 'root-invalid' })
@@ -782,7 +834,7 @@ export class WorkspaceBridge {
         throw this.scopeError('WORKSPACE_PATH_DENIED', 'The workspace root identity changed.', { reason: 'root-invalid' })
       }
       signal?.throwIfAborted()
-      const canonicalRoot = await raceWithAbort(realpath(root), signal)
+      const canonicalRoot = await realpathPath(root)
       signal?.throwIfAborted()
       if (canonicalRoot !== root) {
         throw this.scopeError('WORKSPACE_PATH_DENIED', 'The workspace root identity changed.', { reason: 'root-invalid' })
@@ -795,7 +847,7 @@ export class WorkspaceBridge {
         if (isPathOutside(relative(root, currentPath))) {
           throw this.scopeError('WORKSPACE_PATH_DENIED', 'The requested workspace path is outside the CodeX workspace.', { reason: 'outside-root' })
         }
-        const dirLstat = await raceWithAbort(lstat(currentPath), signal)
+        const dirLstat = await lstatPath(currentPath)
         signal?.throwIfAborted()
         if (dirLstat.isSymbolicLink()) {
           throw this.scopeError('WORKSPACE_PATH_DENIED', 'An ancestor directory is invalid or a symlink.', { reason: 'symlink' })
@@ -805,7 +857,7 @@ export class WorkspaceBridge {
         }
       }
       signal?.throwIfAborted()
-      const targetLstat = await raceWithAbort(lstat(verified.canonical), signal)
+      const targetLstat = await lstatPath(verified.canonical)
       signal?.throwIfAborted()
       if (targetLstat.isSymbolicLink()) {
         throw this.scopeError('WORKSPACE_PATH_DENIED', 'The requested workspace path is not a regular file.', { reason: 'symlink' })
@@ -814,10 +866,10 @@ export class WorkspaceBridge {
         throw this.scopeError('WORKSPACE_PATH_DENIED', 'The requested workspace path is not a directory.', { reason: 'not-regular-file' })
       }
       if (verified.targetIno !== 0 && (targetLstat.dev !== verified.targetDev || targetLstat.ino !== verified.targetIno)) {
-        throw this.scopeError('WORKSPACE_PATH_DENIED', 'The requested workspace directory changed while listing it.', { reason: 'changed' })
+        throw this.scopeError('WORKSPACE_PATH_DENIED', 'The requested workspace directory changed while listing it.', { reason: 'io' })
       }
       signal?.throwIfAborted()
-      const canonical = await raceWithAbort(realpath(verified.canonical), signal)
+      const canonical = await realpathPath(verified.canonical)
       signal?.throwIfAborted()
       if (process.platform === 'win32') {
         const rootDrive = parse(root).root.toLowerCase()

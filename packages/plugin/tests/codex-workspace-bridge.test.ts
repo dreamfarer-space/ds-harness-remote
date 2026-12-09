@@ -1,4 +1,4 @@
-import { lstat, mkdir, mkdtemp, open, readdir, realpath, rename, symlink, writeFile, rm } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, open, readdir, realpath, rename, stat, symlink, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -25,6 +25,7 @@ import {
 import { AcpRemoteGateway } from '../src/acp/gateway.js'
 import { HarnessRemoteBridge } from '../src/harness-remote-bridge.js'
 import type { SafeLogger } from '../src/logging.js'
+import { workspaceFileFailureReason } from '../src/safe-error.js'
 
 const signal = new AbortController().signal
 const states: CodexWorkspaceState[] = []
@@ -1082,6 +1083,7 @@ describe('workspaceFiles/list bounded concurrent lstat, abort control, and deter
                 d: boolean,
                 s?: AbortSignal,
                 fsOps?: { lstat?: typeof lstat; realpath?: typeof realpath },
+                raceAbort?: boolean,
               ) => Promise<unknown>
             }
           ).safePathWithIdentity.bind(bridge)
@@ -1092,15 +1094,17 @@ describe('workspaceFiles/list bounded concurrent lstat, abort control, and deter
                 p: string,
                 d: boolean,
                 s?: AbortSignal,
+                fsOps?: { lstat?: typeof lstat; realpath?: typeof realpath },
+                raceAbort?: boolean,
               ) => Promise<unknown>
             },
             'safePathWithIdentity',
-          ).mockImplementation((r, p, d, s) => originalSafePath(r, p, d, s, {
+          ).mockImplementation((r, p, d, s, _ops, raceAbort) => originalSafePath(r, p, d, s, {
             lstat: (() => {
               lstatStarted.resolve()
               return lstatGate.promise
             }) as unknown as typeof lstat,
-          }))
+          }, raceAbort))
 
           try {
             const pending = bridge.call('workspaceFiles/list', { args: { workspaceFileScopeId: scope.scopeId, path: '.' } }, controller.signal)
@@ -1703,10 +1707,12 @@ describe('workspaceFiles/list bounded concurrent lstat, abort control, and deter
 
       // Drop peer1 while limiter is still completely saturated -> peer1's queued waiter is evicted immediately with 0 new I/O.
       gateway.dropPeer('conn-drop')
-      await expect(droppedCall).rejects.toMatchObject({
+      const droppedErr = await droppedCall.catch((error: unknown) => error)
+      expect(droppedErr).toMatchObject({
         code: 'ACP_WORKSPACE_UNAVAILABLE',
-        details: { reason: 'connection-closed' },
+        details: { reason: 'authority-unavailable' },
       })
+      expect(workspaceFileFailureReason(droppedErr)).toBe('authority-unavailable')
       expect(DEFAULT_HOST_METADATA_IO_LIMITER.queuedCount).toBe(1)
       expect(DEFAULT_HOST_METADATA_IO_LIMITER.activeCount).toBe(HOST_METADATA_IO_CONCURRENCY)
 
@@ -1808,14 +1814,18 @@ describe('workspaceFiles/list bounded concurrent lstat, abort control, and deter
       await harnessPeer1.closeAll()
 
       // Both peer1 requests fail immediately, queued peer1 waiter is evicted, in-flight permit stays held until settle, and terminal is retained.
-      await expect(inFlightCall).rejects.toMatchObject({
+      const inFlightErr = await inFlightCall.catch((error: unknown) => error)
+      expect(inFlightErr).toMatchObject({
         code: 'CODEX_WORKSPACE_UNAVAILABLE',
-        details: { reason: 'connection-closed' },
+        details: { reason: 'authority-unavailable' },
       })
-      await expect(queuedPeer1Call).rejects.toMatchObject({
+      expect(workspaceFileFailureReason(inFlightErr)).toBe('authority-unavailable')
+      const queuedErr = await queuedPeer1Call.catch((error: unknown) => error)
+      expect(queuedErr).toMatchObject({
         code: 'CODEX_WORKSPACE_UNAVAILABLE',
-        details: { reason: 'connection-closed' },
+        details: { reason: 'authority-unavailable' },
       })
+      expect(workspaceFileFailureReason(queuedErr)).toBe('authority-unavailable')
       expect(limiter.queuedCount).toBe(1)
       expect(limiter.activeCount).toBe(2)
       const retained = await codexPeer2.open('terminal/retain', { args: { sessionId: 'codex:one', id: 't-keep' } }, signal)
@@ -1843,6 +1853,428 @@ describe('workspaceFiles/list bounded concurrent lstat, abort control, and deter
       await harnessPeer2.closeAll()
       process.off('unhandledRejection', onUnhandled)
       await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('retains metadata I/O permit until raw verifyPathContainmentAndIdentity FS I/O settles on abort and closeAll', async () => {
+    const base = await mkdtemp(join(tmpdir(), 'dsh-verify-permit-abort-'))
+    const root = await realpath(base)
+    await writeFile(join(root, 'item.txt'), 'ok')
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason) }
+    process.on('unhandledRejection', onUnhandled)
+
+    try {
+      for (const trigger of ['abort', 'closeAll'] as const) {
+        const limiter = new WorkspaceMetadataIoLimiter(1, 1)
+        const verifyStarted = deferred<void>()
+        const verifyLstatGate = deferred<Awaited<ReturnType<typeof lstat>>>()
+        const readDirSpy = vi.fn((dir: string, options: { withFileTypes: true }) => readdir(dir, options))
+
+        const bridge1 = new CodexWorkspaceBridge(async () => root, () => true, undefined, undefined, {
+          limiter,
+          readDir: readDirSpy,
+        })
+        const bridge2 = new CodexWorkspaceBridge(async () => root, () => true, undefined, undefined, {
+          limiter,
+        })
+
+        const originalVerify = (
+          bridge1 as unknown as {
+            verifyPathContainmentAndIdentity: (
+              r: string,
+              v: unknown,
+              d: boolean,
+              s?: AbortSignal,
+              fsOps?: { lstat?: typeof lstat; realpath?: typeof realpath },
+            ) => Promise<void>
+          }
+        ).verifyPathContainmentAndIdentity.bind(bridge1)
+        const verifySpy = vi.spyOn(
+          bridge1 as unknown as {
+            verifyPathContainmentAndIdentity: (
+              r: string,
+              v: unknown,
+              d: boolean,
+              s?: AbortSignal,
+            ) => Promise<void>
+          },
+          'verifyPathContainmentAndIdentity',
+        ).mockImplementation((r, v, d, s) => originalVerify(r, v, d, s, {
+          lstat: (() => {
+            verifyStarted.resolve()
+            return verifyLstatGate.promise
+          }) as unknown as typeof lstat,
+        }))
+
+        const controller = new AbortController()
+        const customReason = new Error(`verify-abort-${trigger}`)
+        try {
+          const call1 = bridge1.call('workspaceFiles/list', { args: { workspaceFileScopeId: 'codex:one', path: '.' } }, controller.signal)
+          await verifyStarted.promise
+          expect(limiter.activeCount).toBe(1)
+
+          // Queue a second request behind the in-flight verification permit.
+          const call2 = bridge2.call('workspaceFiles/list', { args: { workspaceFileScopeId: 'codex:two', path: '.' } }, signal)
+          await vi.waitFor(() => expect(limiter.queuedCount).toBe(1))
+
+          if (trigger === 'abort') {
+            controller.abort(customReason)
+            await expect(call1).rejects.toBe(customReason)
+          } else {
+            await bridge1.closeAll()
+            const closeErr = await call1.catch((error: unknown) => error)
+            expect(closeErr).toMatchObject({
+              code: 'CODEX_WORKSPACE_UNAVAILABLE',
+              details: { reason: 'authority-unavailable' },
+            })
+            expect(workspaceFileFailureReason(closeErr)).toBe('authority-unavailable')
+          }
+
+          // RPC rejected immediately, but raw lstat has not settled yet -> permit MUST NOT be released early!
+          expect(limiter.activeCount).toBe(1)
+          expect(limiter.queuedCount).toBe(1)
+          expect(readDirSpy).not.toHaveBeenCalled()
+
+          // Settle raw lstat -> permit releases, queued call2 runs and succeeds, limiter returns to idle.
+          verifyLstatGate.resolve(await lstat(root))
+          const res2 = await call2
+          expect(res2).toEqual({
+            ok: true,
+            value: { path: '.', truncated: false, entries: [{ name: 'item.txt', type: 'file', size: 2 }] },
+          })
+          expect(limiter.activeCount).toBe(0)
+          expect(limiter.queuedCount).toBe(0)
+          expect(readDirSpy).not.toHaveBeenCalled()
+        } finally {
+          verifyLstatGate.resolve(await lstat(root))
+          verifySpy.mockRestore()
+          await bridge1.closeAll()
+          await bridge2.closeAll()
+        }
+      }
+      expect(unhandled).toEqual([])
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('admits workspaceFiles/list initial root+safePath validation through shared limiter without blocking resolveCwd, leaking permits, or deadlocking', async () => {
+    const base = await mkdtemp(join(tmpdir(), 'dsh-initial-admit-'))
+    const root = await realpath(base)
+    await writeFile(join(root, 'hello.txt'), 'world')
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason) }
+    process.on('unhandledRejection', onUnhandled)
+
+    try {
+      // 1. resolveCwd runs outside limiter; initial FS validation (resolveRootPath + safePathWithIdentity) queues when saturated.
+      const limiter1 = new WorkspaceMetadataIoLimiter(1, 1)
+      const held = await limiter1.acquire()
+      const resolveCwdSpy = vi.fn(async () => root)
+      const bridge1 = new CodexWorkspaceBridge(resolveCwdSpy, () => true, undefined, undefined, { limiter: limiter1 })
+      const resolveRootSpy = vi.spyOn(
+        bridge1 as unknown as { resolveRootPath: (c: string, s?: AbortSignal) => Promise<string> },
+        'resolveRootPath',
+      )
+      const safePathSpy = vi.spyOn(
+        bridge1 as unknown as { safePathWithIdentity: (...args: unknown[]) => Promise<unknown> },
+        'safePathWithIdentity',
+      )
+      const abortController = new AbortController()
+      const queuedReason = new Error('aborted-before-initial-fs')
+      try {
+        const queuedCall = bridge1.call('workspaceFiles/list', { args: { workspaceFileScopeId: 'codex:one', path: '.' } }, abortController.signal)
+        await vi.waitFor(() => expect(limiter1.queuedCount).toBe(1))
+        expect(resolveCwdSpy).toHaveBeenCalledTimes(1)
+        expect(resolveRootSpy).not.toHaveBeenCalled()
+        expect(safePathSpy).not.toHaveBeenCalled()
+
+        // Aborting while queued evicts waiter immediately with 0 FS calls.
+        abortController.abort(queuedReason)
+        await expect(queuedCall).rejects.toBe(queuedReason)
+        expect(limiter1.queuedCount).toBe(0)
+        expect(resolveRootSpy).not.toHaveBeenCalled()
+        expect(safePathSpy).not.toHaveBeenCalled()
+
+        // Releasing held permit lets a new capacity-1 list complete end-to-end without deadlock.
+        held.release()
+        const okRes = await bridge1.call('workspaceFiles/list', { args: { workspaceFileScopeId: 'codex:one', path: '.' } }, signal)
+        expect(okRes).toEqual({
+          ok: true,
+          value: { path: '.', truncated: false, entries: [{ name: 'hello.txt', type: 'file', size: 5 }] },
+        })
+        expect(limiter1.activeCount).toBe(0)
+        expect(limiter1.queuedCount).toBe(0)
+      } finally {
+        held.release()
+        resolveRootSpy.mockRestore()
+        safePathSpy.mockRestore()
+        await bridge1.closeAll()
+      }
+
+      // 2. Abort & closeAll while initial resolveRootPath realpath is hanging: RPC rejects immediately,
+      // permit stays held until raw realpath settles, then queued waiter completes cleanly.
+      for (const trigger of ['abort', 'closeAll'] as const) {
+        const limiter2 = new WorkspaceMetadataIoLimiter(1, 1)
+        const realpathStarted = deferred<void>()
+        const realpathGate = deferred<string>()
+        const bridgeA = new CodexWorkspaceBridge(async () => root, () => true, undefined, undefined, { limiter: limiter2 })
+        const bridgeB = new CodexWorkspaceBridge(async () => root, () => true, undefined, undefined, { limiter: limiter2 })
+
+        const originalResolveRoot = (
+          bridgeA as unknown as {
+            resolveRootPath: (
+              c: string,
+              s?: AbortSignal,
+              fsOps?: { realpath?: typeof realpath; stat?: typeof stat },
+            ) => Promise<string>
+          }
+        ).resolveRootPath.bind(bridgeA)
+        const rootSpy = vi.spyOn(
+          bridgeA as unknown as {
+            resolveRootPath: (c: string, s?: AbortSignal) => Promise<string>
+          },
+          'resolveRootPath',
+        ).mockImplementation((c, s) => originalResolveRoot(c, s, {
+          realpath: (() => {
+            realpathStarted.resolve()
+            return realpathGate.promise
+          }) as unknown as typeof realpath,
+        }))
+
+        const ctrl = new AbortController()
+        const reason = new Error(`initial-root-abort-${trigger}`)
+        try {
+          const callA = bridgeA.call('workspaceFiles/list', { args: { workspaceFileScopeId: 'codex:a', path: '.' } }, ctrl.signal)
+          await realpathStarted.promise
+          expect(limiter2.activeCount).toBe(1)
+
+          const callB = bridgeB.call('workspaceFiles/list', { args: { workspaceFileScopeId: 'codex:b', path: '.' } }, signal)
+          await vi.waitFor(() => expect(limiter2.queuedCount).toBe(1))
+
+          if (trigger === 'abort') {
+            ctrl.abort(reason)
+            await expect(callA).rejects.toBe(reason)
+          } else {
+            await bridgeA.closeAll()
+            const closeErr = await callA.catch((error: unknown) => error)
+            expect(closeErr).toMatchObject({
+              code: 'CODEX_WORKSPACE_UNAVAILABLE',
+              details: { reason: 'authority-unavailable' },
+            })
+            expect(workspaceFileFailureReason(closeErr)).toBe('authority-unavailable')
+          }
+
+          // Permit must still be held while raw realpath is unsettled.
+          expect(limiter2.activeCount).toBe(1)
+          expect(limiter2.queuedCount).toBe(1)
+
+          // Settle raw realpath -> permit releases, callB completes, no leaks.
+          realpathGate.resolve(root)
+          const resB = await callB
+          expect(resB).toEqual({
+            ok: true,
+            value: { path: '.', truncated: false, entries: [{ name: 'hello.txt', type: 'file', size: 5 }] },
+          })
+          expect(limiter2.activeCount).toBe(0)
+          expect(limiter2.queuedCount).toBe(0)
+        } finally {
+          realpathGate.resolve(root)
+          rootSpy.mockRestore()
+          await bridgeA.closeAll()
+          await bridgeB.closeAll()
+        }
+      }
+      expect(unhandled).toEqual([])
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('maps target directory identity change during listing to protocol-allowlisted reason io', async () => {
+    const base = await mkdtemp(join(tmpdir(), 'dsh-identity-io-'))
+    const root = await realpath(base)
+    const subDir = join(root, 'sub')
+    await mkdir(subDir)
+    await writeFile(join(subDir, 'a.txt'), 'a')
+    const limiter = new WorkspaceMetadataIoLimiter(4, 2)
+    const bridge = new CodexWorkspaceBridge(async () => root, () => true, undefined, undefined, {
+      limiter,
+      statEntry: async entryPath => {
+        const info = await lstat(entryPath)
+        // Replace target directory with a brand-new real directory (different inode, not a symlink).
+        await rename(subDir, join(root, 'sub-old'))
+        await mkdir(subDir)
+        return info
+      },
+    })
+    try {
+      const err = await bridge.call(
+        'workspaceFiles/list',
+        { args: { workspaceFileScopeId: 'codex:one', path: 'sub' } },
+        signal,
+      ).catch((error: unknown) => error)
+      expect(err).toMatchObject({
+        code: 'CODEX_WORKSPACE_PATH_DENIED',
+        details: { reason: 'io' },
+      })
+      expect(workspaceFileFailureReason(err)).toBe('io')
+      expect(limiter.activeCount).toBe(0)
+      expect(limiter.queuedCount).toBe(0)
+    } finally {
+      await bridge.closeAll()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('arbitrates queued verifyTarget failure and statEntry failure deterministically by earliest entry index regardless of completion order', async () => {
+    const entries: WorkspaceDirentLike[] = [
+      fakeDirent('entry-0.txt', 'file'),
+      fakeDirent('entry-1.txt', 'file'),
+      fakeDirent('entry-2.txt', 'file'),
+    ]
+
+    for (const order of ['verify-before-index0', 'index0-before-verify'] as const) {
+      // Capacity 3, maxPerRequest 3 with 1 held blocker permit:
+      // readDir acquires 1 of the 2 free permits and releases it;
+      // then 3 workers start: workers 0 & 1 grab the 2 free permits for index 0 & index 1,
+      // while worker 2 queues behind the held blocker permit so index 2 receives permit.queued === true.
+      const limiter = new WorkspaceMetadataIoLimiter(3, 3)
+      const blocker = await limiter.acquire()
+      const stat0Started = deferred<void>()
+      const stat0Gate = deferred<WorkspaceStatsLike>()
+      const stat1Started = deferred<void>()
+      const stat1Gate = deferred<WorkspaceStatsLike>()
+      const verify2Started = deferred<void>()
+      const verify2Gate = deferred<void>()
+      const statError = Object.assign(new Error(`index-1-eacces-${order}`), { code: 'EACCES' })
+      const verifyError = Object.assign(new Error(`index-2-verify-failed-${order}`), { code: 'VERIFY_DENIED' })
+      let verifyCalls = 0
+      const stattedNames: string[] = []
+
+      try {
+        const listing = listWorkspaceDirectory('/workspace', signal, {
+          limiter,
+          concurrency: 3,
+          readDir: async () => entries,
+          verifyTarget: async () => {
+            verifyCalls += 1
+            if (verifyCalls === 1) return // pre-readDir verification passes
+            verify2Started.resolve()
+            await verify2Gate.promise
+          },
+          statEntry: async entryPath => {
+            const name = entryPath.slice('/workspace'.length + 1)
+            stattedNames.push(name)
+            if (name === 'entry-0.txt') {
+              stat0Started.resolve()
+              return await stat0Gate.promise
+            }
+            if (name === 'entry-1.txt') {
+              stat1Started.resolve()
+              return await stat1Gate.promise
+            }
+            return fakeStats('file', 1)
+          },
+        })
+
+        // Wait until index 0 & index 1 are in-flight and worker 2 is queued behind blocker.
+        await stat0Started.promise
+        await stat1Started.promise
+        await vi.waitFor(() => expect(limiter.queuedCount).toBe(1))
+
+        // Release blocker so worker 2 wakes with permit.queued === true and enters verifyTarget for index 2.
+        blocker.release()
+        await verify2Started.promise
+
+        // Index 1 fails with statError while index 0 is still hanging and index 2 is in verifyTarget.
+        stat1Gate.reject(statError)
+        await new Promise(resolve => setImmediate(resolve))
+
+        if (order === 'verify-before-index0') {
+          // Order A: index 2's verifyTarget fails BEFORE index 0 finishes.
+          verify2Gate.reject(verifyError)
+          await new Promise(resolve => setImmediate(resolve))
+          stat0Gate.resolve(fakeStats('file', 1))
+        } else {
+          // Order B: index 0 finishes BEFORE index 2's verifyTarget fails.
+          stat0Gate.resolve(fakeStats('file', 1))
+          verify2Gate.reject(verifyError)
+        }
+
+        // Both completion orders MUST deterministically return index 1's statError.
+        await expect(listing).rejects.toBe(statError)
+        expect(stattedNames).not.toContain('entry-2.txt')
+        await vi.waitFor(() => expect(limiter.activeCount).toBe(0))
+        expect(limiter.queuedCount).toBe(0)
+      } finally {
+        blocker.release()
+        stat0Gate.resolve(fakeStats('file', 1))
+        stat1Gate.resolve(fakeStats('file', 1))
+        verify2Gate.resolve()
+      }
+    }
+
+    // When earlier indices (0 & 1) succeed, queued verifyTarget failure on index 2 deterministically rejects with verifyError
+    // without ever calling statEntry on index 2.
+    {
+      const limiter = new WorkspaceMetadataIoLimiter(3, 3)
+      const blocker = await limiter.acquire()
+      const stat0Started = deferred<void>()
+      const stat0Gate = deferred<WorkspaceStatsLike>()
+      const stat1Started = deferred<void>()
+      const stat1Gate = deferred<WorkspaceStatsLike>()
+      const verify2Started = deferred<void>()
+      const verifyError = Object.assign(new Error('index-2-verify-only'), { code: 'VERIFY_DENIED' })
+      let verifyCalls = 0
+      const stattedNames: string[] = []
+
+      try {
+        const listing = listWorkspaceDirectory('/workspace', signal, {
+          limiter,
+          concurrency: 3,
+          readDir: async () => entries,
+          verifyTarget: async () => {
+            verifyCalls += 1
+            if (verifyCalls === 1) return
+            verify2Started.resolve()
+            throw verifyError
+          },
+          statEntry: async entryPath => {
+            const name = entryPath.slice('/workspace'.length + 1)
+            stattedNames.push(name)
+            if (name === 'entry-0.txt') {
+              stat0Started.resolve()
+              return await stat0Gate.promise
+            }
+            if (name === 'entry-1.txt') {
+              stat1Started.resolve()
+              return await stat1Gate.promise
+            }
+            return fakeStats('file', 1)
+          },
+        })
+
+        await stat0Started.promise
+        await stat1Started.promise
+        await vi.waitFor(() => expect(limiter.queuedCount).toBe(1))
+        blocker.release()
+        await verify2Started.promise
+        stat0Gate.resolve(fakeStats('file', 1))
+        stat1Gate.resolve(fakeStats('file', 1))
+
+        await expect(listing).rejects.toBe(verifyError)
+        expect(stattedNames).not.toContain('entry-2.txt')
+        await vi.waitFor(() => expect(limiter.activeCount).toBe(0))
+        expect(limiter.queuedCount).toBe(0)
+      } finally {
+        blocker.release()
+        stat0Gate.resolve(fakeStats('file', 1))
+        stat1Gate.resolve(fakeStats('file', 1))
+      }
     }
   })
 })
