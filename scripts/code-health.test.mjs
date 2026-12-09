@@ -12,6 +12,7 @@ import {
   isInScopeProductionFile,
   normalizeOxlintFilename,
   resolveImportSpecifier,
+  summarizeOxlintOutput,
   toPosixPath,
 } from './code-health.mjs';
 
@@ -383,6 +384,138 @@ void describe('scripts/code-health.mjs', () => {
     assert.equal(
       normalizeOxlintFilename('./packages/plugin/src/index.ts', '/tmp/repo'),
       'packages/plugin/src/index.ts',
+    );
+  });
+
+  void it('does not misclassify JSX child text containing comment-like sequences as TS escape directives', () => {
+    const tsxCases = [
+      'export const a = <div>// @ts-ignore</div>;',
+      'export const b = <div>/* @ts-expect-error */</div>;',
+      'export const c = <div>{1} // @ts-ignore</div>;',
+    ];
+
+    for (const source of tsxCases) {
+      const result = analyzeSingleFile('packages/app-core/src/jsx-text-case.tsx', source);
+      assert.equal(result.escapeHatches.tsIgnore, 0, `expected tsIgnore=0 for: ${source}`);
+      assert.equal(result.escapeHatches.tsExpectError, 0, `expected tsExpectError=0 for: ${source}`);
+      assert.equal(result.escapeHatches.total, 0, `expected total=0 for: ${source}`);
+    }
+
+    // Real comments inside JSX expressions and outside JSX text must still be counted
+    const realCommentTsx = [
+      '// @ts-ignore real leading comment',
+      'export const d = (',
+      '  <div>',
+      '    // @ts-ignore fake text inside JSX',
+      '    {/* @ts-expect-error real JSX expression comment */}',
+      '    <span>{1} // @ts-ignore fake trailing text</span>',
+      '  </div>',
+      ');',
+    ].join('\n');
+    const realResult = analyzeSingleFile('packages/app-core/src/jsx-real-comments.tsx', realCommentTsx);
+    assert.equal(realResult.escapeHatches.tsIgnore, 1);
+    assert.equal(realResult.escapeHatches.tsExpectError, 1);
+    assert.equal(realResult.escapeHatches.total, 2);
+  });
+
+  void it('separates oxlint warnings from errors and fails closed on fatal or unexplained non-zero exits', () => {
+    const repoRoot = '/tmp/repo';
+    const inScopeSet = new Set([
+      'packages/plugin/src/a.ts',
+      'packages/plugin/src/b.ts',
+    ]);
+
+    const mixedJson = JSON.stringify({
+      diagnostics: [
+        {
+          filename: '/tmp/repo/packages/plugin/src/b.ts',
+          severity: 'warning',
+          code: 'eslint(no-unused-vars)',
+          message: 'unused x',
+          labels: [{ span: { line: 10 } }],
+        },
+        {
+          filename: '/tmp/repo/packages/plugin/src/a.ts',
+          severity: 'error',
+          code: 'typescript(no-floating-promises)',
+          message: 'floating promise',
+          labels: [{ span: { line: 4 } }],
+        },
+        {
+          filename: '/tmp/repo/packages/plugin/src/a.ts',
+          severity: 'warning',
+          code: 'react-hooks(exhaustive-deps)',
+          message: 'missing dep',
+          labels: [{ span: { line: 2 } }],
+        },
+        // Out-of-scope warning should be ignored
+        {
+          filename: '/tmp/repo/packages/plugin/tests/a.test.ts',
+          severity: 'warning',
+          code: 'eslint(no-unused-vars)',
+          message: 'unused test var',
+          labels: [{ span: { line: 1 } }],
+        },
+      ],
+    });
+
+    const summary = summarizeOxlintOutput(mixedJson, {
+      repoRoot,
+      inScopeSet,
+      exitCode: 1,
+    });
+    assert.equal(summary.totalWarnings, 2);
+    assert.equal(summary.totalErrors, 1);
+    assert.deepEqual(
+      summary.warningsByFile.map((f) => `${f.file}:${f.warnings}`),
+      ['packages/plugin/src/a.ts:1', 'packages/plugin/src/b.ts:1'],
+    );
+    assert.deepEqual(
+      summary.errorsByFile.map((f) => `${f.file}:${f.errors}`),
+      ['packages/plugin/src/a.ts:1'],
+    );
+
+    // Non-zero exit with empty filename fatal diagnostic must throw
+    const fatalEmptyFilenameJson = JSON.stringify({
+      diagnostics: [
+        {
+          filename: '',
+          severity: 'error',
+          code: 'tsgolint',
+          message: 'Failed to load tsconfig.json',
+        },
+      ],
+    });
+    assert.throws(
+      () => summarizeOxlintOutput(fatalEmptyFilenameJson, { repoRoot, inScopeSet, exitCode: 1 }),
+      /fatal\/fileless diagnostic/i,
+    );
+
+    // Non-zero exit with out-of-scope error diagnostic must throw
+    const outOfScopeErrorJson = JSON.stringify({
+      diagnostics: [
+        {
+          filename: '/tmp/repo/tsconfig.json',
+          severity: 'error',
+          code: 'config',
+          message: 'Invalid compilerOptions',
+        },
+      ],
+    });
+    assert.throws(
+      () => summarizeOxlintOutput(outOfScopeErrorJson, { repoRoot, inScopeSet, exitCode: 1 }),
+      /out-of-scope error diagnostic/i,
+    );
+
+    // Non-zero exit with no in-scope error diagnostics (e.g., empty diagnostics) must throw
+    assert.throws(
+      () => summarizeOxlintOutput(JSON.stringify({ diagnostics: [] }), {
+        repoRoot,
+        inScopeSet,
+        exitCode: 2,
+        stderr: 'tsgolint crashed',
+      }),
+      /without any in-scope error diagnostics/i,
     );
   });
 });

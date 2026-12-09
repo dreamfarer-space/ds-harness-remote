@@ -334,6 +334,8 @@ function extractAstTokensAndComments(ts, sourceFile, sourceText) {
   const codeLines = new Set();
   const tokens = [];
   const seenComments = new Set();
+  const commentRanges = [];
+  const jsxTextRanges = [];
   let tsIgnore = 0;
   let tsExpectError = 0;
 
@@ -343,11 +345,7 @@ function extractAstTokensAndComments(ts, sourceFile, sourceText) {
       const key = `${range.pos}:${range.end}`;
       if (seenComments.has(key)) continue;
       seenComments.add(key);
-      const commentText = sourceText.slice(range.pos, range.end);
-      const ignoreMatches = commentText.match(/@ts-ignore\b/g);
-      if (ignoreMatches) tsIgnore += ignoreMatches.length;
-      const expectMatches = commentText.match(/@ts-expect-error\b/g);
-      if (expectMatches) tsExpectError += expectMatches.length;
+      commentRanges.push(range);
     }
   };
 
@@ -357,6 +355,10 @@ function extractAstTokensAndComments(ts, sourceFile, sourceText) {
 
     if (node.kind === ts.SyntaxKind.JSDoc || node.kind === ts.SyntaxKind.EndOfFileToken) {
       return;
+    }
+
+    if (node.kind === ts.SyntaxKind.JsxText && node.end > node.pos) {
+      jsxTextRanges.push({ pos: node.pos, end: node.end });
     }
 
     const children = node.getChildren(sourceFile);
@@ -404,6 +406,29 @@ function extractAstTokensAndComments(ts, sourceFile, sourceText) {
   };
 
   visit(sourceFile);
+
+  const overlapsJsxText = (range) => {
+    let lo = 0;
+    let hi = jsxTextRanges.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (jsxTextRanges[mid].end <= range.pos) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    return lo < jsxTextRanges.length && jsxTextRanges[lo].pos < range.end;
+  };
+
+  for (const range of commentRanges) {
+    if (jsxTextRanges.length > 0 && overlapsJsxText(range)) continue;
+    const commentText = sourceText.slice(range.pos, range.end);
+    const ignoreMatches = commentText.match(/@ts-ignore\b/g);
+    if (ignoreMatches) tsIgnore += ignoreMatches.length;
+    const expectMatches = commentText.match(/@ts-expect-error\b/g);
+    if (expectMatches) tsExpectError += expectMatches.length;
+  }
 
   return {
     sloc: codeLines.size,
@@ -1398,15 +1423,161 @@ export function normalizeOxlintFilename(filename, repoRoot) {
   return toPosixPath(normFile);
 }
 
+export function summarizeOxlintOutput(stdout, { repoRoot, inScopeSet, exitCode = 0, stderr = '' }) {
+  let parsed;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch (parseErr) {
+    const stderrHint = stderr ? `; stderr: ${stderr.slice(0, 500)}` : '';
+    throw new Error(
+      `Failed to parse oxlint JSON output (exitCode=${exitCode}): ${parseErr instanceof Error ? parseErr.message : String(parseErr)}${stderrHint}`,
+    );
+  }
+
+  const rawDiagnostics = Array.isArray(parsed?.diagnostics) ? parsed.diagnostics : [];
+  const filtered = [];
+  const warningsByFileMap = new Map();
+  const errorsByFileMap = new Map();
+  const emptyFilenameDiagnostics = [];
+  const outOfScopeErrorDiagnostics = [];
+  let totalWarnings = 0;
+  let totalErrors = 0;
+
+  for (const diag of rawDiagnostics) {
+    const relFile = normalizeOxlintFilename(diag?.filename, repoRoot);
+    const rawSeverity = String(diag?.severity ?? '').toLowerCase();
+    const code = diag?.code ?? 'unknown';
+    const message = diag?.message ?? '';
+
+    if (!relFile) {
+      emptyFilenameDiagnostics.push({ severity: rawSeverity || 'error', code, message });
+      continue;
+    }
+
+    if (!inScopeSet.has(relFile)) {
+      if (rawSeverity !== 'warning') {
+        outOfScopeErrorDiagnostics.push({ file: relFile, severity: rawSeverity || 'error', code, message });
+      }
+      continue;
+    }
+
+    const line = diag?.labels?.[0]?.span?.line ?? 0;
+    const entry = {
+      file: relFile,
+      line,
+      severity: rawSeverity || 'unknown',
+      code,
+      message,
+    };
+    filtered.push(entry);
+
+    if (entry.severity === 'warning') {
+      totalWarnings += 1;
+      let fileStat = warningsByFileMap.get(relFile);
+      if (!fileStat) {
+        fileStat = { file: relFile, warnings: 0, rules: {} };
+        warningsByFileMap.set(relFile, fileStat);
+      }
+      fileStat.warnings += 1;
+      fileStat.rules[entry.code] = (fileStat.rules[entry.code] ?? 0) + 1;
+    } else if (entry.severity === 'error') {
+      totalErrors += 1;
+      let fileStat = errorsByFileMap.get(relFile);
+      if (!fileStat) {
+        fileStat = { file: relFile, errors: 0, rules: {} };
+        errorsByFileMap.set(relFile, fileStat);
+      }
+      fileStat.errors += 1;
+      fileStat.rules[entry.code] = (fileStat.rules[entry.code] ?? 0) + 1;
+    }
+  }
+
+  if (exitCode !== 0) {
+    const stderrHint = stderr ? ` | stderr: ${stderr.slice(0, 500)}` : '';
+    if (emptyFilenameDiagnostics.length > 0) {
+      const sample = emptyFilenameDiagnostics
+        .slice(0, 3)
+        .map((d) => `[${d.code}] ${d.message}`)
+        .join('; ');
+      throw new Error(
+        `oxlint exited with code ${exitCode} and emitted ${emptyFilenameDiagnostics.length} fatal/fileless diagnostic(s): ${sample}${stderrHint}`,
+      );
+    }
+    if (outOfScopeErrorDiagnostics.length > 0) {
+      const sample = outOfScopeErrorDiagnostics
+        .slice(0, 3)
+        .map((d) => `${d.file} [${d.code}] ${d.message}`)
+        .join('; ');
+      throw new Error(
+        `oxlint exited with code ${exitCode} with ${outOfScopeErrorDiagnostics.length} out-of-scope error diagnostic(s): ${sample}${stderrHint}`,
+      );
+    }
+    if (totalErrors === 0) {
+      throw new Error(
+        `oxlint exited with code ${exitCode} without any in-scope error diagnostics to explain the non-zero exit${stderrHint}`,
+      );
+    }
+  }
+
+  filtered.sort((a, b) => (
+    compareStrings(a.file, b.file)
+    || a.line - b.line
+    || compareStrings(a.severity, b.severity)
+    || compareStrings(a.code, b.code)
+    || compareStrings(a.message, b.message)
+  ));
+
+  const sortRules = (rules) => {
+    const sortedRules = {};
+    for (const ruleKey of Object.keys(rules).sort(compareStrings)) {
+      sortedRules[ruleKey] = rules[ruleKey];
+    }
+    return sortedRules;
+  };
+
+  const warningsByFile = [...warningsByFileMap.values()]
+    .map((stat) => ({
+      file: stat.file,
+      warnings: stat.warnings,
+      rules: sortRules(stat.rules),
+    }))
+    .sort((a, b) => b.warnings - a.warnings || compareStrings(a.file, b.file));
+
+  const errorsByFile = [...errorsByFileMap.values()]
+    .map((stat) => ({
+      file: stat.file,
+      errors: stat.errors,
+      rules: sortRules(stat.rules),
+    }))
+    .sort((a, b) => b.errors - a.errors || compareStrings(a.file, b.file));
+
+  return {
+    totalWarnings,
+    totalErrors,
+    diagnostics: filtered,
+    warningsByFile,
+    errorsByFile,
+  };
+}
+
 function runOxlint(repoRoot, inScopeSet) {
   const { binPath, version } = resolveOxlintBin();
   const existingRoots = IN_SCOPE_ROOTS.filter((dir) => existsSync(join(repoRoot, dir)));
   if (existingRoots.length === 0) {
-    return { version, totalWarnings: 0, diagnostics: [], warningsByFile: [] };
+    return {
+      version,
+      totalWarnings: 0,
+      totalErrors: 0,
+      diagnostics: [],
+      warningsByFile: [],
+      errorsByFile: [],
+    };
   }
 
   const args = [binPath, '--type-aware', '--format', 'json', '-c', '.oxlintrc.json', ...existingRoots];
   let stdout = '';
+  let stderr = '';
+  let exitCode = 0;
   try {
     stdout = execFileSync(process.execPath, args, {
       cwd: repoRoot,
@@ -1415,6 +1586,8 @@ function runOxlint(repoRoot, inScopeSet) {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
   } catch (err) {
+    exitCode = typeof err?.status === 'number' ? err.status : 1;
+    stderr = typeof err?.stderr === 'string' ? err.stderr.trim() : '';
     if (err && typeof err.stdout === 'string' && err.stdout.trim().startsWith('{')) {
       stdout = err.stdout;
     } else {
@@ -1422,67 +1595,17 @@ function runOxlint(repoRoot, inScopeSet) {
     }
   }
 
-  const parsed = JSON.parse(stdout);
-  const rawDiagnostics = Array.isArray(parsed.diagnostics) ? parsed.diagnostics : [];
-  const filtered = [];
-  const byFile = new Map();
-
-  for (const diag of rawDiagnostics) {
-    const relFile = normalizeOxlintFilename(diag.filename, repoRoot);
-    if (!inScopeSet.has(relFile)) continue;
-
-    const line = diag.labels?.[0]?.span?.line ?? 0;
-    const entry = {
-      file: relFile,
-      line,
-      severity: diag.severity ?? 'warning',
-      code: diag.code ?? 'unknown',
-      message: diag.message ?? '',
-    };
-    filtered.push(entry);
-
-    let fileStat = byFile.get(relFile);
-    if (!fileStat) {
-      fileStat = { file: relFile, warnings: 0, rules: {} };
-      byFile.set(relFile, fileStat);
-    }
-    fileStat.warnings += 1;
-    fileStat.rules[entry.code] = (fileStat.rules[entry.code] ?? 0) + 1;
-  }
-
-  filtered.sort((a, b) => (
-    compareStrings(a.file, b.file)
-    || a.line - b.line
-    || compareStrings(a.code, b.code)
-    || compareStrings(a.message, b.message)
-  ));
-
-  const warningsByFile = [...byFile.values()]
-    .map((stat) => {
-      const sortedRules = {};
-      for (const ruleKey of Object.keys(stat.rules).sort(compareStrings)) {
-        sortedRules[ruleKey] = stat.rules[ruleKey];
-      }
-      return {
-        file: stat.file,
-        warnings: stat.warnings,
-        rules: sortedRules,
-      };
-    })
-    .sort((a, b) => b.warnings - a.warnings || compareStrings(a.file, b.file));
-
+  const summary = summarizeOxlintOutput(stdout, { repoRoot, inScopeSet, exitCode, stderr });
   return {
     version,
-    totalWarnings: filtered.length,
-    diagnostics: filtered,
-    warningsByFile,
+    ...summary,
   };
 }
 
 function readGitMetadata(repoRoot) {
   const sanitizedEnv = {};
   for (const [key, value] of Object.entries(process.env)) {
-    if (!key.startsWith('GIT_')) {
+    if (!key.toUpperCase().startsWith('GIT_')) {
       sanitizedEnv[key] = value;
     }
   }
@@ -1616,6 +1739,7 @@ export function runCodeHealthAnalysis(repoRoot = DEFAULT_ROOT) {
       totalTokens: duplicates.totalTokens,
       duplicatedTokens: duplicates.duplicatedTokens,
       oxlintVersion: oxlint.version,
+      oxlintErrorsCount: oxlint.totalErrors,
       scopeRoots: IN_SCOPE_ROOTS,
     },
     metrics,
@@ -1629,6 +1753,7 @@ export function runCodeHealthAnalysis(repoRoot = DEFAULT_ROOT) {
       unusedSourceFiles: graph.unusedSourceFiles.slice(0, TOP_HOTSPOTS_LIMIT),
       typeEscapeHatches: escapeHatchFiles.slice(0, TOP_HOTSPOTS_LIMIT),
       oxlintWarningsByFile: oxlint.warningsByFile.slice(0, TOP_HOTSPOTS_LIMIT),
+      oxlintErrorsByFile: oxlint.errorsByFile.slice(0, TOP_HOTSPOTS_LIMIT),
     },
   };
 }
@@ -1640,7 +1765,7 @@ function formatSummary(report) {
   const { metadata, metrics, hotspots } = report;
 
   lines.push('=== Static Code Health Baseline ===');
-  lines.push(`Commit: ${metadata.commit} (${metadata.branch}) | In-scope files: ${metadata.inScopeFileCount} | Tokens: ${metadata.totalTokens} | Test-only exports: ${metadata.testOnlyExportsCount}`);
+  lines.push(`Commit: ${metadata.commit} (${metadata.branch}) | In-scope files: ${metadata.inScopeFileCount} | Tokens: ${metadata.totalTokens} | Test-only exports: ${metadata.testOnlyExportsCount} | Oxlint errors: ${metadata.oxlintErrorsCount}`);
   lines.push('');
   lines.push('Metric                       | Value');
   lines.push('-----------------------------+---------');
@@ -1686,6 +1811,9 @@ function formatSummary(report) {
   ));
   printSection('Oxlint Hygiene Warnings by File', hotspots.oxlintWarningsByFile, (item) => (
     `${item.file} — ${item.warnings} warning(s)`
+  ));
+  printSection('Oxlint Errors by File', hotspots.oxlintErrorsByFile, (item) => (
+    `${item.file} — ${item.errors} error(s)`
   ));
 
   return lines.join('\n');
