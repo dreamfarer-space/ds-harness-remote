@@ -217,7 +217,7 @@ describe('workspace-tree utilities', () => {
       expect(parents.get('otherShare')).toBeUndefined()
     })
 
-    it('preserves the first unique normalized path when duplicate normalized paths exist', () => {
+    it('uses last-wins semantics when duplicate raw paths exist', () => {
       const workspaces: WorkspaceItemLike[] = [
         { workspaceId: 'first', title: 'First', path: '/workspace', sessionIds: [] },
         { workspaceId: 'dupSlash', title: 'Dup Slash', path: '/workspace/', sessionIds: [] },
@@ -228,6 +228,18 @@ describe('workspace-tree utilities', () => {
       expect(parents.get('first')).toBeUndefined()
       expect(parents.get('dupSlash')).toBeUndefined()
       expect(parents.get('dupExact')).toBeUndefined()
+      expect(parents.get('child')).toBe('dupExact')
+    })
+
+    it('prefers the first raw spelling when different raw paths normalize to the same path', () => {
+      const workspaces: WorkspaceItemLike[] = [
+        { workspaceId: 'first', title: 'First', path: '/workspace', sessionIds: [] },
+        { workspaceId: 'dupSlash', title: 'Dup Slash', path: '/workspace/', sessionIds: [] },
+        { workspaceId: 'child', title: 'Child', path: '/workspace/pkg', sessionIds: [] },
+      ]
+      const parents = buildWorkspaceTreeParents(workspaces)
+      expect(parents.get('first')).toBeUndefined()
+      expect(parents.get('dupSlash')).toBeUndefined()
       expect(parents.get('child')).toBe('first')
     })
   })
