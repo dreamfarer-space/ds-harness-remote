@@ -2109,7 +2109,9 @@ describe('stale link frame dropping and configurable rate limit', () => {
     const webDelete = await request(`/account/devices/${hostId}`, 'DELETE', undefined, accountToken)
     expect(webDelete.status).toBe(200)
   })
+})
 
+describe('serialized async store persistence', () => {
   it('keeps live gateway connections alive when a revoke fails during async save', async () => {
     const host = await device('host')
     const client = await device('client')
