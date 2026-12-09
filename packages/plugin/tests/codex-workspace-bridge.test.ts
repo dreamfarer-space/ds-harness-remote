@@ -1,4 +1,4 @@
-import { chmod, lstat, mkdir, mkdtemp, open, readdir, realpath, rename, symlink, writeFile, rm } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, open, readdir, realpath, rename, symlink, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -18,6 +18,7 @@ import {
   type ListWorkspaceDirectoryOptions,
   type RemoteTerminalProcess,
   type RemoteTerminalSpawner,
+  type WorkspaceDirectoryEntry,
   type WorkspaceDirentLike,
   type WorkspaceStatsLike,
 } from '../src/codex-workspace-bridge.js'
@@ -850,11 +851,10 @@ describe('workspaceFiles/list bounded concurrent lstat, abort control, and deter
     }
   })
 
-  it('maps deterministic error priority and injected ENOENT/EACCES and propagates custom abort reasons across readDir and lstat phases for both CodeX and ACP scopes', async () => {
+  it('maps deterministic error priority and injected ENOENT/EACCES and propagates custom abort reasons across safePath, readDir, and lstat phases for both CodeX and ACP scopes', async () => {
     const root = await mkdtemp(join(tmpdir(), 'dsh-codex-bridge-rpc-'))
-    const unreadable = join(root, 'unreadable')
-    await writeFile(join(root, 'hello.txt'), 'hello')
-    await mkdir(unreadable)
+    const regularFile = join(root, 'hello.txt')
+    await writeFile(regularFile, 'hello')
 
     const scopes: Array<{
       name: string
@@ -940,6 +940,8 @@ describe('workspaceFiles/list bounded concurrent lstat, abort control, and deter
           const readDirGate = deferred<WorkspaceDirentLike[]>()
           const customReason = new Error(`${scope.name}-readdir-abort-${lateOutcome}`)
           const controller = new AbortController()
+          const addListenerSpy = vi.spyOn(controller.signal, 'addEventListener')
+          const removeListenerSpy = vi.spyOn(controller.signal, 'removeEventListener')
           const readDirSpy = vi.fn(() => {
             readDirStarted.resolve()
             return readDirGate.promise
@@ -973,7 +975,13 @@ describe('workspaceFiles/list bounded concurrent lstat, abort control, and deter
             await new Promise(resolve => setImmediate(resolve))
             expect(statEntrySpy).not.toHaveBeenCalled()
             expect(unhandled).toEqual([])
+            const addedAbortListeners = addListenerSpy.mock.calls.filter(([event]) => event === 'abort').length
+            const removedAbortListeners = removeListenerSpy.mock.calls.filter(([event]) => event === 'abort').length
+            expect(addedAbortListeners).toBeGreaterThan(0)
+            expect(removedAbortListeners).toBe(addedAbortListeners)
           } finally {
+            addListenerSpy.mockRestore()
+            removeListenerSpy.mockRestore()
             if (!gateSettled) {
               readDirGate.resolve([])
               await vi.waitFor(() => expect(limiter.activeCount).toBe(0))
@@ -1010,19 +1018,177 @@ describe('workspaceFiles/list bounded concurrent lstat, abort control, and deter
             await bridge.closeAll()
           }
         }
-      }
+        // 5. Cross-platform unconditional real-FS ENOTDIR -> { reason: 'io' } mapping (no POSIX chmod / non-root skip).
+        {
+          const realBridge = scope.create()
+          const fileStats = await lstat(regularFile)
+          const canonicalFile = await realpath(regularFile)
+          const rootStats = await lstat(root)
+          const safePathSpy = vi.spyOn(
+            realBridge as unknown as {
+              safePathWithIdentity: (...args: unknown[]) => Promise<{
+                canonical: string
+                rootDev: number
+                rootIno: number
+                targetDev: number
+                targetIno: number
+              }>
+            },
+            'safePathWithIdentity',
+          ).mockResolvedValue({
+            canonical: canonicalFile,
+            rootDev: rootStats.dev,
+            rootIno: rootStats.ino,
+            targetDev: fileStats.dev,
+            targetIno: fileStats.ino,
+          })
+          const verifySpy = vi.spyOn(
+            realBridge as unknown as { verifyPathContainmentAndIdentity: () => Promise<void> },
+            'verifyPathContainmentAndIdentity',
+          ).mockResolvedValue()
+          try {
+            await expect(
+              realBridge.call('workspaceFiles/list', { args: { workspaceFileScopeId: scope.scopeId, path: 'hello.txt' } }, signal),
+            ).rejects.toMatchObject({
+              code: scope.unavailableCode,
+              details: { reason: 'io' },
+            })
+          } finally {
+            safePathSpy.mockRestore()
+            verifySpy.mockRestore()
+            await realBridge.closeAll()
+          }
+        }
 
-      // 5. Real OS chmod EACCES check on POSIX non-root (supplementing the platform-independent injected test above).
-      if (process.platform !== 'win32' && process.getuid?.() !== 0) {
-        const realBridge = new CodexWorkspaceBridge(async () => root, () => true)
-        await chmod(unreadable, 0o000)
-        try {
-          await expect(
-            realBridge.call('workspaceFiles/list', { args: { workspaceFileScopeId: 'codex:one', path: 'unreadable' } }, signal),
-          ).rejects.toMatchObject({ code: 'CODEX_WORKSPACE_UNAVAILABLE', details: { reason: 'io' } })
-        } finally {
-          await chmod(unreadable, 0o755)
-          await realBridge.closeAll()
+        // 6. safePath hanging on slow lstat: abort immediately rejects with original signal.reason,
+        // late ENOENT/EIO rejection causes no unhandledRejection, and abort listeners are cleaned up.
+        for (const lateCode of ['ENOENT', 'EIO'] as const) {
+          const unhandled: unknown[] = []
+          const onUnhandled = (reason: unknown) => { unhandled.push(reason) }
+          process.on('unhandledRejection', onUnhandled)
+
+          const bridge = scope.create()
+          const lstatStarted = deferred<void>()
+          const lstatGate = deferred<Awaited<ReturnType<typeof lstat>>>()
+          const customReason = new Error(`${scope.name}-safepath-hang-abort-${lateCode}`)
+          const controller = new AbortController()
+          const addListenerSpy = vi.spyOn(controller.signal, 'addEventListener')
+          const removeListenerSpy = vi.spyOn(controller.signal, 'removeEventListener')
+          const originalSafePath = (
+            bridge as unknown as {
+              safePathWithIdentity: (
+                r: string,
+                p: string,
+                d: boolean,
+                s?: AbortSignal,
+                fsOps?: { lstat?: typeof lstat; realpath?: typeof realpath },
+              ) => Promise<unknown>
+            }
+          ).safePathWithIdentity.bind(bridge)
+          const safePathSpy = vi.spyOn(
+            bridge as unknown as {
+              safePathWithIdentity: (
+                r: string,
+                p: string,
+                d: boolean,
+                s?: AbortSignal,
+              ) => Promise<unknown>
+            },
+            'safePathWithIdentity',
+          ).mockImplementation((r, p, d, s) => originalSafePath(r, p, d, s, {
+            lstat: (() => {
+              lstatStarted.resolve()
+              return lstatGate.promise
+            }) as unknown as typeof lstat,
+          }))
+
+          try {
+            const pending = bridge.call('workspaceFiles/list', { args: { workspaceFileScopeId: scope.scopeId, path: '.' } }, controller.signal)
+            await lstatStarted.promise
+
+            controller.abort(customReason)
+            await expect(pending).rejects.toBe(customReason)
+
+            lstatGate.reject(Object.assign(new Error(`late safePath ${lateCode}`), { code: lateCode }))
+            await new Promise(resolve => setImmediate(resolve))
+            expect(unhandled).toEqual([])
+            const addedAbortListeners = addListenerSpy.mock.calls.filter(([event]) => event === 'abort').length
+            const removedAbortListeners = removeListenerSpy.mock.calls.filter(([event]) => event === 'abort').length
+            expect(addedAbortListeners).toBeGreaterThan(0)
+            expect(removedAbortListeners).toBe(addedAbortListeners)
+          } finally {
+            addListenerSpy.mockRestore()
+            removeListenerSpy.mockRestore()
+            safePathSpy.mockRestore()
+            process.off('unhandledRejection', onUnhandled)
+            await bridge.closeAll()
+          }
+        }
+
+        // 7. safePath abort immediately before lstat fails with ENOENT/EIO: must throw original signal.reason
+        // instead of misreporting WORKSPACE_PATH_DENIED.
+        for (const errCode of ['ENOENT', 'EIO'] as const) {
+          const bridge = scope.create()
+          const customReason = new Error(`${scope.name}-safepath-abort-before-${errCode}`)
+          const controller = new AbortController()
+          const originalSafePath = (
+            bridge as unknown as {
+              safePathWithIdentity: (
+                r: string,
+                p: string,
+                d: boolean,
+                s?: AbortSignal,
+                fsOps?: { lstat?: typeof lstat; realpath?: typeof realpath },
+              ) => Promise<unknown>
+            }
+          ).safePathWithIdentity.bind(bridge)
+          const safePathSpy = vi.spyOn(
+            bridge as unknown as {
+              safePathWithIdentity: (
+                r: string,
+                p: string,
+                d: boolean,
+                s?: AbortSignal,
+              ) => Promise<unknown>
+            },
+            'safePathWithIdentity',
+          ).mockImplementation((r, p, d, s) => originalSafePath(r, p, d, s, {
+            lstat: (async () => {
+              controller.abort(customReason)
+              throw Object.assign(new Error(`safePath ${errCode}`), { code: errCode })
+            }) as unknown as typeof lstat,
+          }))
+
+          try {
+            await expect(
+              bridge.call('workspaceFiles/list', { args: { workspaceFileScopeId: scope.scopeId, path: '.' } }, controller.signal),
+            ).rejects.toBe(customReason)
+          } finally {
+            safePathSpy.mockRestore()
+            await bridge.closeAll()
+          }
+        }
+
+        // 8. 500/505 raw-entry truncation boundary with filtered symlinks via WorkspaceBridge.call for both CodeX and ACP scopes.
+        for (const count of [MAX_LIST_ENTRIES, MAX_LIST_ENTRIES + 5] as const) {
+          const bridge = scope.create({
+            readDir: async () => [
+              ...Array.from({ length: MAX_LIST_ENTRIES }, (_, i) => fakeDirent(`link-${i}`, 'symlink')),
+              ...Array.from({ length: count - MAX_LIST_ENTRIES }, (_, i) => fakeDirent(`tail-${i}.txt`, 'file')),
+            ],
+            statEntry: async entryPath => (
+              entryPath.includes('link-') ? fakeStats('symlink', 0) : fakeStats('file', 10)
+            ),
+          })
+          try {
+            const listed = await bridge.call('workspaceFiles/list', { args: { workspaceFileScopeId: scope.scopeId, path: '.' } }, signal)
+            expect(listed?.ok).toBe(true)
+            const value = listed?.ok ? listed.value as { entries: WorkspaceDirectoryEntry[]; truncated: boolean } : undefined
+            expect(value?.entries).toEqual([])
+            expect(value?.truncated).toBe(count > MAX_LIST_ENTRIES)
+          } finally {
+            await bridge.closeAll()
+          }
         }
       }
     } finally {

@@ -393,6 +393,26 @@ class AsyncQueue<T> implements AsyncIterable<T> {
   [Symbol.asyncIterator](): AsyncIterator<T> { return this }
 }
 
+async function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise
+  if (signal.aborted) {
+    void promise.catch(() => undefined)
+    signal.throwIfAborted()
+  }
+  let onAbort: (() => void) | undefined
+  const abortPromise = new Promise<never>((_, reject) => {
+    onAbort = () => reject(signal.reason)
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+  void abortPromise.catch(() => undefined)
+  void promise.catch(() => undefined)
+  try {
+    return await Promise.race([promise, abortPromise])
+  } finally {
+    if (onAbort) signal.removeEventListener('abort', onAbort)
+  }
+}
+
 function linkAbortSignals(
   primary: AbortSignal,
   secondary: AbortSignal,
@@ -414,7 +434,10 @@ function linkAbortSignals(
     cleanup()
     if (!controller.signal.aborted) controller.abort(secondary.reason)
   }
+  let cleaned = false
   const cleanup = () => {
+    if (cleaned) return
+    cleaned = true
     primary.removeEventListener('abort', onPrimary)
     secondary.removeEventListener('abort', onSecondary)
   }
@@ -594,8 +617,8 @@ export class WorkspaceBridge {
         const slice = text.slice(offset, offset + limit)
         return { ok: true, value: { absolutePath, version, text: slice, offset, lines: slice.split('\n').length, eof: offset + slice.length >= text.length } }
       } catch (error) {
-        if (error instanceof RpcError) throw error
         if (effectiveSignal.aborted) effectiveSignal.throwIfAborted()
+        if (error instanceof RpcError) throw error
         const reason = (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'not-found' : 'io'
         throw this.scopeError('WORKSPACE_UNAVAILABLE', 'The CodeX workspace file is unavailable.', { reason })
       }
@@ -606,7 +629,7 @@ export class WorkspaceBridge {
 
   private async watchChanges(sessionId: string, args: Record<string, unknown>, signal: AbortSignal): Promise<AsyncIterable<unknown>> {
     const root = await this.rootFor(sessionId, signal)
-    const target = await this.safePath(root, typeof args.path === 'string' ? args.path : '.', true)
+    const target = await this.safePath(root, typeof args.path === 'string' ? args.path : '.', true, signal)
     const queue = new AsyncQueue<unknown>()
     signal.throwIfAborted()
     const watcher = watch(target, { recursive: false })
@@ -640,8 +663,8 @@ export class WorkspaceBridge {
     }
   }
 
-  private async safePath(root: string, path: string, directory: boolean): Promise<string> {
-    return (await this.safePathWithIdentity(root, path, directory)).canonical
+  private async safePath(root: string, path: string, directory: boolean, signal?: AbortSignal): Promise<string> {
+    return (await this.safePathWithIdentity(root, path, directory, signal)).canonical
   }
 
   private async safePathWithIdentity(
@@ -649,7 +672,13 @@ export class WorkspaceBridge {
     path: string,
     directory: boolean,
     signal?: AbortSignal,
+    fsOps?: {
+      lstat?: typeof lstat
+      realpath?: typeof realpath
+    },
   ): Promise<VerifiedPathIdentity> {
+    const lstatPath = fsOps?.lstat ?? lstat
+    const realpathPath = fsOps?.realpath ?? realpath
     // Native clients may pass the displayed absolute workspace path (not only
     // a relative child). Accept it only when lexical and canonical containment
     // still prove that it belongs to this authenticated workspace root.
@@ -665,7 +694,8 @@ export class WorkspaceBridge {
     if (isPathOutside(rel)) throw this.scopeError('WORKSPACE_PATH_DENIED', 'The requested workspace path is outside the CodeX workspace.', { reason: 'outside-root' })
     try {
       signal?.throwIfAborted()
-      const rootLstat = await lstat(root)
+      const rootLstat = await raceWithAbort(lstatPath(root), signal)
+      signal?.throwIfAborted()
       if (rootLstat.isSymbolicLink() || !rootLstat.isDirectory()) {
         throw this.scopeError('WORKSPACE_PATH_DENIED', 'The workspace root is invalid or a symlink.', { reason: 'root-invalid' })
       }
@@ -677,7 +707,8 @@ export class WorkspaceBridge {
         if (isPathOutside(relative(root, currentPath))) {
           throw this.scopeError('WORKSPACE_PATH_DENIED', 'The requested workspace path is outside the CodeX workspace.', { reason: 'outside-root' })
         }
-        const dirLstat = await lstat(currentPath)
+        const dirLstat = await raceWithAbort(lstatPath(currentPath), signal)
+        signal?.throwIfAborted()
         if (dirLstat.isSymbolicLink()) {
           throw this.scopeError('WORKSPACE_PATH_DENIED', 'An ancestor directory is invalid or a symlink.', { reason: 'symlink' })
         }
@@ -686,12 +717,14 @@ export class WorkspaceBridge {
         }
       }
       signal?.throwIfAborted()
-      const info = await lstat(candidate)
+      const info = await raceWithAbort(lstatPath(candidate), signal)
+      signal?.throwIfAborted()
       if (info.isSymbolicLink()) {
         throw this.scopeError('WORKSPACE_PATH_DENIED', 'The requested workspace path is not a regular file.', { reason: 'symlink' })
       }
       signal?.throwIfAborted()
-      const canonical = await realpath(candidate)
+      const canonical = await raceWithAbort(realpathPath(candidate), signal)
+      signal?.throwIfAborted()
       if (process.platform === 'win32') {
         const rootDrive = parse(root).root.toLowerCase()
         const canonicalDrive = parse(canonical).root.toLowerCase()
@@ -714,8 +747,8 @@ export class WorkspaceBridge {
         targetIno: info.ino,
       }
     } catch (error) {
-      if (error instanceof RpcError) throw error
       if (signal?.aborted) signal.throwIfAborted()
+      if (error instanceof RpcError) throw error
       const reason = (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'not-found' : 'io'
       throw this.scopeError('WORKSPACE_PATH_DENIED', 'The requested workspace path is unavailable.', { reason })
     }
@@ -740,7 +773,8 @@ export class WorkspaceBridge {
     }
     try {
       signal?.throwIfAborted()
-      const rootLstat = await lstat(root)
+      const rootLstat = await raceWithAbort(lstat(root), signal)
+      signal?.throwIfAborted()
       if (rootLstat.isSymbolicLink() || !rootLstat.isDirectory()) {
         throw this.scopeError('WORKSPACE_PATH_DENIED', 'The workspace root is invalid or a symlink.', { reason: 'root-invalid' })
       }
@@ -748,7 +782,8 @@ export class WorkspaceBridge {
         throw this.scopeError('WORKSPACE_PATH_DENIED', 'The workspace root identity changed.', { reason: 'root-invalid' })
       }
       signal?.throwIfAborted()
-      const canonicalRoot = await realpath(root)
+      const canonicalRoot = await raceWithAbort(realpath(root), signal)
+      signal?.throwIfAborted()
       if (canonicalRoot !== root) {
         throw this.scopeError('WORKSPACE_PATH_DENIED', 'The workspace root identity changed.', { reason: 'root-invalid' })
       }
@@ -760,7 +795,8 @@ export class WorkspaceBridge {
         if (isPathOutside(relative(root, currentPath))) {
           throw this.scopeError('WORKSPACE_PATH_DENIED', 'The requested workspace path is outside the CodeX workspace.', { reason: 'outside-root' })
         }
-        const dirLstat = await lstat(currentPath)
+        const dirLstat = await raceWithAbort(lstat(currentPath), signal)
+        signal?.throwIfAborted()
         if (dirLstat.isSymbolicLink()) {
           throw this.scopeError('WORKSPACE_PATH_DENIED', 'An ancestor directory is invalid or a symlink.', { reason: 'symlink' })
         }
@@ -769,7 +805,8 @@ export class WorkspaceBridge {
         }
       }
       signal?.throwIfAborted()
-      const targetLstat = await lstat(verified.canonical)
+      const targetLstat = await raceWithAbort(lstat(verified.canonical), signal)
+      signal?.throwIfAborted()
       if (targetLstat.isSymbolicLink()) {
         throw this.scopeError('WORKSPACE_PATH_DENIED', 'The requested workspace path is not a regular file.', { reason: 'symlink' })
       }
@@ -780,7 +817,8 @@ export class WorkspaceBridge {
         throw this.scopeError('WORKSPACE_PATH_DENIED', 'The requested workspace directory changed while listing it.', { reason: 'changed' })
       }
       signal?.throwIfAborted()
-      const canonical = await realpath(verified.canonical)
+      const canonical = await raceWithAbort(realpath(verified.canonical), signal)
+      signal?.throwIfAborted()
       if (process.platform === 'win32') {
         const rootDrive = parse(root).root.toLowerCase()
         const canonicalDrive = parse(canonical).root.toLowerCase()
@@ -792,8 +830,8 @@ export class WorkspaceBridge {
         throw this.scopeError('WORKSPACE_PATH_DENIED', 'The requested workspace path is outside the CodeX workspace.', { reason: 'outside-root' })
       }
     } catch (error) {
-      if (error instanceof RpcError) throw error
       if (signal?.aborted) signal.throwIfAborted()
+      if (error instanceof RpcError) throw error
       const reason = (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'not-found' : 'io'
       throw this.scopeError('WORKSPACE_PATH_DENIED', 'The requested workspace path is unavailable.', { reason })
     }

@@ -109599,6 +109599,25 @@ var AsyncQueue = class {
     return this;
   }
 };
+async function raceWithAbort(promise2, signal) {
+  if (!signal) return promise2;
+  if (signal.aborted) {
+    void promise2.catch(() => void 0);
+    signal.throwIfAborted();
+  }
+  let onAbort;
+  const abortPromise = new Promise((_, reject) => {
+    onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  void abortPromise.catch(() => void 0);
+  void promise2.catch(() => void 0);
+  try {
+    return await Promise.race([promise2, abortPromise]);
+  } finally {
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+  }
+}
 function linkAbortSignals(primary, secondary) {
   const controller = new AbortController();
   if (primary.aborted) {
@@ -109617,7 +109636,10 @@ function linkAbortSignals(primary, secondary) {
     cleanup();
     if (!controller.signal.aborted) controller.abort(secondary.reason);
   };
+  let cleaned = false;
   const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
     primary.removeEventListener("abort", onPrimary);
     secondary.removeEventListener("abort", onSecondary);
   };
@@ -109776,8 +109798,8 @@ var WorkspaceBridge = class {
         const slice = text.slice(offset2, offset2 + limit);
         return { ok: true, value: { absolutePath, version: version2, text: slice, offset: offset2, lines: slice.split("\n").length, eof: offset2 + slice.length >= text.length } };
       } catch (error62) {
-        if (error62 instanceof RpcError) throw error62;
         if (effectiveSignal.aborted) effectiveSignal.throwIfAborted();
+        if (error62 instanceof RpcError) throw error62;
         const reason = error62?.code === "ENOENT" ? "not-found" : "io";
         throw this.scopeError("WORKSPACE_UNAVAILABLE", "The CodeX workspace file is unavailable.", { reason });
       }
@@ -109787,7 +109809,7 @@ var WorkspaceBridge = class {
   }
   async watchChanges(sessionId, args, signal) {
     const root2 = await this.rootFor(sessionId, signal);
-    const target3 = await this.safePath(root2, typeof args.path === "string" ? args.path : ".", true);
+    const target3 = await this.safePath(root2, typeof args.path === "string" ? args.path : ".", true, signal);
     const queue = new AsyncQueue();
     signal.throwIfAborted();
     const watcher = watch(target3, { recursive: false });
@@ -109825,10 +109847,12 @@ var WorkspaceBridge = class {
       throw this.scopeError("WORKSPACE_UNAVAILABLE", "The CodeX workspace is unavailable.", { reason: "authority-unavailable" });
     }
   }
-  async safePath(root2, path, directory) {
-    return (await this.safePathWithIdentity(root2, path, directory)).canonical;
+  async safePath(root2, path, directory, signal) {
+    return (await this.safePathWithIdentity(root2, path, directory, signal)).canonical;
   }
-  async safePathWithIdentity(root2, path, directory, signal) {
+  async safePathWithIdentity(root2, path, directory, signal, fsOps) {
+    const lstatPath = fsOps?.lstat ?? lstat6;
+    const realpathPath = fsOps?.realpath ?? realpath6;
     const candidate = isAbsolute7(path) ? resolve7(path) : resolve7(root2, path);
     if (process.platform === "win32") {
       const rootDrive = parse4(root2).root.toLowerCase();
@@ -109841,7 +109865,8 @@ var WorkspaceBridge = class {
     if (isPathOutside2(rel)) throw this.scopeError("WORKSPACE_PATH_DENIED", "The requested workspace path is outside the CodeX workspace.", { reason: "outside-root" });
     try {
       signal?.throwIfAborted();
-      const rootLstat = await lstat6(root2);
+      const rootLstat = await raceWithAbort(lstatPath(root2), signal);
+      signal?.throwIfAborted();
       if (rootLstat.isSymbolicLink() || !rootLstat.isDirectory()) {
         throw this.scopeError("WORKSPACE_PATH_DENIED", "The workspace root is invalid or a symlink.", { reason: "root-invalid" });
       }
@@ -109853,7 +109878,8 @@ var WorkspaceBridge = class {
         if (isPathOutside2(relative4(root2, currentPath))) {
           throw this.scopeError("WORKSPACE_PATH_DENIED", "The requested workspace path is outside the CodeX workspace.", { reason: "outside-root" });
         }
-        const dirLstat = await lstat6(currentPath);
+        const dirLstat = await raceWithAbort(lstatPath(currentPath), signal);
+        signal?.throwIfAborted();
         if (dirLstat.isSymbolicLink()) {
           throw this.scopeError("WORKSPACE_PATH_DENIED", "An ancestor directory is invalid or a symlink.", { reason: "symlink" });
         }
@@ -109862,12 +109888,14 @@ var WorkspaceBridge = class {
         }
       }
       signal?.throwIfAborted();
-      const info = await lstat6(candidate);
+      const info = await raceWithAbort(lstatPath(candidate), signal);
+      signal?.throwIfAborted();
       if (info.isSymbolicLink()) {
         throw this.scopeError("WORKSPACE_PATH_DENIED", "The requested workspace path is not a regular file.", { reason: "symlink" });
       }
       signal?.throwIfAborted();
-      const canonical = await realpath6(candidate);
+      const canonical = await raceWithAbort(realpathPath(candidate), signal);
+      signal?.throwIfAborted();
       if (process.platform === "win32") {
         const rootDrive = parse4(root2).root.toLowerCase();
         const canonicalDrive = parse4(canonical).root.toLowerCase();
@@ -109890,8 +109918,8 @@ var WorkspaceBridge = class {
         targetIno: info.ino
       };
     } catch (error62) {
-      if (error62 instanceof RpcError) throw error62;
       if (signal?.aborted) signal.throwIfAborted();
+      if (error62 instanceof RpcError) throw error62;
       const reason = error62?.code === "ENOENT" ? "not-found" : "io";
       throw this.scopeError("WORKSPACE_PATH_DENIED", "The requested workspace path is unavailable.", { reason });
     }
@@ -109910,7 +109938,8 @@ var WorkspaceBridge = class {
     }
     try {
       signal?.throwIfAborted();
-      const rootLstat = await lstat6(root2);
+      const rootLstat = await raceWithAbort(lstat6(root2), signal);
+      signal?.throwIfAborted();
       if (rootLstat.isSymbolicLink() || !rootLstat.isDirectory()) {
         throw this.scopeError("WORKSPACE_PATH_DENIED", "The workspace root is invalid or a symlink.", { reason: "root-invalid" });
       }
@@ -109918,7 +109947,8 @@ var WorkspaceBridge = class {
         throw this.scopeError("WORKSPACE_PATH_DENIED", "The workspace root identity changed.", { reason: "root-invalid" });
       }
       signal?.throwIfAborted();
-      const canonicalRoot = await realpath6(root2);
+      const canonicalRoot = await raceWithAbort(realpath6(root2), signal);
+      signal?.throwIfAborted();
       if (canonicalRoot !== root2) {
         throw this.scopeError("WORKSPACE_PATH_DENIED", "The workspace root identity changed.", { reason: "root-invalid" });
       }
@@ -109930,7 +109960,8 @@ var WorkspaceBridge = class {
         if (isPathOutside2(relative4(root2, currentPath))) {
           throw this.scopeError("WORKSPACE_PATH_DENIED", "The requested workspace path is outside the CodeX workspace.", { reason: "outside-root" });
         }
-        const dirLstat = await lstat6(currentPath);
+        const dirLstat = await raceWithAbort(lstat6(currentPath), signal);
+        signal?.throwIfAborted();
         if (dirLstat.isSymbolicLink()) {
           throw this.scopeError("WORKSPACE_PATH_DENIED", "An ancestor directory is invalid or a symlink.", { reason: "symlink" });
         }
@@ -109939,7 +109970,8 @@ var WorkspaceBridge = class {
         }
       }
       signal?.throwIfAborted();
-      const targetLstat = await lstat6(verified.canonical);
+      const targetLstat = await raceWithAbort(lstat6(verified.canonical), signal);
+      signal?.throwIfAborted();
       if (targetLstat.isSymbolicLink()) {
         throw this.scopeError("WORKSPACE_PATH_DENIED", "The requested workspace path is not a regular file.", { reason: "symlink" });
       }
@@ -109950,7 +109982,8 @@ var WorkspaceBridge = class {
         throw this.scopeError("WORKSPACE_PATH_DENIED", "The requested workspace directory changed while listing it.", { reason: "changed" });
       }
       signal?.throwIfAborted();
-      const canonical = await realpath6(verified.canonical);
+      const canonical = await raceWithAbort(realpath6(verified.canonical), signal);
+      signal?.throwIfAborted();
       if (process.platform === "win32") {
         const rootDrive = parse4(root2).root.toLowerCase();
         const canonicalDrive = parse4(canonical).root.toLowerCase();
@@ -109962,8 +109995,8 @@ var WorkspaceBridge = class {
         throw this.scopeError("WORKSPACE_PATH_DENIED", "The requested workspace path is outside the CodeX workspace.", { reason: "outside-root" });
       }
     } catch (error62) {
-      if (error62 instanceof RpcError) throw error62;
       if (signal?.aborted) signal.throwIfAborted();
+      if (error62 instanceof RpcError) throw error62;
       const reason = error62?.code === "ENOENT" ? "not-found" : "io";
       throw this.scopeError("WORKSPACE_PATH_DENIED", "The requested workspace path is unavailable.", { reason });
     }
