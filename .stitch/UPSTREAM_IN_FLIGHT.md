@@ -183,6 +183,7 @@
 
 ## Recent Open Upstream Issues (Top 30)
 
+- #837: [Bug]: [0.6.9] DSH 引擎 0.2.3-alpha.3+ 模型目录端点迁移（session/modelCatalog → models/catalog）未适配，手机端模型列表加载失败 [area: connection, area: host, bug, compatibility]
 - #836: [Bug] 仅能经 HTTP 代理出网的 Linux / 容器环境：Host 控制连接（ws）不使用 HTTPS_PROXY，设备永久离线（0.6.9） [area: connection, area: host, bug, compatibility]
 - #832: [Bug] 移动端 ask_user_question 卡片：「提交回答」很难点中——待答卡片被挤进 400pt 嵌套滚动区 [area: ui, bug, platform: android, platform: ios]
 - #831: bundle-in-use 使已启用 bundle 的更新必然失败：remove 被拒、错误不可操作、无诊断 [area: host, area: plugins, bug, compatibility, status: upstream]
@@ -209,7 +210,6 @@
 - #666: [Bug]: DSH Go移动端扫码授权失败 [area: connection, area: host, bug, compatibility, platform: android, status: needs-info]
 - #650: [Feature]: 手机端统一置顶区——跨后端（DSH/Codex/ACP）、跨项目集中显示置顶会话（合并原 #651） [area: host, area: ui, enhancement, platform: android, platform: ios]
 - #594: [Bug] musl/aarch64 上原生 wrtc 建 PeerConnection 段错误，直接把 Host 进程带走（0.6.7） [area: connection, area: host, bug, compatibility, status: upstream]
-- #546: [Bug]: HarmonyOS 真机连接必现断开：Host 在 WebRTC selected-path 探测未完成时拒绝回包并掐断整条隧道 [area: connection, bug, platform: harmony]
 - #186: [Proposal] 建立 ds-harness-remote 自有的 Remote Plugin 体系 [area: host, area: plugins, area: ui, enhancement, platform: android, platform: web]
 - #119: DS Harness Remote 内测群招募 / Beta Testing Group [announcement]
 - #20: iOS 版本内测招募 / iOS Beta Testing [announcement, platform: ios]
