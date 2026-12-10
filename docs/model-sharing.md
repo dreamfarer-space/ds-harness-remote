@@ -28,9 +28,9 @@ dsh plugin --profile desktop exec ds-harness-remote model-share borrow <hostId> 
 dsh plugin --profile desktop exec ds-harness-remote model-share show
 ```
 
-- 在「共享模型」列表上方开启「启用模型共享」，从本机模型中选择一项并点击「添加模型」。列表支持移除模型，也可以设置借用方看到的显示名称。关闭开关会保留列表和显示名称。
+- 在「模型共享」标题栏打开「启用」，点击「添加模型」新增一行，再在这一行选择本机模型，选定后自动保存。列表支持移除模型，也可以设置借用方看到的显示名称。关闭开关会保留列表和显示名称。
 - 「允许被控」是模型共享的前提。关闭远控会停止共享。单独关闭模型共享时，可以继续远控。
-- 借用方只需**打开某台设备的借用开关**即可借到它共享的全部模型，没有按模型筛选的设置；开关旁有刷新按钮，可立即重新同步，不必再关掉重开。
+- 借用方只需**打开某台设备的借用开关**即可借到它共享的全部模型，没有按模型筛选的设置；设备行中以标签显示已同步的模型名称，使用共享方设置的显示名称；开关旁有刷新按钮，可立即重新同步。
 - 借到的全部模型在选择器里聚合为一个 provider「Remote Host」，不再按设备或来源 provider 拆分。每个模型的标签为 `设备名 / 名称`（如 `我的笔记本 / Hy4Flash`），设备名与 Remote 设备目录一致。模型 id 内部为 `<hostId>::<路由键>`，因此不同设备即使设备名、供应商、模型名完全相同也不会冲突；标签允许重复，需要时可由借出方改名区分。
 
 ## 配置项
@@ -154,7 +154,7 @@ B 端 RemoteModelAdapter.stream()
 
 ### 与 DSH 运行时的关系
 
-锁定版本 `@deepseek-ai/dsh-llm@0.2.3-alpha.3` 的 `GenerateOptions` 没有 `attachments` 字段，`LlmRuntime` 也没有 `supportsRequestAttachments` 标记，provider 仍通过全局 `ctx.get('attachments')` 解析附件——这就是上面那层包装存在的原因。
+锁定版本 `@deepseek-ai/dsh-llm@0.2.3-alpha.4` 的 `GenerateOptions` 没有 `attachments` 字段，`LlmRuntime` 也没有 `supportsRequestAttachments` 标记，provider 仍通过全局 `ctx.get('attachments')` 解析附件——这就是上面那层包装存在的原因。
 
 DSH 若在后续版本提供请求级附件入口，包装可以整体移除：
 
