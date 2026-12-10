@@ -19,6 +19,7 @@ import {
   EMPTY_COMMENTS,
   mapCommentsToHunks,
   resolveBackDismissalStep,
+  type BackDismissalSource,
   type ChangesViewMode,
   type CommentDrawerState,
   type LineSelection,
@@ -34,6 +35,7 @@ export interface UseChangesReviewStateParams {
   activeTurn?: WorkspaceGitTurnSummary
   effectiveTurnId?: string
   selectedFile?: WorkspaceGitFileEntry
+  diffContextKey?: string
   allHunks: readonly ParsedDiffHunk[]
   isSelectedDeleted: boolean
   reviewComments: readonly DiffReviewComment[]
@@ -55,6 +57,7 @@ export function useChangesReviewState({
   activeTurn,
   effectiveTurnId,
   selectedFile,
+  diffContextKey,
   allHunks,
   isSelectedDeleted,
   reviewComments,
@@ -97,9 +100,10 @@ export function useChangesReviewState({
 
   const selectedPath = selectedFile?.path
   useEffect(() => {
+    clearCopyTimer()
     setSelection(undefined)
     setCopiedPath(false)
-  }, [selectedPath])
+  }, [sessionId, effectiveMode, effectiveTurnId, selectedPath, diffContextKey, clearCopyTimer])
 
   useEffect(() => {
     if (reviewComments.length === 0 && draftDrawerOpen) {
@@ -150,13 +154,14 @@ export function useChangesReviewState({
     [reviewComments],
   )
 
-  const dismissBackStep = useCallback((): boolean => {
+  const dismissBackStep = useCallback((source: BackDismissalSource): boolean => {
     const step = resolveBackDismissalStep({
       commentDrawerOpen: commentDrawer !== undefined,
       draftDrawerOpen,
       turnDrawerOpen,
       hasSelection: selection !== undefined,
       hasSelectedFile: selectedFile !== undefined,
+      source,
     })
     switch (step) {
       case 'commentDrawer':
@@ -181,14 +186,19 @@ export function useChangesReviewState({
     }
   }, [commentDrawer, draftDrawerOpen, onClearSelectedFile, selectedFile, selection, turnDrawerOpen])
 
+  const handleHardwareBack = useCallback(
+    () => dismissBackStep('hardware'),
+    [dismissBackStep],
+  )
+
   useEffect(() => {
     if (onRegisterBackHandler === undefined) return
-    onRegisterBackHandler(dismissBackStep)
+    onRegisterBackHandler(handleHardwareBack)
     return () => onRegisterBackHandler(undefined)
-  }, [dismissBackStep, onRegisterBackHandler])
+  }, [handleHardwareBack, onRegisterBackHandler])
 
   const handleBack = useCallback(() => {
-    if (!dismissBackStep()) {
+    if (!dismissBackStep('header')) {
       onClose()
     }
   }, [dismissBackStep, onClose])

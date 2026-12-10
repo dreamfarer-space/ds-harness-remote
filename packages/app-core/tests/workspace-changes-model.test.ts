@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { WorkspaceGitFileEntry, WorkspaceGitTurnSummary } from '@dsh-remote/protocol'
+import { runScenarios } from '../../../scripts/test-scenarios.mjs'
 import type { DiffReviewComment, ParsedDiffHunk, ParsedDiffLine } from '../src/lib/unified-diff'
 import {
   buildHunkRenderSegments,
@@ -200,76 +201,170 @@ describe('workspace-changes model helpers', () => {
     expect(defaultTurnIdFromResult([])).toBeUndefined()
   })
 
-  it('reconciles selectedFile against the next file list', () => {
+  it('reconciles selectedFile against the next file list', async () => {
     const prevFile = makeFile('src/a.ts', { additions: 1 })
     const updatedFile = makeFile('src/a.ts', { additions: 7 })
     const otherFile = makeFile('src/b.ts')
 
-    expect(reconcileSelectedFile(undefined, [updatedFile])).toEqual({
-      nextSelectedFile: undefined,
-      clearDiff: false,
-    })
-    expect(reconcileSelectedFile(prevFile, [otherFile, updatedFile])).toEqual({
-      nextSelectedFile: updatedFile,
-      clearDiff: false,
-    })
-    expect(reconcileSelectedFile(prevFile, [otherFile])).toEqual({
-      nextSelectedFile: undefined,
-      clearDiff: true,
-    })
-    expect(reconcileSelectedFile(prevFile, undefined)).toEqual({
-      nextSelectedFile: undefined,
-      clearDiff: true,
-    })
+    await runScenarios([
+      {
+        name: 'no selected file remains undefined without clearing diff',
+        run: () => {
+          expect(reconcileSelectedFile(undefined, [updatedFile])).toEqual({
+            nextSelectedFile: undefined,
+            clearDiff: false,
+          })
+        },
+      },
+      {
+        name: 'matching path updates selectedFile entry without clearing diff',
+        run: () => {
+          expect(reconcileSelectedFile(prevFile, [otherFile, updatedFile])).toEqual({
+            nextSelectedFile: updatedFile,
+            clearDiff: false,
+          })
+        },
+      },
+      {
+        name: 'missing path clears selectedFile and diff',
+        run: () => {
+          expect(reconcileSelectedFile(prevFile, [otherFile])).toEqual({
+            nextSelectedFile: undefined,
+            clearDiff: true,
+          })
+        },
+      },
+      {
+        name: 'undefined next file list clears selectedFile and diff',
+        run: () => {
+          expect(reconcileSelectedFile(prevFile, undefined)).toEqual({
+            nextSelectedFile: undefined,
+            clearDiff: true,
+          })
+        },
+      },
+    ])
   })
 
-  it('resolves back-stack dismissal priority in strict order', () => {
-    expect(resolveBackDismissalStep({
-      commentDrawerOpen: true,
-      draftDrawerOpen: true,
-      turnDrawerOpen: true,
-      hasSelection: true,
-      hasSelectedFile: true,
-    })).toBe('commentDrawer')
-
-    expect(resolveBackDismissalStep({
-      commentDrawerOpen: false,
-      draftDrawerOpen: true,
-      turnDrawerOpen: true,
-      hasSelection: true,
-      hasSelectedFile: true,
-    })).toBe('draftDrawer')
-
-    expect(resolveBackDismissalStep({
-      commentDrawerOpen: false,
-      draftDrawerOpen: false,
-      turnDrawerOpen: true,
-      hasSelection: true,
-      hasSelectedFile: true,
-    })).toBe('turnDrawer')
-
-    expect(resolveBackDismissalStep({
-      commentDrawerOpen: false,
-      draftDrawerOpen: false,
-      turnDrawerOpen: false,
-      hasSelection: true,
-      hasSelectedFile: true,
-    })).toBe('selection')
-
-    expect(resolveBackDismissalStep({
-      commentDrawerOpen: false,
-      draftDrawerOpen: false,
-      turnDrawerOpen: false,
-      hasSelection: false,
-      hasSelectedFile: true,
-    })).toBe('selectedFile')
-
-    expect(resolveBackDismissalStep({
-      commentDrawerOpen: false,
-      draftDrawerOpen: false,
-      turnDrawerOpen: false,
-      hasSelection: false,
-      hasSelectedFile: false,
-    })).toBe('close')
+  it('resolves back-stack dismissal priority for hardware and header sources', async () => {
+    await runScenarios([
+      {
+        name: 'hardware: commentDrawer takes highest priority',
+        run: () => {
+          expect(resolveBackDismissalStep({
+            commentDrawerOpen: true,
+            draftDrawerOpen: true,
+            turnDrawerOpen: true,
+            hasSelection: true,
+            hasSelectedFile: true,
+            source: 'hardware',
+          })).toBe('commentDrawer')
+        },
+      },
+      {
+        name: 'header: commentDrawer takes highest priority',
+        run: () => {
+          expect(resolveBackDismissalStep({
+            commentDrawerOpen: true,
+            draftDrawerOpen: true,
+            turnDrawerOpen: true,
+            hasSelection: true,
+            hasSelectedFile: true,
+            source: 'header',
+          })).toBe('commentDrawer')
+        },
+      },
+      {
+        name: 'hardware: draftDrawer precedes turnDrawer',
+        run: () => {
+          expect(resolveBackDismissalStep({
+            commentDrawerOpen: false,
+            draftDrawerOpen: true,
+            turnDrawerOpen: true,
+            hasSelection: true,
+            hasSelectedFile: true,
+            source: 'hardware',
+          })).toBe('draftDrawer')
+        },
+      },
+      {
+        name: 'header: turnDrawer precedes selectedFile',
+        run: () => {
+          expect(resolveBackDismissalStep({
+            commentDrawerOpen: false,
+            draftDrawerOpen: false,
+            turnDrawerOpen: true,
+            hasSelection: true,
+            hasSelectedFile: true,
+            source: 'header',
+          })).toBe('turnDrawer')
+        },
+      },
+      {
+        name: 'hardware: selection is cleared before exiting selectedFile',
+        run: () => {
+          expect(resolveBackDismissalStep({
+            commentDrawerOpen: false,
+            draftDrawerOpen: false,
+            turnDrawerOpen: false,
+            hasSelection: true,
+            hasSelectedFile: true,
+            source: 'hardware',
+          })).toBe('selection')
+        },
+      },
+      {
+        name: 'header: exits selectedFile directly even when selection is active',
+        run: () => {
+          expect(resolveBackDismissalStep({
+            commentDrawerOpen: false,
+            draftDrawerOpen: false,
+            turnDrawerOpen: false,
+            hasSelection: true,
+            hasSelectedFile: true,
+            source: 'header',
+          })).toBe('selectedFile')
+        },
+      },
+      {
+        name: 'hardware: exits selectedFile when no selection is active',
+        run: () => {
+          expect(resolveBackDismissalStep({
+            commentDrawerOpen: false,
+            draftDrawerOpen: false,
+            turnDrawerOpen: false,
+            hasSelection: false,
+            hasSelectedFile: true,
+            source: 'hardware',
+          })).toBe('selectedFile')
+        },
+      },
+      {
+        name: 'hardware: closes panel at root',
+        run: () => {
+          expect(resolveBackDismissalStep({
+            commentDrawerOpen: false,
+            draftDrawerOpen: false,
+            turnDrawerOpen: false,
+            hasSelection: false,
+            hasSelectedFile: false,
+            source: 'hardware',
+          })).toBe('close')
+        },
+      },
+      {
+        name: 'header: closes panel at root',
+        run: () => {
+          expect(resolveBackDismissalStep({
+            commentDrawerOpen: false,
+            draftDrawerOpen: false,
+            turnDrawerOpen: false,
+            hasSelection: false,
+            hasSelectedFile: false,
+            source: 'header',
+          })).toBe('close')
+        },
+      },
+    ])
   })
 })

@@ -50,12 +50,15 @@ export type BackDismissalStep =
   | 'selectedFile'
   | 'close'
 
+export type BackDismissalSource = 'hardware' | 'header'
+
 export interface BackDismissalState {
   commentDrawerOpen: boolean
   draftDrawerOpen: boolean
   turnDrawerOpen: boolean
   hasSelection: boolean
   hasSelectedFile: boolean
+  source: BackDismissalSource
 }
 
 export interface ReconcileSelectedFileResult {
@@ -236,7 +239,7 @@ export function resolveBackDismissalStep(state: BackDismissalState): BackDismiss
   if (state.commentDrawerOpen) return 'commentDrawer'
   if (state.draftDrawerOpen) return 'draftDrawer'
   if (state.turnDrawerOpen) return 'turnDrawer'
-  if (state.hasSelection) return 'selection'
+  if (state.source === 'hardware' && state.hasSelection) return 'selection'
   if (state.hasSelectedFile) return 'selectedFile'
   return 'close'
 }

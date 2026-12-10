@@ -141,6 +141,18 @@ export function useWorkspaceGitData({
   )
 
   const selectedPath = selectedFile?.path
+  const diffContextKey = useMemo(
+    () => JSON.stringify([
+      sessionId,
+      effectiveMode,
+      effectiveDiffScope,
+      effectiveTurnId ?? null,
+      selectedPath ?? null,
+      diffRevision,
+      turnsLoading,
+    ]),
+    [sessionId, effectiveMode, effectiveDiffScope, effectiveTurnId, selectedPath, diffRevision, turnsLoading],
+  )
   useEffect(() => {
     if (selectedPath === undefined) {
       setDiffResult(undefined)
@@ -293,6 +305,7 @@ export function useWorkspaceGitData({
     diffResult,
     diffLoading,
     diffError,
+    diffContextKey,
     parsedFiles,
     allHunks,
     isDiffBinary,

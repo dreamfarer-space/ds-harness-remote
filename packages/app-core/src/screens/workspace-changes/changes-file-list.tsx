@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { ActivityIndicator, Animated, FlatList, Pressable, Text, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { ChevronRight, CircleCheck, GitBranch, MessageSquare } from 'lucide-react-native'
@@ -14,20 +15,17 @@ import { triggerLightHaptic } from '../../ui/haptics'
 import { elevationStyle } from '../../ui/platform-style'
 import { spacing } from '../../ui/theme'
 import { useTheme } from '../../ui/theme-context'
-import { ChangesControlsBar } from './changes-controls-bar'
 import { fileBasename, fileDirname, statusBadgeMeta, type ChangesViewMode } from './model'
 import { styles } from './styles'
 
 export interface ChangesFileListProps {
-  turnsSupported: boolean
+  controlsBar?: ReactNode
   effectiveMode: ChangesViewMode
   scope: WorkspaceGitScope
   status?: WorkspaceGitStatusResult
   turnsResult?: WorkspaceGitTurnsResult
   activeTurn?: WorkspaceGitTurnSummary
   effectiveTurnId?: string
-  turnDrawerOpen: boolean
-  reduceMotion: boolean
   listLoading: boolean
   listError?: string
   listIsGitRepo?: boolean
@@ -40,23 +38,19 @@ export interface ChangesFileListProps {
   hasBottomBar: boolean
   contentFade: Animated.Value
   contentShift: Animated.Value
-  onModeChange: (nextMode: ChangesViewMode) => void
-  onOpenTurnDrawer: () => void
   onScopeChange: (nextScope: WorkspaceGitScope) => void
   onSelectFile: (file: WorkspaceGitFileEntry) => void
   onRetry: () => void
 }
 
 export function ChangesFileList({
-  turnsSupported,
+  controlsBar,
   effectiveMode,
   scope,
   status,
   turnsResult,
   activeTurn,
   effectiveTurnId,
-  turnDrawerOpen,
-  reduceMotion,
   listLoading,
   listError,
   listIsGitRepo,
@@ -69,8 +63,6 @@ export function ChangesFileList({
   hasBottomBar,
   contentFade,
   contentShift,
-  onModeChange,
-  onOpenTurnDrawer,
   onScopeChange,
   onSelectFile,
   onRetry,
@@ -155,7 +147,7 @@ export function ChangesFileList({
 
   return (
     <View style={[styles.container, { backgroundColor: canvasBg }]}>
-      {turnsSupported && (
+      {controlsBar != null && (
         <View
           style={[
             styles.heroHeaderSurface,
@@ -165,16 +157,7 @@ export function ChangesFileList({
             },
           ]}
         >
-          <ChangesControlsBar
-            turnsSupported={turnsSupported}
-            effectiveMode={effectiveMode}
-            turnsResult={turnsResult}
-            activeTurn={activeTurn}
-            turnDrawerOpen={turnDrawerOpen}
-            reduceMotion={reduceMotion}
-            onModeChange={onModeChange}
-            onOpenTurnDrawer={onOpenTurnDrawer}
-          />
+          {controlsBar}
         </View>
       )}
 

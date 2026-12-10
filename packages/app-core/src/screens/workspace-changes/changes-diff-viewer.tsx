@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { ActivityIndicator, Animated, Pressable, ScrollView, Text, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import {
@@ -13,8 +14,6 @@ import {
 import type {
   WorkspaceGitDiffResult,
   WorkspaceGitFileEntry,
-  WorkspaceGitTurnSummary,
-  WorkspaceGitTurnsResult,
 } from '@dsh-remote/protocol'
 import {
   formatDiffLineAnchorLabel,
@@ -31,22 +30,15 @@ import { elevationStyle } from '../../ui/platform-style'
 import { useResponsiveLayout } from '../../ui/responsive'
 import { spacing } from '../../ui/theme'
 import { useTheme } from '../../ui/theme-context'
-import { ChangesControlsBar } from './changes-controls-bar'
 import {
   buildHunkRenderSegments,
   hunkRangeLabel,
-  type ChangesViewMode,
   type LineSelection,
 } from './model'
 import { styles } from './styles'
 
 export interface ChangesDiffViewerProps {
-  turnsSupported: boolean
-  effectiveMode: ChangesViewMode
-  turnsResult?: WorkspaceGitTurnsResult
-  activeTurn?: WorkspaceGitTurnSummary
-  turnDrawerOpen: boolean
-  reduceMotion: boolean
+  controlsBar?: ReactNode
   selectedFile: WorkspaceGitFileEntry
   diffResult?: WorkspaceGitDiffResult
   diffLoading: boolean
@@ -64,8 +56,6 @@ export interface ChangesDiffViewerProps {
   contentFade: Animated.Value
   contentShift: Animated.Value
   canSelectLines: boolean
-  onModeChange: (nextMode: ChangesViewMode) => void
-  onOpenTurnDrawer: () => void
   onCopyPath: (filePath: string) => void
   onToggleWrap: () => void
   onQuoteToComposer?: (reference: string) => void
@@ -75,12 +65,7 @@ export interface ChangesDiffViewerProps {
 }
 
 export function ChangesDiffViewer({
-  turnsSupported,
-  effectiveMode,
-  turnsResult,
-  activeTurn,
-  turnDrawerOpen,
-  reduceMotion,
+  controlsBar,
   selectedFile,
   diffResult,
   diffLoading,
@@ -98,8 +83,6 @@ export function ChangesDiffViewer({
   contentFade,
   contentShift,
   canSelectLines,
-  onModeChange,
-  onOpenTurnDrawer,
   onCopyPath,
   onToggleWrap,
   onQuoteToComposer,
@@ -256,18 +239,7 @@ export function ChangesDiffViewer({
   return (
     <View style={[styles.container, { backgroundColor: canvasBg }]}>
       <View style={[styles.diffToolbar, { backgroundColor: colors.surface, borderBottomColor: colors.separator }]}>
-        <ChangesControlsBar
-          turnsSupported={turnsSupported}
-          effectiveMode={effectiveMode}
-          turnsResult={turnsResult}
-          activeTurn={activeTurn}
-          turnDrawerOpen={turnDrawerOpen}
-          reduceMotion={reduceMotion}
-          selectedFilePath={selectedFile.path}
-          compact
-          onModeChange={onModeChange}
-          onOpenTurnDrawer={onOpenTurnDrawer}
-        />
+        {controlsBar}
 
         <View style={styles.diffToolbarTop}>
           <Pressable

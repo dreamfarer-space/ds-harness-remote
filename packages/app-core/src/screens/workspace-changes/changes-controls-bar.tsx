@@ -17,7 +17,6 @@ export interface ChangesControlsBarProps {
   activeTurn?: WorkspaceGitTurnSummary
   turnDrawerOpen: boolean
   reduceMotion: boolean
-  selectedFilePath?: string
   compact?: boolean
   onModeChange: (nextMode: ChangesViewMode) => void
   onOpenTurnDrawer: () => void
@@ -30,7 +29,6 @@ export function ChangesControlsBar({
   activeTurn,
   turnDrawerOpen,
   reduceMotion,
-  selectedFilePath,
   compact = false,
   onModeChange,
   onOpenTurnDrawer,
@@ -62,10 +60,6 @@ export function ChangesControlsBar({
       }),
     ]).start()
   }, [modeIndicatorW, modeIndicatorX, reduceMotion])
-
-  useEffect(() => {
-    modeIndicatorReadyRef.current = false
-  }, [selectedFilePath])
 
   useEffect(() => {
     const layout = modeTabLayoutsRef.current[effectiveMode]

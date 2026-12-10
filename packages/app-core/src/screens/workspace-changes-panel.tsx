@@ -7,6 +7,7 @@ import { strings as t } from '../locales/i18n'
 import { BlurHeaderFrame, IconButton, TopBar } from '../ui/components'
 import { triggerLightHaptic } from '../ui/haptics'
 import { useReduceMotion } from '../ui/use-reduce-motion'
+import { ChangesControlsBar } from './workspace-changes/changes-controls-bar'
 import { ChangesDiffViewer } from './workspace-changes/changes-diff-viewer'
 import { useContentTransition } from './workspace-changes/changes-drawer-shell'
 import { ChangesDrawers } from './workspace-changes/changes-drawers'
@@ -60,6 +61,7 @@ export function WorkspaceChangesPanel({
     activeTurn: git.activeTurn,
     effectiveTurnId: git.effectiveTurnId,
     selectedFile: git.selectedFile,
+    diffContextKey: git.diffContextKey,
     allHunks: git.allHunks,
     isSelectedDeleted: git.isSelectedDeleted,
     reviewComments,
@@ -76,52 +78,74 @@ export function WorkspaceChangesPanel({
   const viewKey = `${git.effectiveMode}:${git.effectiveTurnId ?? ''}:${git.scope}:${git.selectedFile?.path ?? ''}`
   const { contentFade, contentShift } = useContentTransition(viewKey, reduceMotion)
 
+  const { selectMode, selectTurn, selectScope } = git
+  const {
+    clearSelection,
+    setTurnDrawerOpen,
+    setDraftDrawerOpen,
+    handleCopyPath: copyPath,
+    handleSubmitReview: submitReview,
+  } = review
+
   const handleModeChange = useCallback((nextMode: ChangesViewMode) => {
-    if (!git.selectMode(nextMode)) return
+    if (!selectMode(nextMode)) return
     triggerLightHaptic()
-    review.clearSelection()
-    review.setTurnDrawerOpen(false)
-  }, [git, review])
+    clearSelection()
+    setTurnDrawerOpen(false)
+  }, [clearSelection, selectMode, setTurnDrawerOpen])
 
   const handleTurnSelect = useCallback((turn: WorkspaceGitTurnSummary) => {
     triggerLightHaptic()
-    review.setTurnDrawerOpen(false)
-    review.clearSelection()
-    git.selectTurn(turn)
-  }, [git, review])
+    setTurnDrawerOpen(false)
+    clearSelection()
+    selectTurn(turn)
+  }, [clearSelection, selectTurn, setTurnDrawerOpen])
 
   const handleScopeChange = useCallback((nextScope: WorkspaceGitScope) => {
-    if (!git.selectScope(nextScope)) return
+    if (!selectScope(nextScope)) return
     triggerLightHaptic()
-    review.clearSelection()
-  }, [git, review])
+    clearSelection()
+  }, [clearSelection, selectScope])
 
   const handleQuoteSelection = useCallback((reference: string) => {
     onQuoteToComposer?.(reference)
-    review.clearSelection()
-  }, [onQuoteToComposer, review])
+    clearSelection()
+  }, [clearSelection, onQuoteToComposer])
 
   const handleCopyPath = useCallback((filePath: string) => {
-    void review.handleCopyPath(filePath)
-  }, [review])
+    void copyPath(filePath)
+  }, [copyPath])
 
   const handleSubmitReview = useCallback(() => {
-    void review.handleSubmitReview()
-  }, [review])
+    void submitReview()
+  }, [submitReview])
 
   const handleCloseDraftDrawer = useCallback(() => {
-    review.setDraftDrawerOpen(false)
-  }, [review])
+    setDraftDrawerOpen(false)
+  }, [setDraftDrawerOpen])
 
   const handleOpenDraftDrawer = useCallback(() => {
-    review.setDraftDrawerOpen(true)
-  }, [review])
+    setDraftDrawerOpen(true)
+  }, [setDraftDrawerOpen])
 
   const handleCloseTurnDrawer = useCallback(() => {
-    review.setTurnDrawerOpen(false)
-  }, [review])
+    setTurnDrawerOpen(false)
+  }, [setTurnDrawerOpen])
 
   const canSelectLines = onQuoteToComposer !== undefined || onAddReviewComment !== undefined
+  const controlsBar = turnsSupported ? (
+    <ChangesControlsBar
+      turnsSupported={turnsSupported}
+      effectiveMode={git.effectiveMode}
+      turnsResult={git.turnsResult}
+      activeTurn={git.activeTurn}
+      turnDrawerOpen={review.turnDrawerOpen}
+      reduceMotion={reduceMotion}
+      compact={git.selectedFile !== undefined}
+      onModeChange={handleModeChange}
+      onOpenTurnDrawer={review.openTurnDrawer}
+    />
+  ) : null
 
   return (
     <View style={styles.container}>
@@ -150,15 +174,13 @@ export function WorkspaceChangesPanel({
       >
         {git.selectedFile === undefined ? (
           <ChangesFileList
-            turnsSupported={turnsSupported}
+            controlsBar={controlsBar}
             effectiveMode={git.effectiveMode}
             scope={git.scope}
             status={git.status}
             turnsResult={git.turnsResult}
             activeTurn={git.activeTurn}
             effectiveTurnId={git.effectiveTurnId}
-            turnDrawerOpen={review.turnDrawerOpen}
-            reduceMotion={reduceMotion}
             listLoading={git.listLoading}
             listError={git.listError}
             listIsGitRepo={git.listIsGitRepo}
@@ -171,20 +193,13 @@ export function WorkspaceChangesPanel({
             hasBottomBar={review.hasBottomBar}
             contentFade={contentFade}
             contentShift={contentShift}
-            onModeChange={handleModeChange}
-            onOpenTurnDrawer={review.openTurnDrawer}
             onScopeChange={handleScopeChange}
             onSelectFile={git.selectFile}
             onRetry={git.retryList}
           />
         ) : (
           <ChangesDiffViewer
-            turnsSupported={turnsSupported}
-            effectiveMode={git.effectiveMode}
-            turnsResult={git.turnsResult}
-            activeTurn={git.activeTurn}
-            turnDrawerOpen={review.turnDrawerOpen}
-            reduceMotion={reduceMotion}
+            controlsBar={controlsBar}
             selectedFile={git.selectedFile}
             diffResult={git.diffResult}
             diffLoading={git.diffLoading}
@@ -202,8 +217,6 @@ export function WorkspaceChangesPanel({
             contentFade={contentFade}
             contentShift={contentShift}
             canSelectLines={canSelectLines}
-            onModeChange={handleModeChange}
-            onOpenTurnDrawer={review.openTurnDrawer}
             onCopyPath={handleCopyPath}
             onToggleWrap={review.toggleWrap}
             onQuoteToComposer={onQuoteToComposer}

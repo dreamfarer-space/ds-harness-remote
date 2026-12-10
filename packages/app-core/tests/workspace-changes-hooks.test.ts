@@ -30,7 +30,12 @@ const hookHarness = vi.hoisted(() => {
   let stateSlots: Array<{ value: unknown; setter: (next: unknown) => void } | undefined> = []
   let memoSlots: Array<{ deps?: readonly unknown[]; value: unknown } | undefined> = []
   let effectSlots: Array<{ deps?: readonly unknown[]; cleanup?: () => void } | undefined> = []
-  let pendingEffects: Array<() => void> = []
+  let pendingEffects: Array<{
+    idx: number
+    deps?: readonly unknown[]
+    effect: () => void | (() => void)
+    prevCleanup?: () => void
+  }> = []
   let dirty = false
 
   const depsChanged = (prev?: readonly unknown[], next?: readonly unknown[]) =>
@@ -55,7 +60,18 @@ const hookHarness = vi.hoisted(() => {
     dirty = false
     const result = render()
     const effects = pendingEffects.splice(0)
-    for (const fn of effects) fn()
+    for (const item of effects) {
+      item.prevCleanup?.()
+      const existing = effectSlots[item.idx]
+      if (existing !== undefined) existing.cleanup = undefined
+    }
+    for (const item of effects) {
+      const cleanup = item.effect()
+      effectSlots[item.idx] = {
+        deps: item.deps,
+        cleanup: typeof cleanup === 'function' ? cleanup : undefined,
+      }
+    }
     return result
   }
 
@@ -114,11 +130,7 @@ const hookHarness = vi.hoisted(() => {
       const idx = cursor++
       const prev = effectSlots[idx]
       if (prev === undefined || depsChanged(prev.deps, deps)) {
-        pendingEffects.push(() => {
-          prev?.cleanup?.()
-          const cleanup = effect()
-          effectSlots[idx] = { deps, cleanup: typeof cleanup === 'function' ? cleanup : undefined }
-        })
+        pendingEffects.push({ idx, deps, effect, prevCleanup: prev?.cleanup })
       }
     },
   }
@@ -405,17 +417,22 @@ describe('useWorkspaceGitData abort and session transitions', () => {
   })
 })
 
-describe('useChangesReviewState unified back-stack dismissal', () => {
+describe('useChangesReviewState review state machine and back handling', () => {
   beforeEach(() => {
     hookHarness.reset()
+    mockFetchStatus.mockReset()
+    mockFetchTurns.mockReset()
+    mockFetchDiff.mockReset()
     keyboardDismiss.mockReset()
+    clipboardSetStringAsync.mockReset()
+    clipboardSetStringAsync.mockResolvedValue(true)
   })
 
   afterEach(() => {
     hookHarness.reset()
   })
 
-  it('dismisses overlays, selection, and file in identical order for hardware back and header back', () => {
+  it('matches origin/main back semantics: hardware clears selection first, header exits selectedFile directly', () => {
     const hunk: ParsedDiffHunk = {
       header: '@@ -1,1 +1,2 @@',
       oldStart: 1,
@@ -491,16 +508,20 @@ describe('useChangesReviewState unified back-stack dismissal', () => {
     expect(state.turnDrawerOpen).toBe(false)
     expect(state.selection).toBeDefined()
 
-    // 4. Header handleBack clears line selection BEFORE closing the selected file (no drift!)
-    state.handleBack()
+    // 4. Hardware back clears line selection BEFORE exiting selectedFile
+    expect(registeredBackHandler?.()).toBe(true)
     state = hookHarness.flush(renderHook)
     expect(state.selection).toBeUndefined()
     expect(onClearSelectedFile).not.toHaveBeenCalled()
 
-    // 5. Hardware back clears selectedFile
-    expect(registeredBackHandler?.()).toBe(true)
+    // 5. Re-select a line: header handleBack exits selectedFile directly in one tap and clears selection
+    state.handleToggleLine(0, 1)
+    state = hookHarness.flush(renderHook)
+    expect(state.selection).toBeDefined()
+    state.handleBack()
     state = hookHarness.flush(renderHook)
     expect(onClearSelectedFile).toHaveBeenCalledTimes(1)
+    expect(state.selection).toBeUndefined()
     expect(onClose).not.toHaveBeenCalled()
 
     // 6. At root: hardware back returns false, header handleBack calls onClose()
@@ -508,5 +529,171 @@ describe('useChangesReviewState unified back-stack dismissal', () => {
     expect(onClose).not.toHaveBeenCalled()
     state.handleBack()
     expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('clears review selection and copiedPath when git.refresh() or git.retryDiff() reloads the same file', async () => {
+    const fileA = makeFile('src/a.ts')
+    mockFetchStatus.mockResolvedValue(makeStatus('main', [fileA]))
+    mockFetchDiff.mockResolvedValue(makeDiff('src/a.ts', 'const b = 2'))
+
+    const renderCombined = () => {
+      const git = useWorkspaceGitData({ sessionId: 'session-1', turnsSupported: false })
+      const review = useChangesReviewState({
+        sessionId: 'session-1',
+        turnsSupported: false,
+        effectiveMode: git.effectiveMode,
+        activeTurn: git.activeTurn,
+        effectiveTurnId: git.effectiveTurnId,
+        selectedFile: git.selectedFile,
+        diffContextKey: git.diffContextKey,
+        allHunks: git.allHunks,
+        isSelectedDeleted: git.isSelectedDeleted,
+        reviewComments: [],
+        onClose: vi.fn(),
+        onAddReviewComment: vi.fn(),
+        onClearSelectedFile: git.clearSelectedFile,
+      })
+      return { git, review }
+    }
+
+    let combined = hookHarness.flush(renderCombined)
+    await flushMicrotasks()
+    combined = hookHarness.flush(renderCombined)
+
+    // Open src/a.ts and wait for diff to load
+    combined.git.selectFile(fileA)
+    combined = hookHarness.flush(renderCombined)
+    await flushMicrotasks()
+    combined = hookHarness.flush(renderCombined)
+    expect(combined.git.allHunks).toHaveLength(1)
+
+    // Select a line and copy path
+    combined.review.handleToggleLine(0, 1)
+    await combined.review.handleCopyPath(fileA.path)
+    combined = hookHarness.flush(renderCombined)
+    expect(combined.review.selection).toEqual({ hunkIndex: 0, anchorIndex: 1, focusIndex: 1 })
+    expect(combined.review.copiedPath).toBe(true)
+
+    // Trigger Refresh with the same selectedPath -> must clear selection and copiedPath
+    combined.git.refresh()
+    combined = hookHarness.flush(renderCombined)
+    expect(combined.review.selection).toBeUndefined()
+    expect(combined.review.copiedPath).toBe(false)
+
+    // Wait for refreshed diff, select again, then trigger retryDiff -> must also clear selection
+    await flushMicrotasks()
+    combined = hookHarness.flush(renderCombined)
+    combined.review.handleToggleLine(0, 1)
+    combined = hookHarness.flush(renderCombined)
+    expect(combined.review.selection).toBeDefined()
+
+    combined.git.retryDiff()
+    combined = hookHarness.flush(renderCombined)
+    expect(combined.review.selection).toBeUndefined()
+  })
+
+  it('enforces single-flight handleSubmitReview and handles false, success, and thrown errors', async () => {
+    const comment: DiffReviewComment = {
+      id: 'c1',
+      path: 'src/a.ts',
+      hunkHeader: '@@ -1,1 +1,2 @@',
+      hunkSnippet: '+const b = 2',
+      anchor: { side: 'new', newRange: { start: 2, end: 2 }, displayRange: { start: 2, end: 2 } },
+      body: 'Please rename this',
+      createdAt: 1,
+    }
+    const onSubmitReviewComments = vi.fn()
+
+    const renderHook = () => useChangesReviewState({
+      sessionId: 'session-1',
+      turnsSupported: false,
+      effectiveMode: 'workspace',
+      allHunks: [],
+      isSelectedDeleted: false,
+      reviewComments: [comment],
+      onClose: vi.fn(),
+      onSubmitReviewComments,
+      onClearSelectedFile: vi.fn(),
+    })
+
+    // 1. Single-flight guard + return false keeps draft drawer open
+    const firstSubmit = createDeferred<boolean>()
+    onSubmitReviewComments.mockReturnValueOnce(firstSubmit.promise)
+
+    let state = hookHarness.flush(renderHook)
+    state.setDraftDrawerOpen(true)
+    state = hookHarness.flush(renderHook)
+
+    const p1 = state.handleSubmitReview()
+    state = hookHarness.flush(renderHook)
+    expect(state.submittingReview).toBe(true)
+
+    // Second concurrent call while submittingReview === true must be ignored
+    await state.handleSubmitReview()
+    expect(onSubmitReviewComments).toHaveBeenCalledTimes(1)
+
+    firstSubmit.resolve(false)
+    await p1
+    state = hookHarness.flush(renderHook)
+    expect(state.submittingReview).toBe(false)
+    expect(state.draftDrawerOpen).toBe(true)
+
+    // 2. Rejected submit resets submittingReview in finally and keeps drawer open
+    onSubmitReviewComments.mockRejectedValueOnce(new Error('network error'))
+    await expect(state.handleSubmitReview()).rejects.toThrow('network error')
+    state = hookHarness.flush(renderHook)
+    expect(state.submittingReview).toBe(false)
+    expect(state.draftDrawerOpen).toBe(true)
+
+    // 3. Successful submit closes draft drawer and comment drawer
+    onSubmitReviewComments.mockResolvedValueOnce(true)
+    state.openEditCommentDrawer(comment)
+    state.setDraftDrawerOpen(true)
+    state = hookHarness.flush(renderHook)
+    expect(state.commentDrawer).toBeDefined()
+    expect(state.draftDrawerOpen).toBe(true)
+
+    await state.handleSubmitReview()
+    state = hookHarness.flush(renderHook)
+    expect(state.submittingReview).toBe(false)
+    expect(state.draftDrawerOpen).toBe(false)
+    expect(state.commentDrawer).toBeUndefined()
+  })
+
+  it('sets copiedPath via handleCopyPath, resets after timer, and clears timer on unmount', async () => {
+    vi.useFakeTimers()
+    try {
+      const renderHook = () => useChangesReviewState({
+        sessionId: 'session-1',
+        turnsSupported: false,
+        effectiveMode: 'workspace',
+        allHunks: [],
+        isSelectedDeleted: false,
+        reviewComments: [],
+        onClose: vi.fn(),
+        onClearSelectedFile: vi.fn(),
+      })
+
+      let state = hookHarness.flush(renderHook)
+      await state.handleCopyPath('src/a.ts')
+      state = hookHarness.flush(renderHook)
+      expect(clipboardSetStringAsync).toHaveBeenCalledWith('src/a.ts')
+      expect(state.copiedPath).toBe(true)
+
+      vi.advanceTimersByTime(1_800)
+      state = hookHarness.flush(renderHook)
+      expect(state.copiedPath).toBe(false)
+
+      // Copy again and unmount before timer expires -> cleanup cancels timer
+      await state.handleCopyPath('src/b.ts')
+      state = hookHarness.flush(renderHook)
+      expect(state.copiedPath).toBe(true)
+      expect(vi.getTimerCount()).toBe(1)
+
+      hookHarness.reset()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

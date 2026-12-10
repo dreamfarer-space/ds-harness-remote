@@ -1,4 +1,4 @@
-import { ActivityIndicator, Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
 import { Check, MessageSquarePlus, Pencil, Send, Trash2, X } from 'lucide-react-native'
 import type { WorkspaceGitTurnSummary, WorkspaceGitTurnsResult } from '@dsh-remote/protocol'
 import { formatDiffLineAnchorLabel, type DiffReviewComment } from '../../lib/unified-diff'
@@ -151,7 +151,6 @@ export function ChangesDrawers({
                 <Pressable
                   accessibilityRole="button"
                   onPress={() => {
-                    Keyboard.dismiss()
                     onDeleteReviewComment(commentDrawer.comment.id)
                     onCloseCommentDrawer()
                   }}
@@ -210,7 +209,9 @@ export function ChangesDrawers({
         reduceMotion={reduceMotion}
         onDismiss={onCloseDraftDrawer}
       >
-        <View style={styles.drawerHeader}>
+        {draftDrawerOpen && (
+          <>
+            <View style={styles.drawerHeader}>
           <Text style={[styles.drawerTitle, { color: colors.ink }]} numberOfLines={1}>
             {t.tools.changesDraftTitle(reviewComments.length)}
           </Text>
@@ -337,7 +338,9 @@ export function ChangesDrawers({
               </Text>
             </Pressable>
           )}
-        </View>
+            </View>
+          </>
+        )}
       </ChangesDrawerShell>
 
       <ChangesDrawerShell
