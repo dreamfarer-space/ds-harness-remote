@@ -24,7 +24,7 @@
 | `fixtures/pbt-traceability.json` | #862 |
 | `packages/app-core/src/lib` | #858, #756 |
 | `packages/app-core/src/locales` | #794 |
-| `packages/app-core/src/screens` | #858, #794, #756, #747 |
+| `packages/app-core/src/screens` | #881, #858, #794, #756, #747 |
 | `packages/app-core/src/services` | #858, #856, #794, #747 |
 | `packages/app-core/src/state` | #858, #747 |
 | `packages/client-core/src` | #861, #856, #855, #770, #747 |
@@ -44,7 +44,11 @@
 | `scripts/pbt.mjs` | #862 |
 | `scripts/verify-install-migration.sh` | #772 |
 
-## Active Upstream Open PRs (17)
+## Active Upstream Open PRs (18)
+
+### #881: refactor(app-core): extract shared DS-Bot settings styles and BotEditor helpers
+- Author: `@dreamfarer-space` | Branch: `upstream/extract-bot-settings-styles-editor-helpers`
+- Touched files: `packages/app-core/src/screens/bot/ds-bot-settings-screen.tsx`, `packages/app-core/src/screens/bot/ds-bot-settings-styles.ts`, `packages/app-core/src/screens/bot/ds-bot-settings-subpages.tsx`, `packages/app-core/src/screens/bot/editor.tsx`
 
 ### #862: test: 增加 PBT 家族与形式化状态机验证
 - Author: `@Aa728848` | Branch: `test/pbt-formal-infra`
@@ -114,7 +118,7 @@
 - Author: `@vccddd` | Branch: `agent/issue-594-bug-musl-aarch64-wrtc-peerconnection`
 - Touched files: `README.ja.md`, `README.md`, `README.zh.md`, `docs/network.md`, `packages/plugin/src/native-rtc-helper.ts`, `packages/plugin/src/server-connection.ts`, `packages/plugin/src/werift-rtc.ts`, `packages/plugin/tests/native-rtc-node-probe.test.ts`, `packages/plugin/tests/server-connection.test.ts`, `packages/plugin/tests/werift-rtc.test.ts`
 
-## Hot-Zone Source Files (111)
+## Hot-Zone Source Files (115)
 
 - `.github/workflows/ci.yml` (#772)
 - `.github/workflows/harmony-hap.yml` (#756)
@@ -144,6 +148,10 @@
 - `packages/app-core/src/locales/zh-CN.ts` (#794)
 - `packages/app-core/src/locales/zh-TW.ts` (#794)
 - `packages/app-core/src/screens/bot/conversation.tsx` (#794)
+- `packages/app-core/src/screens/bot/ds-bot-settings-screen.tsx` (#881)
+- `packages/app-core/src/screens/bot/ds-bot-settings-styles.ts` (#881)
+- `packages/app-core/src/screens/bot/ds-bot-settings-subpages.tsx` (#881)
+- `packages/app-core/src/screens/bot/editor.tsx` (#881)
 - `packages/app-core/src/screens/bot/styles.ts` (#794)
 - `packages/app-core/src/screens/chat/chat-search.ts` (#858)
 - `packages/app-core/src/screens/chat/messages.tsx` (#794)
@@ -251,12 +259,12 @@
 - #783: [Feature]: Web 端可配置 Enter 发送 / Shift+Enter 换行，并增加 Enter 换行、Ctrl+Enter 换行等选项 [area: ui, enhancement, platform: web]
 - #782: [Feature]: Web 端应显示当前会话运行模式（PTC / 标准等），避免 MCP 上下文占用失控 [area: ui, enhancement, platform: web]
 - #781: [Feature]: 是否考虑引入跨端模型借出 / 借用功能（已在我自己的fork上实现） [area: connection, area: host, area: plugins, enhancement]
-- #769: [Feature]: 远程通信与 Relay 传输系统性优化建议（会话分页增量、优先级队列、二进制压缩协议与多网卡直连治理） [area: connection, area: host, area: server, compatibility, enhancement, performance, platform: android, platform: ios, platform: web]
-- #766: [Bug]: 会话数较多（~1290条）时，Relay 建连并发 4 次全量 session/list 触发背压/断流，导致 Relay 始终无法发送消息（LAN 正常） [area: connection, area: host, area: server, bug, compatibility, performance, platform: android]
 - #758: composer inline/stacked 闸门在 #744 之后仍遗留的问题 [area: ui, bug, platform: android, platform: ios]
 - #752: [Bug]: 测试治理：清理无效与重复测试，补齐 CI 测试入口 [area: ui, bug, enhancement, platform: android, platform: ios]
 - #739: [Bug]: 事件序列模型失效 [area: connection, area: host, area: ui, bug, compatibility, platform: android]
+- #736: [Bug][Android] 回复中的段落/列表项无法跨块选择，只能一段一段复制（RN 选区绑定单个 Text；电脑端正常） [area: ui, bug, enhancement, platform: android, platform: ios]
 - #698: [Bug][Android] 切后台/息屏即断：WebRTC 数据通道被系统冻结，主机侧确认为对端主动关闭（821 次全为 WebRTC data channel closed.） [area: connection, bug, platform: android, status: needs-info]
-- #594: [Bug] musl/aarch64 上原生 wrtc 建 PeerConnection 段错误，直接把 Host 进程带走（0.6.7） [area: connection, area: host, bug, compatibility, status: upstream]
+- #666: [Bug]: DSH Go移动端扫码授权失败 [area: connection, area: host, bug, compatibility, platform: android, status: needs-info]
+- #587: [Bug] Host-side session/message & session/list RPC loses target fields → zod error, while session/read with identical target works [area: host, bug]
 - #119: DS Harness Remote 内测群招募 / Beta Testing Group [announcement]
 - #20: iOS 版本内测招募 / iOS Beta Testing [announcement, platform: ios]
