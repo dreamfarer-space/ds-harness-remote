@@ -59,11 +59,21 @@ test('non-stitch maintenance branch may update .stitch/ and fork workflows', () 
 
 test('forbidden tracked files fail when added/modified but not when deleted', () => {
   const added = evaluatePrGuardrails({
-    allChangedFiles: ['apps/server/data/state.json', 'apps/server/.env', 'packages/plugin/dist/client.js'],
-    addedOrModifiedFiles: ['apps/server/data/state.json', 'apps/server/.env', 'packages/plugin/dist/client.js'],
+    allChangedFiles: [
+      'apps/server/data/state.json',
+      'apps/server/.env',
+      'packages/plugin/dist/client.js',
+      'packages/app-core/src/generated/renderer.ts',
+    ],
+    addedOrModifiedFiles: [
+      'apps/server/data/state.json',
+      'apps/server/.env',
+      'packages/plugin/dist/client.js',
+      'packages/app-core/src/generated/renderer.ts',
+    ],
     headRef: 'fix/leak',
   });
-  assert.equal(added.errors.length, 3);
+  assert.equal(added.errors.length, 4);
 
   const allowedExample = evaluatePrGuardrails({
     allChangedFiles: ['apps/server/.env.example'],
@@ -109,6 +119,14 @@ test('advisory warnings fire for missing plugin dist rebuilds and upstream hot-z
   assert.match(res.warnings[0], /packages\/plugin\/dist\/index\.js/);
   assert.match(res.warnings[1], /packages\/plugin\/dist\/client\.github\.js/);
   assert.match(res.warnings[2], /#779, #770/);
+
+  const localeOnly = evaluatePrGuardrails({
+    allChangedFiles: ['packages/plugin/src/client-locale.ts'],
+    headRef: 'stitch/update-locale',
+  });
+  assert.deepEqual(localeOnly.errors, []);
+  assert.equal(localeOnly.warnings.length, 1);
+  assert.match(localeOnly.warnings[0], /packages\/plugin\/dist\/client\.github\.js/);
 
   const rebuilt = evaluatePrGuardrails({
     allChangedFiles: [

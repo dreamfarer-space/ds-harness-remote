@@ -30,6 +30,7 @@ const FORK_ONLY_EXACT_FILES = new Set([
 const FORBIDDEN_ADDED_PATTERNS = [
   { pattern: /^apps\/server\/data\//, reason: 'self-hosted server runtime data must never be committed' },
   { pattern: /^packages\/plugin\/dist\/client\.js$/, reason: '`packages/plugin/dist/client.js` is git-ignored; only commit `dist/index.js` and `dist/client.github.js`' },
+  { pattern: /^packages\/app-core\/src\/generated\//, reason: '`packages/app-core/src/generated/` contains ephemeral renderer outputs and must never be committed' },
   { pattern: /^artifacts\//, reason: 'temporary verification artifacts must not be committed' },
   { pattern: /^docs\/screenshots\//, reason: 'debug/verification screenshots must not be committed' },
   { pattern: /^(?:apps\/server-web|apps\/web|k8s|terraform)\//, reason: 'forbidden repository scope directory per AGENTS.md' },
@@ -45,6 +46,7 @@ const HOST_BUNDLE_SOURCE_PATTERNS = [
 
 const CLIENT_BUNDLE_SOURCE_PATTERNS = [
   /^packages\/plugin\/src\/client\.ts$/,
+  /^packages\/plugin\/src\/client-locale\.ts$/,
   /^packages\/plugin\/src\/client\/.+\.(?:[cm]?[jt]sx?)$/,
 ];
 
