@@ -2190,7 +2190,43 @@ If a code was sent, recover the original submission without changing it.`,
     claudeVirtualWorkspace: "Claude virtual workspace",
     hermesVirtualWorkspace: "Hermes virtual workspace",
     kimiVirtualWorkspace: "Kimi virtual workspace",
-    codexVirtualSessions: "Sessions"
+    codexVirtualSessions: "Sessions",
+    // model-sharing strings, appended after upstream's last key.
+    modelSharing: "Model sharing",
+    modelSharingHint: "Share locally configured models with other devices. Sharing requires remote control to be enabled.",
+    modelShareBorrowing: "Borrow models",
+    modelShareBorrowingHint: "Borrowed models appear in your model picker.",
+    modelShareEnableLending: "Enable model sharing",
+    modelShareSharedModels: "Shared models",
+    modelShareAddModel: "Add model",
+    modelShareNoGrants: "No local models are available to share.",
+    modelShareNoLocalModels: "No local models are available to share.",
+    modelShareRefresh: "Refresh",
+    modelShareNoSources: "No borrowing sources are configured yet.",
+    modelShareAddGrant: "Add rule",
+    modelShareRemove: "Remove",
+    modelShareAnyDevice: "Any device",
+    modelShareProvider: "Provider",
+    modelShareModels: "Models",
+    modelShareDevice: "Device",
+    modelShareMaxConcurrent: "Max concurrent requests (1-32)",
+    modelShareDisplayName: "Display name",
+    modelShareSaved: "Model sharing settings saved.",
+    modelShareSelectProvider: "Select a provider",
+    modelShareSelectModels: "Select a local model",
+    modelShareBorrowFrom: "Borrow from {name}",
+    modelShareOffline: "offline",
+    modelShareOnline: "online",
+    modelShareNotLoaded: "Model sharing settings are unavailable.",
+    modelShareBorrowStatusOk: "Connected: {count} model(s) available in the picker.",
+    modelShareBorrowStatusDisconnected: "Not connected to Remote: borrowing cannot sync.",
+    modelShareBorrowStatusFailed: "Connection failed: {reason}",
+    modelShareBorrowStatusPeerEmpty: "This device has no shared models available right now.",
+    modelShareEdit: "Edit",
+    modelShareSaveEdit: "Save rule",
+    modelShareSelectModelsHint: "Add a local model to share it.",
+    modelShareClearDraft: "Clear form",
+    modelShareBorrowStatusHostDisabled: "This device is not sharing models. Ask its owner to enable remote control and model sharing, and add a shared model. Then refresh here."
   }, zh = {
     downloadRemoteOriginal: "\u4E0B\u8F7D\u8FDC\u7A0B\u539F\u6587\u4EF6",
     downloadRemoteOriginalFailed: "\u65E0\u6CD5\u4E0B\u8F7D\u8FDC\u7A0B\u539F\u6587\u4EF6\u3002",
@@ -2602,7 +2638,43 @@ DSH Go \u626B\u7801\u6682\u4E0D\u652F\u6301\u591A\u53F0\u8BBE\u5907\u63A7\u5236\
     claudeVirtualWorkspace: "Claude \u5DE5\u4F5C\u533A",
     hermesVirtualWorkspace: "Hermes \u5DE5\u4F5C\u533A",
     kimiVirtualWorkspace: "Kimi \u5DE5\u4F5C\u533A",
-    codexVirtualSessions: "Sessions"
+    codexVirtualSessions: "Sessions",
+    // model-sharing strings, appended after upstream's last key.
+    modelSharing: "\u6A21\u578B\u5171\u4EAB",
+    modelSharingHint: "\u4E0E\u5176\u4ED6\u8BBE\u5907\u5171\u4EAB\u672C\u673A\u6A21\u578B\u3002\u5171\u4EAB\u9700\u8981\u5F00\u542F\u300C\u5141\u8BB8\u63A7\u5236\u672C\u673A\u300D\u3002",
+    modelShareBorrowing: "\u501F\u7528\u6A21\u578B",
+    modelShareBorrowingHint: "\u501F\u5230\u7684\u6A21\u578B\u4F1A\u51FA\u73B0\u5728\u672C\u673A\u7684\u6A21\u578B\u9009\u62E9\u5668\u4E2D\u3002",
+    modelShareEnableLending: "\u542F\u7528\u6A21\u578B\u5171\u4EAB",
+    modelShareSharedModels: "\u5171\u4EAB\u6A21\u578B",
+    modelShareAddModel: "\u6DFB\u52A0\u6A21\u578B",
+    modelShareNoGrants: "\u6CA1\u6709\u53EF\u5171\u4EAB\u7684\u672C\u5730\u6A21\u578B\u3002",
+    modelShareNoLocalModels: "\u6CA1\u6709\u53EF\u5171\u4EAB\u7684\u672C\u5730\u6A21\u578B\u3002",
+    modelShareRefresh: "\u5237\u65B0",
+    modelShareNoSources: "\u8FD8\u6CA1\u6709\u914D\u7F6E\u501F\u7528\u6765\u6E90\u3002",
+    modelShareAddGrant: "\u6DFB\u52A0\u89C4\u5219",
+    modelShareRemove: "\u5220\u9664",
+    modelShareAnyDevice: "\u4EFB\u610F\u8BBE\u5907",
+    modelShareProvider: "\u63D0\u4F9B\u5546",
+    modelShareModels: "\u6A21\u578B",
+    modelShareDevice: "\u8BBE\u5907",
+    modelShareMaxConcurrent: "\u6700\u5927\u5E76\u53D1\u6570\uFF081-32\uFF09",
+    modelShareDisplayName: "\u663E\u793A\u540D\u79F0",
+    modelShareSaved: "\u6A21\u578B\u5171\u4EAB\u8BBE\u7F6E\u5DF2\u4FDD\u5B58\u3002",
+    modelShareSelectProvider: "\u9009\u62E9\u63D0\u4F9B\u5546",
+    modelShareSelectModels: "\u9009\u62E9\u672C\u673A\u6A21\u578B",
+    modelShareBorrowFrom: "\u501F\u7528\u81EA {name}",
+    modelShareOffline: "\u79BB\u7EBF",
+    modelShareOnline: "\u5728\u7EBF",
+    modelShareNotLoaded: "\u6A21\u578B\u5171\u4EAB\u8BBE\u7F6E\u4E0D\u53EF\u7528\u3002",
+    modelShareBorrowStatusOk: "\u5DF2\u8FDE\u63A5\uFF1A{count} \u4E2A\u6A21\u578B\u53EF\u7528\u3002",
+    modelShareBorrowStatusDisconnected: "\u672A\u8FDE\u63A5\u5230\u8FDC\u7A0B\uFF1A\u501F\u7528\u65E0\u6CD5\u540C\u6B65\u3002",
+    modelShareBorrowStatusFailed: "\u8FDE\u63A5\u5931\u8D25\uFF1A{reason}",
+    modelShareBorrowStatusPeerEmpty: "\u8BE5\u8BBE\u5907\u5F53\u524D\u6CA1\u6709\u53EF\u501F\u7528\u7684\u6A21\u578B\u3002",
+    modelShareEdit: "\u7F16\u8F91",
+    modelShareSaveEdit: "\u4FDD\u5B58\u89C4\u5219",
+    modelShareSelectModelsHint: "\u6DFB\u52A0\u672C\u673A\u6A21\u578B\u540E\uFF0C\u5373\u53EF\u4E0E\u5176\u4ED6\u8BBE\u5907\u5171\u4EAB\u3002",
+    modelShareClearDraft: "\u6E05\u7A7A\u8868\u5355",
+    modelShareBorrowStatusHostDisabled: "\u5BF9\u65B9\u5F53\u524D\u672A\u5171\u4EAB\u6A21\u578B\u3002\u8BF7\u5BF9\u65B9\u5F00\u542F\u300C\u5141\u8BB8\u63A7\u5236\u672C\u673A\u300D\u548C\u6A21\u578B\u5171\u4EAB\uFF0C\u5E76\u6DFB\u52A0\u5171\u4EAB\u6A21\u578B\uFF0C\u7136\u540E\u5728\u6B64\u5237\u65B0\u3002"
   }, ru = {
     downloadRemoteOriginal: "\u0421\u043A\u0430\u0447\u0430\u0442\u044C \u0438\u0441\u0445\u043E\u0434\u043D\u044B\u0439 \u0444\u0430\u0439\u043B \u0441 \u0443\u0434\u0430\u043B\u0451\u043D\u043D\u043E\u0433\u043E \u0443\u0441\u0442\u0440\u043E\u0439\u0441\u0442\u0432\u0430",
     downloadRemoteOriginalFailed: "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0441\u043A\u0430\u0447\u0430\u0442\u044C \u0438\u0441\u0445\u043E\u0434\u043D\u044B\u0439 \u0444\u0430\u0439\u043B.",
@@ -3014,7 +3086,43 @@ DSH Go \u626B\u7801\u6682\u4E0D\u652F\u6301\u591A\u53F0\u8BBE\u5907\u63A7\u5236\
     claudeVirtualWorkspace: "\u0412\u0438\u0440\u0442\u0443\u0430\u043B\u044C\u043D\u0430\u044F \u0440\u0430\u0431\u043E\u0447\u0430\u044F \u043E\u0431\u043B\u0430\u0441\u0442\u044C Claude",
     hermesVirtualWorkspace: "\u0412\u0438\u0440\u0442\u0443\u0430\u043B\u044C\u043D\u0430\u044F \u0440\u0430\u0431\u043E\u0447\u0430\u044F \u043E\u0431\u043B\u0430\u0441\u0442\u044C Hermes",
     kimiVirtualWorkspace: "\u0412\u0438\u0440\u0442\u0443\u0430\u043B\u044C\u043D\u0430\u044F \u0440\u0430\u0431\u043E\u0447\u0430\u044F \u043E\u0431\u043B\u0430\u0441\u0442\u044C Kimi",
-    codexVirtualSessions: "\u0421\u0435\u0441\u0441\u0438\u0438"
+    codexVirtualSessions: "\u0421\u0435\u0441\u0441\u0438\u0438",
+    // model-sharing strings, appended after upstream's last key.
+    modelSharing: "\u041E\u0431\u043C\u0435\u043D \u043C\u043E\u0434\u0435\u043B\u044F\u043C\u0438",
+    modelSharingHint: "\u0414\u0435\u043B\u0438\u0442\u0435\u0441\u044C \u043B\u043E\u043A\u0430\u043B\u044C\u043D\u044B\u043C\u0438 \u043C\u043E\u0434\u0435\u043B\u044F\u043C\u0438 \u0441 \u0434\u0440\u0443\u0433\u0438\u043C\u0438 \u0443\u0441\u0442\u0440\u043E\u0439\u0441\u0442\u0432\u0430\u043C\u0438. \u0414\u043B\u044F \u043E\u0431\u0449\u0435\u0433\u043E \u0434\u043E\u0441\u0442\u0443\u043F\u0430 \u043D\u0443\u0436\u043D\u043E \u0432\u043A\u043B\u044E\u0447\u0438\u0442\u044C \u0443\u0434\u0430\u043B\u0451\u043D\u043D\u043E\u0435 \u0443\u043F\u0440\u0430\u0432\u043B\u0435\u043D\u0438\u0435.",
+    modelShareBorrowing: "\u0417\u0430\u0438\u043C\u0441\u0442\u0432\u043E\u0432\u0430\u043D\u0438\u0435 \u043C\u043E\u0434\u0435\u043B\u0435\u0439",
+    modelShareBorrowingHint: "\u041C\u043E\u0434\u0435\u043B\u0438 \u0441 \u0434\u0440\u0443\u0433\u0438\u0445 \u0443\u0441\u0442\u0440\u043E\u0439\u0441\u0442\u0432 \u043F\u043E\u044F\u0432\u044F\u0442\u0441\u044F \u0432 \u0432\u0430\u0448\u0435\u043C \u0432\u044B\u0431\u043E\u0440\u0435 \u043C\u043E\u0434\u0435\u043B\u0435\u0439.",
+    modelShareEnableLending: "\u0412\u043A\u043B\u044E\u0447\u0438\u0442\u044C \u043E\u0431\u0449\u0438\u0439 \u0434\u043E\u0441\u0442\u0443\u043F \u043A \u043C\u043E\u0434\u0435\u043B\u044F\u043C",
+    modelShareSharedModels: "\u041E\u0431\u0449\u0438\u0435 \u043C\u043E\u0434\u0435\u043B\u0438",
+    modelShareAddModel: "\u0414\u043E\u0431\u0430\u0432\u0438\u0442\u044C \u043C\u043E\u0434\u0435\u043B\u044C",
+    modelShareNoGrants: "\u041D\u0435\u0442 \u043B\u043E\u043A\u0430\u043B\u044C\u043D\u044B\u0445 \u043C\u043E\u0434\u0435\u043B\u0435\u0439 \u0434\u043B\u044F \u043E\u0431\u0449\u0435\u0433\u043E \u0434\u043E\u0441\u0442\u0443\u043F\u0430.",
+    modelShareNoLocalModels: "\u041D\u0435\u0442 \u043B\u043E\u043A\u0430\u043B\u044C\u043D\u044B\u0445 \u043C\u043E\u0434\u0435\u043B\u0435\u0439 \u0434\u043B\u044F \u043E\u0431\u0449\u0435\u0433\u043E \u0434\u043E\u0441\u0442\u0443\u043F\u0430.",
+    modelShareRefresh: "\u041E\u0431\u043D\u043E\u0432\u0438\u0442\u044C",
+    modelShareNoSources: "\u0417\u0430\u0438\u043C\u0441\u0442\u0432\u043E\u0432\u0430\u043D\u0438\u0435 \u0435\u0449\u0451 \u043D\u0435 \u043D\u0430\u0441\u0442\u0440\u043E\u0435\u043D\u043E.",
+    modelShareAddGrant: "\u0414\u043E\u0431\u0430\u0432\u0438\u0442\u044C \u043F\u0440\u0430\u0432\u0438\u043B\u043E",
+    modelShareRemove: "\u0423\u0434\u0430\u043B\u0438\u0442\u044C",
+    modelShareAnyDevice: "\u041B\u044E\u0431\u043E\u0435 \u0443\u0441\u0442\u0440\u043E\u0439\u0441\u0442\u0432\u043E",
+    modelShareProvider: "\u041F\u0440\u043E\u0432\u0430\u0439\u0434\u0435\u0440",
+    modelShareModels: "\u041C\u043E\u0434\u0435\u043B\u0438",
+    modelShareDevice: "\u0423\u0441\u0442\u0440\u043E\u0439\u0441\u0442\u0432\u043E",
+    modelShareMaxConcurrent: "\u041C\u0430\u043A\u0441\u0438\u043C\u0443\u043C \u043E\u0434\u043D\u043E\u0432\u0440\u0435\u043C\u0435\u043D\u043D\u044B\u0445 \u0437\u0430\u043F\u0440\u043E\u0441\u043E\u0432 (1-32)",
+    modelShareDisplayName: "\u041E\u0442\u043E\u0431\u0440\u0430\u0436\u0430\u0435\u043C\u043E\u0435 \u0438\u043C\u044F",
+    modelShareSaved: "\u041D\u0430\u0441\u0442\u0440\u043E\u0439\u043A\u0438 \u043E\u0431\u043C\u0435\u043D\u0430 \u043C\u043E\u0434\u0435\u043B\u044F\u043C\u0438 \u0441\u043E\u0445\u0440\u0430\u043D\u0435\u043D\u044B.",
+    modelShareSelectProvider: "\u0412\u044B\u0431\u0435\u0440\u0438\u0442\u0435 \u043F\u0440\u043E\u0432\u0430\u0439\u0434\u0435\u0440\u0430",
+    modelShareSelectModels: "\u0412\u044B\u0431\u0435\u0440\u0438\u0442\u0435 \u043B\u043E\u043A\u0430\u043B\u044C\u043D\u0443\u044E \u043C\u043E\u0434\u0435\u043B\u044C",
+    modelShareBorrowFrom: "\u0417\u0430\u0438\u043C\u0441\u0442\u0432\u043E\u0432\u0430\u0442\u044C \u0438\u0437 {name}",
+    modelShareOffline: "\u043E\u0444\u043B\u0430\u0439\u043D",
+    modelShareOnline: "\u043E\u043D\u043B\u0430\u0439\u043D",
+    modelShareNotLoaded: "\u041D\u0430\u0441\u0442\u0440\u043E\u0439\u043A\u0438 \u043E\u0431\u043C\u0435\u043D\u0430 \u043C\u043E\u0434\u0435\u043B\u044F\u043C\u0438 \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u043D\u044B.",
+    modelShareBorrowStatusOk: "\u041F\u043E\u0434\u043A\u043B\u044E\u0447\u0435\u043D\u043E: \u0434\u043E\u0441\u0442\u0443\u043F\u043D\u043E \u043C\u043E\u0434\u0435\u043B\u0435\u0439 \u2014 {count}.",
+    modelShareBorrowStatusDisconnected: "\u041D\u0435\u0442 \u043F\u043E\u0434\u043A\u043B\u044E\u0447\u0435\u043D\u0438\u044F \u043A Remote: \u0441\u0438\u043D\u0445\u0440\u043E\u043D\u0438\u0437\u0430\u0446\u0438\u044F \u0437\u0430\u0438\u043C\u0441\u0442\u0432\u043E\u0432\u0430\u043D\u0438\u044F \u043D\u0435\u0432\u043E\u0437\u043C\u043E\u0436\u043D\u0430.",
+    modelShareBorrowStatusFailed: "\u041E\u0448\u0438\u0431\u043A\u0430 \u043F\u043E\u0434\u043A\u043B\u044E\u0447\u0435\u043D\u0438\u044F: {reason}",
+    modelShareBorrowStatusPeerEmpty: "\u041D\u0430 \u044D\u0442\u043E\u043C \u0443\u0441\u0442\u0440\u043E\u0439\u0441\u0442\u0432\u0435 \u0441\u0435\u0439\u0447\u0430\u0441 \u043D\u0435\u0442 \u0434\u043E\u0441\u0442\u0443\u043F\u043D\u044B\u0445 \u043E\u0431\u0449\u0438\u0445 \u043C\u043E\u0434\u0435\u043B\u0435\u0439.",
+    modelShareEdit: "\u0418\u0437\u043C\u0435\u043D\u0438\u0442\u044C",
+    modelShareSaveEdit: "\u0421\u043E\u0445\u0440\u0430\u043D\u0438\u0442\u044C \u043F\u0440\u0430\u0432\u0438\u043B\u043E",
+    modelShareSelectModelsHint: "\u0414\u043E\u0431\u0430\u0432\u044C\u0442\u0435 \u043B\u043E\u043A\u0430\u043B\u044C\u043D\u0443\u044E \u043C\u043E\u0434\u0435\u043B\u044C \u0434\u043B\u044F \u043E\u0431\u0449\u0435\u0433\u043E \u0434\u043E\u0441\u0442\u0443\u043F\u0430.",
+    modelShareClearDraft: "\u041E\u0447\u0438\u0441\u0442\u0438\u0442\u044C \u0444\u043E\u0440\u043C\u0443",
+    modelShareBorrowStatusHostDisabled: "\u0423\u0441\u0442\u0440\u043E\u0439\u0441\u0442\u0432\u043E \u043D\u0435 \u0434\u0435\u043B\u0438\u0442\u0441\u044F \u043C\u043E\u0434\u0435\u043B\u044F\u043C\u0438. \u041F\u043E\u043F\u0440\u043E\u0441\u0438\u0442\u0435 \u0432\u043B\u0430\u0434\u0435\u043B\u044C\u0446\u0430 \u0432\u043A\u043B\u044E\u0447\u0438\u0442\u044C \u0443\u0434\u0430\u043B\u0451\u043D\u043D\u043E\u0435 \u0443\u043F\u0440\u0430\u0432\u043B\u0435\u043D\u0438\u0435 \u0438 \u043E\u0431\u0449\u0438\u0439 \u0434\u043E\u0441\u0442\u0443\u043F \u043A \u043C\u043E\u0434\u0435\u043B\u044F\u043C, \u0434\u043E\u0431\u0430\u0432\u0438\u0442\u044C \u043C\u043E\u0434\u0435\u043B\u044C, \u0437\u0430\u0442\u0435\u043C \u043E\u0431\u043D\u043E\u0432\u0438\u0442\u0435 \u0441\u043F\u0438\u0441\u043E\u043A."
   }, uk = {
     downloadRemoteOriginal: "\u0417\u0430\u0432\u0430\u043D\u0442\u0430\u0436\u0438\u0442\u0438 \u043E\u0440\u0438\u0433\u0456\u043D\u0430\u043B \u0456\u0437 \u0432\u0456\u0434\u0434\u0430\u043B\u0435\u043D\u043E\u0433\u043E \u043F\u0440\u0438\u0441\u0442\u0440\u043E\u044E",
     downloadRemoteOriginalFailed: "\u041D\u0435 \u0432\u0434\u0430\u043B\u043E\u0441\u044F \u0437\u0430\u0432\u0430\u043D\u0442\u0430\u0436\u0438\u0442\u0438 \u043E\u0440\u0438\u0433\u0456\u043D\u0430\u043B.",
@@ -3426,7 +3534,43 @@ DSH Go \u626B\u7801\u6682\u4E0D\u652F\u6301\u591A\u53F0\u8BBE\u5907\u63A7\u5236\
     claudeVirtualWorkspace: "\u0412\u0456\u0440\u0442\u0443\u0430\u043B\u044C\u043D\u0438\u0439 \u0440\u043E\u0431\u043E\u0447\u0438\u0439 \u043F\u0440\u043E\u0441\u0442\u0456\u0440 Claude",
     hermesVirtualWorkspace: "\u0412\u0456\u0440\u0442\u0443\u0430\u043B\u044C\u043D\u0438\u0439 \u0440\u043E\u0431\u043E\u0447\u0438\u0439 \u043F\u0440\u043E\u0441\u0442\u0456\u0440 Hermes",
     kimiVirtualWorkspace: "\u0412\u0456\u0440\u0442\u0443\u0430\u043B\u044C\u043D\u0438\u0439 \u0440\u043E\u0431\u043E\u0447\u0438\u0439 \u043F\u0440\u043E\u0441\u0442\u0456\u0440 Kimi",
-    codexVirtualSessions: "\u0421\u0435\u0441\u0456\u0457"
+    codexVirtualSessions: "\u0421\u0435\u0441\u0456\u0457",
+    // model-sharing strings, appended after upstream's last key.
+    modelSharing: "\u041C\u043E\u0434\u0435\u043B\u044C\u043D\u0438\u0439 \u043E\u0431\u043C\u0456\u043D",
+    modelSharingHint: "\u0414\u0456\u043B\u0456\u0442\u044C\u0441\u044F \u043B\u043E\u043A\u0430\u043B\u044C\u043D\u0438\u043C\u0438 \u043C\u043E\u0434\u0435\u043B\u044F\u043C\u0438 \u0437 \u0456\u043D\u0448\u0438\u043C\u0438 \u043F\u0440\u0438\u0441\u0442\u0440\u043E\u044F\u043C\u0438. \u0414\u043B\u044F \u0441\u043F\u0456\u043B\u044C\u043D\u043E\u0433\u043E \u0434\u043E\u0441\u0442\u0443\u043F\u0443 \u043F\u043E\u0442\u0440\u0456\u0431\u043D\u043E \u0432\u0432\u0456\u043C\u043A\u043D\u0443\u0442\u0438 \u0432\u0456\u0434\u0434\u0430\u043B\u0435\u043D\u0435 \u043A\u0435\u0440\u0443\u0432\u0430\u043D\u043D\u044F.",
+    modelShareBorrowing: "\u041F\u043E\u0437\u0438\u0447\u0430\u043D\u043D\u044F \u043C\u043E\u0434\u0435\u043B\u0435\u0439",
+    modelShareBorrowingHint: "\u041C\u043E\u0434\u0435\u043B\u0456 \u0437 \u0456\u043D\u0448\u0438\u0445 \u043F\u0440\u0438\u0441\u0442\u0440\u043E\u0457\u0432 \u0437\u2019\u044F\u0432\u043B\u044F\u0442\u044C\u0441\u044F \u0443 \u0432\u0430\u0448\u043E\u043C\u0443 \u0432\u0438\u0431\u043E\u0440\u0456 \u043C\u043E\u0434\u0435\u043B\u0435\u0439.",
+    modelShareEnableLending: "\u0423\u0432\u0456\u043C\u043A\u043D\u0443\u0442\u0438 \u0441\u043F\u0456\u043B\u044C\u043D\u0438\u0439 \u0434\u043E\u0441\u0442\u0443\u043F \u0434\u043E \u043C\u043E\u0434\u0435\u043B\u0435\u0439",
+    modelShareSharedModels: "\u0421\u043F\u0456\u043B\u044C\u043D\u0456 \u043C\u043E\u0434\u0435\u043B\u0456",
+    modelShareAddModel: "\u0414\u043E\u0434\u0430\u0442\u0438 \u043C\u043E\u0434\u0435\u043B\u044C",
+    modelShareNoGrants: "\u041D\u0435\u043C\u0430\u0454 \u043B\u043E\u043A\u0430\u043B\u044C\u043D\u0438\u0445 \u043C\u043E\u0434\u0435\u043B\u0435\u0439 \u0434\u043B\u044F \u0441\u043F\u0456\u043B\u044C\u043D\u043E\u0433\u043E \u0434\u043E\u0441\u0442\u0443\u043F\u0443.",
+    modelShareNoLocalModels: "\u041D\u0435\u043C\u0430\u0454 \u043B\u043E\u043A\u0430\u043B\u044C\u043D\u0438\u0445 \u043C\u043E\u0434\u0435\u043B\u0435\u0439 \u0434\u043B\u044F \u0441\u043F\u0456\u043B\u044C\u043D\u043E\u0433\u043E \u0434\u043E\u0441\u0442\u0443\u043F\u0443.",
+    modelShareRefresh: "\u041E\u043D\u043E\u0432\u0438\u0442\u0438",
+    modelShareNoSources: "\u041F\u043E\u0437\u0438\u0447\u0430\u043D\u043D\u044F \u0449\u0435 \u043D\u0435 \u043D\u0430\u043B\u0430\u0448\u0442\u043E\u0432\u0430\u043D\u043E.",
+    modelShareAddGrant: "\u0414\u043E\u0434\u0430\u0442\u0438 \u043F\u0440\u0430\u0432\u0438\u043B\u043E",
+    modelShareRemove: "\u0412\u0438\u0434\u0430\u043B\u0438\u0442\u0438",
+    modelShareAnyDevice: "\u0411\u0443\u0434\u044C-\u044F\u043A\u0438\u0439 \u043F\u0440\u0438\u0441\u0442\u0440\u0456\u0439",
+    modelShareProvider: "\u041F\u0440\u043E\u0432\u0430\u0439\u0434\u0435\u0440",
+    modelShareModels: "\u041C\u043E\u0434\u0435\u043B\u0456",
+    modelShareDevice: "\u041F\u0440\u0438\u0441\u0442\u0440\u0456\u0439",
+    modelShareMaxConcurrent: "\u041C\u0430\u043A\u0441\u0438\u043C\u0443\u043C \u043E\u0434\u043D\u043E\u0447\u0430\u0441\u043D\u0438\u0445 \u0437\u0430\u043F\u0438\u0442\u0456\u0432 (1-32)",
+    modelShareDisplayName: "\u041F\u043E\u043A\u0430\u0437\u0430\u043D\u0430 \u043D\u0430\u0437\u0432\u0430",
+    modelShareSaved: "\u041D\u0430\u043B\u0430\u0448\u0442\u0443\u0432\u0430\u043D\u043D\u044F \u043C\u043E\u0434\u0435\u043B\u044C\u043E\u0432\u043E\u0433\u043E \u043E\u0431\u043C\u0456\u043D\u0443 \u0437\u0431\u0435\u0440\u0435\u0436\u0435\u043D\u043E.",
+    modelShareSelectProvider: "\u0412\u0438\u0431\u0435\u0440\u0456\u0442\u044C \u043F\u0440\u043E\u0432\u0430\u0439\u0434\u0435\u0440\u0430",
+    modelShareSelectModels: "\u0412\u0438\u0431\u0435\u0440\u0456\u0442\u044C \u043B\u043E\u043A\u0430\u043B\u044C\u043D\u0443 \u043C\u043E\u0434\u0435\u043B\u044C",
+    modelShareBorrowFrom: "\u041F\u043E\u0437\u0438\u0447\u0430\u0442\u0438 \u0437 {name}",
+    modelShareOffline: "\u043E\u0444\u043B\u0430\u0439\u043D",
+    modelShareOnline: "\u043E\u043D\u043B\u0430\u0439\u043D",
+    modelShareNotLoaded: "\u041D\u0430\u043B\u0430\u0448\u0442\u0443\u0432\u0430\u043D\u043D\u044F \u043C\u043E\u0434\u0435\u043B\u044C\u043E\u0432\u043E\u0433\u043E \u043E\u0431\u043C\u0456\u043D\u0443 \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u043D\u0456.",
+    modelShareBorrowStatusOk: "\u041F\u0456\u0434\u043A\u043B\u044E\u0447\u0435\u043D\u043E: \u0434\u043E\u0441\u0442\u0443\u043F\u043D\u043E \u043C\u043E\u0434\u0435\u043B\u0435\u0439 \u2014 {count}.",
+    modelShareBorrowStatusDisconnected: "\u041D\u0435\u043C\u0430\u0454 \u043F\u0456\u0434\u043A\u043B\u044E\u0447\u0435\u043D\u043D\u044F \u0434\u043E Remote: \u0441\u0438\u043D\u0445\u0440\u043E\u043D\u0456\u0437\u0430\u0446\u0456\u044F \u043F\u043E\u0437\u0438\u0447\u0430\u043D\u043D\u044F \u043D\u0435\u043C\u043E\u0436\u043B\u0438\u0432\u0430.",
+    modelShareBorrowStatusFailed: "\u041F\u043E\u043C\u0438\u043B\u043A\u0430 \u043F\u0456\u0434\u043A\u043B\u044E\u0447\u0435\u043D\u043D\u044F: {reason}",
+    modelShareBorrowStatusPeerEmpty: "\u041D\u0430 \u0446\u044C\u043E\u043C\u0443 \u043F\u0440\u0438\u0441\u0442\u0440\u043E\u0457 \u0437\u0430\u0440\u0430\u0437 \u043D\u0435\u043C\u0430\u0454 \u0434\u043E\u0441\u0442\u0443\u043F\u043D\u0438\u0445 \u0441\u043F\u0456\u043B\u044C\u043D\u0438\u0445 \u043C\u043E\u0434\u0435\u043B\u0435\u0439.",
+    modelShareEdit: "\u0420\u0435\u0434\u0430\u0433\u0443\u0432\u0430\u0442\u0438",
+    modelShareSaveEdit: "\u0417\u0431\u0435\u0440\u0435\u0433\u0442\u0438 \u043F\u0440\u0430\u0432\u0438\u043B\u043E",
+    modelShareSelectModelsHint: "\u0414\u043E\u0434\u0430\u0439\u0442\u0435 \u043B\u043E\u043A\u0430\u043B\u044C\u043D\u0443 \u043C\u043E\u0434\u0435\u043B\u044C \u0434\u043B\u044F \u0441\u043F\u0456\u043B\u044C\u043D\u043E\u0433\u043E \u0434\u043E\u0441\u0442\u0443\u043F\u0443.",
+    modelShareClearDraft: "\u041E\u0447\u0438\u0441\u0442\u0438\u0442\u0438 \u0444\u043E\u0440\u043C\u0443",
+    modelShareBorrowStatusHostDisabled: "\u041F\u0440\u0438\u0441\u0442\u0440\u0456\u0439 \u043D\u0435 \u0434\u0456\u043B\u0438\u0442\u044C\u0441\u044F \u043C\u043E\u0434\u0435\u043B\u044F\u043C\u0438. \u041F\u043E\u043F\u0440\u043E\u0441\u0456\u0442\u044C \u0432\u043B\u0430\u0441\u043D\u0438\u043A\u0430 \u0432\u0432\u0456\u043C\u043A\u043D\u0443\u0442\u0438 \u0432\u0456\u0434\u0434\u0430\u043B\u0435\u043D\u0435 \u043A\u0435\u0440\u0443\u0432\u0430\u043D\u043D\u044F \u0439 \u0441\u043F\u0456\u043B\u044C\u043D\u0438\u0439 \u0434\u043E\u0441\u0442\u0443\u043F \u0434\u043E \u043C\u043E\u0434\u0435\u043B\u0435\u0439, \u0434\u043E\u0434\u0430\u0442\u0438 \u043C\u043E\u0434\u0435\u043B\u044C, \u0430 \u043F\u043E\u0442\u0456\u043C \u043E\u043D\u043E\u0432\u0456\u0442\u044C \u0441\u043F\u0438\u0441\u043E\u043A."
   };
 
   // packages/plugin/src/client/header.ts
@@ -4347,6 +4491,340 @@ DSH Go \u626B\u7801\u6682\u4E0D\u652F\u6301\u591A\u53F0\u8BBE\u5907\u63A7\u5236\
     };
   }
 
+  // packages/plugin/src/client/model-sharing.ts
+  init_page_globals();
+  var ROUTE_SEPARATOR = "::";
+  function Chevron(React) {
+    return React.createElement("svg", {
+      width: 12,
+      height: 12,
+      viewBox: "0 0 16 16",
+      "aria-hidden": !0,
+      className: "dshRemoteAcpChevron"
+    }, React.createElement("path", {
+      d: "M4 6l4 4 4-4",
+      fill: "none",
+      stroke: "currentColor",
+      strokeWidth: 1.75,
+      strokeLinecap: "round",
+      strokeLinejoin: "round"
+    }));
+  }
+  function createModelSharingSection(React) {
+    return function(props) {
+      let { control, t, available = !0 } = props, [view, setView] = React.useState(void 0), [selectedModel, setSelectedModel] = React.useState(""), [busy, setBusy] = React.useState(!1), [error, setError] = React.useState(void 0), [notice, setNotice] = React.useState(void 0), [concurrencyDraft, setConcurrencyDraft] = React.useState(void 0), [nameDrafts, setNameDrafts] = React.useState({}), viewRef = React.useRef(void 0), queueRef = React.useRef(Promise.resolve()), applyView = (next) => {
+        viewRef.current = next, setView(next), setConcurrencyDraft(void 0), setNameDrafts({});
+      }, load = React.useCallback(async () => {
+        setError(void 0);
+        try {
+          applyView(await control("modelshare.get"));
+        } catch (reason) {
+          setError(messageOf(reason, t));
+        }
+      }, [control, t]);
+      React.useEffect(() => {
+        load();
+      }, [load]);
+      let enqueue = React.useCallback((mutate) => {
+        let current = viewRef.current;
+        if (current === void 0 || !current.writable || !available) return;
+        setBusy(!0), setNotice(void 0), setError(void 0), queueRef.current = queueRef.current.then(async () => {
+          try {
+            let expected = viewRef.current?.store ?? current.store, next = mutate(expected), result = await control("modelshare.set", { store: next, expected });
+            applyView(result), setNotice(t("modelShareSaved"));
+          } catch (reason) {
+            setError(messageOf(reason, t));
+          }
+        });
+        let pending = queueRef.current;
+        pending.then(() => {
+          queueRef.current === pending && setBusy(!1);
+        });
+      }, [available, control, t]), patchHost = (changes) => {
+        enqueue((current) => ({ ...current, host: { ...current.host, ...changes } }));
+      }, patchSources = (sources) => {
+        enqueue((current) => ({ ...current, borrower: { ...current.borrower, sources } }));
+      }, label = (device) => `${device.name}${device.online ? ` \xB7 ${t("modelShareOnline")}` : device.known ? ` \xB7 ${t("modelShareOffline")}` : ""}`, borrowStatus = (deviceId, source) => {
+        if (view === void 0 || source?.enabled !== !0) return;
+        let diagnostics = view.borrowerDiagnostics;
+        if (diagnostics.syncAvailable !== !0)
+          return { cls: " isFailed", text: t("modelShareBorrowStatusDisconnected") };
+        let entry = diagnostics.sources.find((item) => item.hostId === deviceId);
+        if (entry !== void 0)
+          switch (entry.outcome) {
+            case "registered":
+              return { cls: "", text: t("modelShareBorrowStatusOk", { count: entry.modelCount }) };
+            case "host-disabled":
+              return { cls: " isFailed", text: t("modelShareBorrowStatusHostDisabled") };
+            case "no-models":
+              return { cls: " isFailed", text: t("modelShareBorrowStatusPeerEmpty") };
+            case "failed":
+              return { cls: " isFailed", text: t("modelShareBorrowStatusFailed", { reason: entry.error ?? "" }) };
+            default:
+              return;
+          }
+      };
+      if (view === void 0)
+        return React.createElement(
+          "div",
+          { className: "dshRemoteAuthorizationSetting dshRemoteModelShareSetting" },
+          React.createElement(
+            "div",
+            null,
+            React.createElement("strong", null, t("modelSharing")),
+            React.createElement("p", null, error ?? t("modelShareNotLoaded"))
+          )
+        );
+      let { host, borrower } = view.store, disabled = busy || !view.writable || !available, localModels = new Map(view.localProviders.flatMap((provider) => provider.models.map((model) => [
+        `${provider.id}${ROUTE_SEPARATOR}${model.id}`,
+        { name: model.name ?? model.id, provider: provider.name ?? provider.id }
+      ]))), sharedRoutes = new Set(host.models), availableModels = [...localModels].filter(([route]) => !sharedRoutes.has(route)), selection = localModels.has(selectedModel) && !sharedRoutes.has(selectedModel) ? selectedModel : "", changeSharedModels = (route, add) => {
+        enqueue((current) => {
+          let models = new Set(current.host.models);
+          return add ? models.add(route) : models.delete(route), { ...current, host: { ...current.host, models: [...models] } };
+        });
+      }, renameShared = (route, raw) => {
+        let trimmed = raw.trim();
+        (viewRef.current?.store.host.modelNames[route] ?? "") !== trimmed && enqueue((current) => {
+          let modelNames = { ...current.host.modelNames };
+          return trimmed === "" ? delete modelNames[route] : modelNames[route] = trimmed, { ...current, host: { ...current.host, modelNames } };
+        });
+      }, lendingRows = React.createElement(
+        "div",
+        { className: "dshRemoteAcpList" },
+        React.createElement(
+          "div",
+          { className: "dshRemoteAcpRow" },
+          React.createElement(
+            "label",
+            { className: "dshRemoteModelShareSwitch" },
+            React.createElement("strong", { className: "dshRemoteAcpName" }, t("modelShareEnableLending")),
+            React.createElement("input", {
+              type: "checkbox",
+              role: "switch",
+              className: "dshRemoteSwitch",
+              checked: host.enabled ?? !0,
+              disabled,
+              onChange: (event) => patchHost({ enabled: event.target.checked })
+            })
+          )
+        ),
+        React.createElement(
+          "div",
+          { className: "dshRemoteAcpRow" },
+          React.createElement("strong", { className: "dshRemoteAcpName" }, t("modelShareSharedModels")),
+          host.models.length === 0 ? React.createElement("p", { className: "dshRemoteAcpDiag" }, t("modelShareSelectModelsHint")) : React.createElement(
+            "ul",
+            { className: "dshRemoteModelShareList", "aria-label": t("modelShareSharedModels") },
+            ...host.models.map((route) => {
+              let name = localModels.get(route)?.name ?? route;
+              return React.createElement(
+                "li",
+                { key: route, className: "dshRemoteModelShareRow" },
+                React.createElement("span", { title: route }, name),
+                React.createElement("input", {
+                  type: "text",
+                  value: nameDrafts[route] ?? host.modelNames[route] ?? "",
+                  placeholder: t("modelShareDisplayName"),
+                  disabled,
+                  maxLength: 256,
+                  "aria-label": `${t("modelShareDisplayName")} \xB7 ${name}`,
+                  onChange: (event) => {
+                    let value = event.target.value;
+                    setNameDrafts((current) => ({ ...current, [route]: value }));
+                  },
+                  onBlur: (event) => {
+                    let value = event.target.value;
+                    setNameDrafts((current) => {
+                      let next = { ...current };
+                      return delete next[route], next;
+                    }), renameShared(route, value);
+                  }
+                }),
+                React.createElement("button", {
+                  type: "button",
+                  className: "dshRemoteAcpRemoveBtn",
+                  disabled,
+                  "aria-label": `${t("modelShareRemove")} \xB7 ${name}`,
+                  onClick: () => changeSharedModels(route, !1)
+                }, t("modelShareRemove"))
+              );
+            })
+          ),
+          availableModels.length === 0 ? localModels.size === 0 ? React.createElement("p", { className: "dshRemoteAcpDiag" }, t("modelShareNoLocalModels")) : null : React.createElement(
+            "div",
+            { className: "dshRemoteAcpAddInputs dshRemoteModelShareAdd" },
+            React.createElement(
+              "select",
+              {
+                value: selection,
+                disabled,
+                "aria-label": t("modelShareSelectModels"),
+                onChange: (event) => setSelectedModel(event.target.value)
+              },
+              React.createElement("option", { value: "" }, t("modelShareSelectModels")),
+              ...availableModels.map(([route, model]) => React.createElement("option", { key: route, value: route }, `${model.name} \xB7 ${model.provider}`))
+            ),
+            React.createElement("button", {
+              type: "button",
+              disabled: disabled || selection === "",
+              onClick: () => {
+                changeSharedModels(selection, !0), setSelectedModel("");
+              }
+            }, t("modelShareAddModel"))
+          )
+        ),
+        React.createElement(
+          "div",
+          { className: "dshRemoteAcpRow" },
+          React.createElement(
+            "div",
+            { className: "dshRemoteAcpRowMain" },
+            React.createElement(
+              "div",
+              { className: "dshRemoteAcpRowInfo" },
+              React.createElement("strong", { className: "dshRemoteAcpName" }, t("modelShareMaxConcurrent"))
+            ),
+            React.createElement(
+              "div",
+              { className: "dshRemoteAcpRowActions" },
+              React.createElement("input", {
+                type: "number",
+                min: 1,
+                max: 32,
+                // Local draft so typing does not persist every keystroke.
+                value: concurrencyDraft ?? String(host.maxConcurrent),
+                disabled,
+                "aria-label": t("modelShareMaxConcurrent"),
+                onChange: (event) => setConcurrencyDraft(event.target.value),
+                onBlur: (event) => {
+                  let raw = Number(event.target.value), clamped = Math.min(32, Math.max(1, Number.isFinite(raw) ? Math.trunc(raw) : 1));
+                  setConcurrencyDraft(void 0), clamped !== host.maxConcurrent && patchHost({ maxConcurrent: clamped });
+                }
+              })
+            )
+          )
+        )
+      ), refreshSources = () => {
+        control("modelshare.resync").then((next) => applyView(next)).catch((reason) => setError(messageOf(reason, t)));
+      }, borrowingRows = React.createElement(
+        "div",
+        { className: "dshRemoteAcpList" },
+        ...view.peers.map((device) => {
+          let source = borrower.sources[device.deviceId], status = borrowStatus(device.deviceId, source);
+          return React.createElement(
+            "div",
+            {
+              key: `borrow-${device.deviceId}`,
+              className: "dshRemoteAcpRow"
+            },
+            React.createElement(
+              "div",
+              { className: "dshRemoteAcpRowMain" },
+              React.createElement(
+                "div",
+                { className: "dshRemoteAcpRowInfo" },
+                // The status line already carries the device name, so a
+                // "borrowed from …" caption would only repeat it.
+                React.createElement("strong", { className: "dshRemoteAcpName" }, label(device))
+              ),
+              React.createElement(
+                "div",
+                { className: "dshRemoteAcpRowActions" },
+                source?.enabled === !0 ? React.createElement("button", {
+                  type: "button",
+                  className: "dshRemoteAcpActionBtn",
+                  disabled,
+                  "aria-label": `${t("modelShareRefresh")}: ${label(device)}`,
+                  onClick: refreshSources
+                }, t("modelShareRefresh")) : null,
+                React.createElement("input", {
+                  type: "checkbox",
+                  role: "switch",
+                  className: "dshRemoteSwitch",
+                  checked: source?.enabled ?? !1,
+                  "aria-checked": source?.enabled ?? !1,
+                  disabled,
+                  "aria-label": `${t("modelShareBorrowFrom", { name: label(device) })}`,
+                  onChange: () => {
+                    let sources = { ...borrower.sources };
+                    sources[device.deviceId] = {
+                      enabled: !(source?.enabled ?? !1),
+                      // Always the freshly resolved name: the cached one exists
+                      // only so an offline device still has a label, and carrying
+                      // it forward here is what used to pin a stale name in place.
+                      hostName: device.name
+                    }, patchSources(sources);
+                  }
+                })
+              )
+            ),
+            status !== void 0 ? React.createElement("p", {
+              className: `dshRemoteAcpDiag${status.cls}`,
+              role: status.cls === "" ? "status" : "alert"
+            }, status.text) : null
+          );
+        }),
+        view.peers.length === 0 ? React.createElement("p", { className: "dshRemoteAcpDiag" }, t("modelShareNoSources")) : null
+      );
+      return React.createElement(
+        "div",
+        { className: "dshRemoteModelShareSections" },
+        React.createElement(
+          "details",
+          { className: "dshRemoteAuthorizationSetting dshRemoteAcpSetting" },
+          React.createElement(
+            "summary",
+            null,
+            React.createElement(
+              "div",
+              { className: "dshRemoteAcpSummaryText" },
+              React.createElement("strong", null, t("modelSharing")),
+              React.createElement("p", null, t("modelSharingHint"))
+            ),
+            React.createElement(
+              "span",
+              { className: "dshRemoteAcpSummaryMeta" },
+              Chevron(React)
+            )
+          ),
+          lendingRows
+        ),
+        React.createElement(
+          "details",
+          { className: "dshRemoteAuthorizationSetting dshRemoteAcpSetting" },
+          React.createElement(
+            "summary",
+            null,
+            React.createElement(
+              "div",
+              { className: "dshRemoteAcpSummaryText" },
+              React.createElement("strong", null, t("modelShareBorrowing")),
+              React.createElement("p", null, t("modelShareBorrowingHint"))
+            ),
+            React.createElement(
+              "span",
+              { className: "dshRemoteAcpSummaryMeta" },
+              React.createElement(
+                "span",
+                { className: "dshRemoteAcpCountText" },
+                String(Object.values(borrower.sources).filter((source) => source.enabled).length)
+              ),
+              Chevron(React)
+            )
+          ),
+          borrowingRows
+        ),
+        error !== void 0 ? React.createElement("p", { className: "dshRemoteError", role: "alert" }, error) : null,
+        notice !== void 0 ? React.createElement("p", {
+          className: "dshRemoteNotice",
+          role: "status",
+          "aria-live": "polite"
+        }, notice) : null
+      );
+    };
+  }
+
   // packages/plugin/src/client/settings.ts
   var import_qrcode2 = __toESM(require_browser(), 1);
   var sidebarEntryChoices = [
@@ -4363,7 +4841,7 @@ DSH Go \u626B\u7801\u6682\u4E0D\u652F\u6301\u591A\u53F0\u8BBE\u5907\u63A7\u5236\
     kimi: "Kimi"
   }, BUILTIN_ACP_SCAN_ONLY = /* @__PURE__ */ new Set(["cursor", "antigravity", "hermes", "kimi"]);
   function createRemotePluginOptions(React) {
-    let ServerNotice = createServerNotice(React), HostPairingPanel = createHostPairingPanel(React);
+    let ServerNotice = createServerNotice(React), HostPairingPanel = createHostPairingPanel(React), ModelSharingSection = createModelSharingSection(React);
     function RemotePluginOptions(props) {
       let { t } = props, subscribeStatus = typeof props.statusFeed?.subscribe == "function" ? props.statusFeed.subscribe : () => () => {
       }, getStatusSnapshot = typeof props.statusFeed?.getSnapshot == "function" ? props.statusFeed.getSnapshot : () => {
@@ -5473,6 +5951,11 @@ DSH Go \u626B\u7801\u6682\u4E0D\u652F\u6301\u591A\u53F0\u8BBE\u5907\u63A7\u5236\
             sidebarEntrySetting,
             resetIdentitySetting,
             acpSetting,
+            React.createElement(ModelSharingSection, {
+              control: props.control,
+              t,
+              available: writable
+            }),
             React.createElement(
               "div",
               { className: "dshRemoteAuthorizationSetting" },
@@ -5564,6 +6047,11 @@ DSH Go \u626B\u7801\u6682\u4E0D\u652F\u6301\u591A\u53F0\u8BBE\u5907\u63A7\u5236\
             sidebarEntrySetting,
             resetIdentitySetting,
             acpSetting,
+            React.createElement(ModelSharingSection, {
+              control: props.control,
+              t,
+              available: writable
+            }),
             React.createElement(
               "div",
               { className: "dshRemoteSettingsSignIn" },
@@ -5676,7 +6164,11 @@ DSH Go \u626B\u7801\u6682\u4E0D\u652F\u6301\u591A\u53F0\u8BBE\u5907\u63A7\u5236\
       ".dshRemoteAcpList{display:flex;flex-direction:column;margin-top:10px;padding-left:16px;border-top:1px solid var(--dsw-alias-border-l3)}.dshRemoteAcpRow{display:flex;flex-direction:column;gap:4px;padding:10px 0}.dshRemoteAcpRow+.dshRemoteAcpRow{border-top:1px solid var(--dsw-alias-border-l3)}.dshRemoteAcpRowMain{display:grid;grid-template-columns:minmax(0,1fr) auto 38px;align-items:center;column-gap:16px;min-width:0}.dshRemoteAcpRowInfo{display:flex;align-items:center;gap:12px;min-width:0}.dshRemoteAcpName{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:500;line-height:1.45;color:var(--dsw-alias-label-primary)}",
       '.dshRemoteAcpStatus{display:inline-flex;align-items:center;gap:6px;min-width:0;font-size:12px;font-weight:400;line-height:1.45;color:var(--dsw-alias-label-tertiary);white-space:nowrap}.dshRemoteAcpStatus::before{content:"";width:5px;height:5px;border-radius:50%;background:var(--dsw-alias-label-dimmed);flex:0 0 auto}.dshRemoteAcpStatus.isPassed{color:var(--dsw-alias-label-secondary)}.dshRemoteAcpStatus.isPassed::before{background:var(--dsw-alias-state-success-primary)}.dshRemoteAcpStatus.isFailed{color:var(--dsw-alias-state-danger-primary)}.dshRemoteAcpStatus.isFailed::before{background:var(--dsw-alias-state-danger-primary)}.dshRemoteAcpStatus.isChecking{color:var(--dsw-alias-label-secondary)}.dshRemoteAcpStatus.isChecking::before{background:var(--dsw-alias-brand-primary)}',
       ".dshRemoteAcpRowActions{display:inline-flex;align-items:center;justify-content:flex-end;gap:4px;justify-self:end}.dshRemoteAcpActionBtn,.dshRemoteAcpRemoveBtn,.dshRemoteAcpAddTrigger{appearance:none;box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:5px;height:28px;padding:0 8px;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;font-weight:500;line-height:1;white-space:nowrap;cursor:pointer;transition:color .14s,background .14s}.dshRemoteAcpActionBtn:hover:not(:disabled){color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-hover)}.dshRemoteAcpActionBtn.isConfigure{color:var(--dsw-alias-brand-primary)}.dshRemoteAcpActionBtn.isConfigure:hover:not(:disabled){color:var(--dsw-alias-brand-primary);background:color-mix(in srgb,var(--dsw-alias-brand-primary) 10%,transparent)}.dshRemoteAcpActionBtn:disabled,.dshRemoteAcpRemoveBtn:disabled,.dshRemoteAcpAddTrigger:disabled{opacity:.45;cursor:default}.dshRemoteAcpRemoveBtn{color:var(--dsw-alias-label-tertiary)}.dshRemoteAcpRemoveBtn:hover:not(:disabled){color:var(--dsw-alias-state-danger-primary);background:color-mix(in srgb,var(--dsw-alias-state-danger-primary) 10%,transparent)}",
+      // the settings section reuses the ACP row classes;
+      // this selector only adds the select / number controls it introduces.
+      ".dshRemoteAcpAddInputs select,.dshRemoteAcpRowActions input[type=number]{box-sizing:border-box;min-width:0;height:32px;border:1px solid var(--dsw-alias-border-l2);border-radius:7px;background:var(--dsw-alias-bg-layer-3);color:var(--dsw-alias-label-primary);padding:0 10px;font:inherit;font-size:12px}.dshRemoteAcpAddInputs select:focus-visible,.dshRemoteAcpRowActions input[type=number]:focus-visible{border-color:var(--dsw-alias-brand-primary);outline:none}.dshRemoteAcpRowActions input[type=number]{width:72px;text-align:center}",
       ".dshRemoteAcpDiag{margin:0;font-size:12px;line-height:1.45;color:var(--dsw-alias-label-tertiary);overflow-wrap:anywhere}.dshRemoteAcpAddTrigger{margin-top:6px;margin-left:8px;align-self:flex-start;color:var(--dsw-alias-label-tertiary)}.dshRemoteAcpAddTrigger:hover:not(:disabled){color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-hover)}.dshRemoteAcpAddForm{margin-top:8px;padding:12px 0 2px 16px;border-top:1px solid var(--dsw-alias-border-l3)}.dshRemoteAcpAddInputs{display:grid;grid-template-columns:minmax(90px,.85fr) minmax(130px,1.15fr) minmax(90px,.9fr) auto auto;gap:8px;align-items:center}.dshRemoteAcpAddInputs input{box-sizing:border-box;width:100%;min-width:0;height:32px;border:1px solid var(--dsw-alias-border-l2);border-radius:7px;background:var(--dsw-alias-bg-layer-3);color:var(--dsw-alias-label-primary);padding:0 10px;font:inherit;font-size:12px}.dshRemoteAcpAddInputs input:focus-visible{border-color:var(--dsw-alias-brand-primary);outline:none}.dshRemoteAcpAddInputs button{box-sizing:border-box;height:32px;border:1px solid var(--dsw-alias-border-l2);border-radius:7px;background:transparent;color:var(--dsw-alias-label-primary);padding:0 12px;cursor:pointer;font:inherit;font-size:12px;font-weight:500;white-space:nowrap;transition:border-color .15s,background .15s}.dshRemoteAcpAddInputs button.isGhost{border-color:transparent;color:var(--dsw-alias-label-tertiary)}.dshRemoteAcpAddInputs button:hover:not(:disabled){border-color:var(--dsw-alias-label-dimmed);background:var(--dsw-alias-interactive-bg-hover)}.dshRemoteAcpAddInputs button.isGhost:hover:not(:disabled){border-color:transparent;color:var(--dsw-alias-label-primary)}.dshRemoteAcpAddInputs button:disabled{opacity:.45;cursor:default}@media(prefers-reduced-motion:reduce){.dshRemoteAcpChevron{transition:none}}",
+      ".dshRemoteModelShareSwitch{display:flex;align-items:center;justify-content:space-between;gap:8px}.dshRemoteModelShareAdd{grid-template-columns:minmax(0,1fr) auto}.dshRemoteModelShareList{display:grid;gap:8px;padding:0;margin:4px 0;list-style:none}.dshRemoteModelShareRow{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;align-items:center;gap:8px;font-size:13px}.dshRemoteModelShareRow>span{overflow-wrap:anywhere}.dshRemoteModelShareRow input{box-sizing:border-box;min-width:0;width:100%;height:32px;border:1px solid var(--dsw-alias-border-l2);border-radius:7px;background:var(--dsw-alias-bg-layer-3);color:var(--dsw-alias-label-primary);padding:0 8px;font:inherit}.dshRemoteModelShareRow input::placeholder{color:var(--dsw-alias-label-secondary)}@media(max-width:460px){.dshRemoteModelShareRow{grid-template-columns:minmax(0,1fr) auto}.dshRemoteModelShareRow>span{grid-column:1/-1}}",
       ".dshRemoteCancelWorkspace{min-height:36px;border:0;background:transparent;color:var(--dsw-alias-label-secondary);padding:6px 0;cursor:pointer}.dshRemoteCancelWorkspace:hover:not(:disabled){color:var(--dsw-alias-label-primary);text-decoration:underline}.dshRemoteCancelWorkspace:disabled{opacity:.5;cursor:default}",
       ".dshRemoteHostLoading{display:flex;align-items:center;justify-content:center;gap:8px;position:absolute;left:50%;transform:translateX(-50%);white-space:nowrap;color:var(--dsw-alias-label-secondary)}",
       '.dshRemoteHostList{display:flex;flex-direction:column;border-top:1px solid var(--dsw-alias-border-l2);max-height:296px;overflow-y:auto;overscroll-behavior:contain;scrollbar-gutter:stable}.dshRemoteHostList.isCollapsed{max-height:none;overflow-y:visible}.dshRemoteHostList>button{min-height:58px;flex:0 0 auto;display:flex;align-items:center;justify-content:space-between;gap:16px;text-align:left;border:0;border-bottom:1px solid var(--dsw-alias-border-l2);background:transparent;padding:10px 20px 10px 4px;cursor:pointer}.dshRemoteHostList>button:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}.dshRemoteHostList>button:disabled{opacity:.5;cursor:default}.dshRemoteHostList>button[aria-current="true"]{background:var(--dsw-alias-interactive-bg-hover)}.dshRemoteHostList>button>span{min-width:0;display:flex;flex-direction:column;gap:3px}.dshRemoteHostList>button strong{font-size:14px;font-weight:500}.dshRemoteHostList small{color:var(--dsw-alias-label-secondary);font-size:12px}',
@@ -8033,8 +8525,18 @@ DSH Go \u626B\u7801\u6682\u4E0D\u652F\u6301\u591A\u53F0\u8BBE\u5907\u63A7\u5236\
     });
   }
 
+  // packages/plugin/src/dsh-web-page.ts
+  init_page_globals();
+  var hostcPageCookie = "__Host-dsh-remote-hostc-page=1";
+
   // packages/plugin/src/client.ts
-  var clientModuleId = "ds-harness-remote", controlRouteBackoffStepsMs = [1e3, 2e3, 5e3, 1e4, 3e4], isHostcTunnel = /\.(?:hostc|tun|tun-test)\.4ba\.io\.?$/.test(page.location?.hostname ?? ""), originalPluginFetch = page.fetch, lanOrigin = page.location?.protocol === "http:" && /^(?:[\d.]+|\[[0-9a-f:]+\])$/i.test(page.location.hostname), verifiedLanOrigin = !1, readyPluginSessions, pluginSessions = new Promise((resolve) => {
+  var clientModuleId = "ds-harness-remote", controlRouteBackoffStepsMs = [1e3, 2e3, 5e3, 1e4, 3e4], isHostcTunnel = (() => {
+    try {
+      return pageDocument.cookie.split(";").some((cookie) => cookie.trim() === hostcPageCookie);
+    } catch {
+      return !1;
+    }
+  })(), originalPluginFetch = page.fetch, lanOrigin = page.location?.protocol === "http:" && /^(?:[\d.]+|\[[0-9a-f:]+\])$/i.test(page.location.hostname), verifiedLanOrigin = !1, readyPluginSessions, pluginSessions = new Promise((resolve) => {
     readyPluginSessions = resolve;
   }), pluginRouteFetch = !isHostcTunnel && typeof originalPluginFetch == "function" && typeof pageDocument < "u" ? createPluginRouteFetch(originalPluginFetch.bind(page), pageDocument.baseURI, {
     beforeResponse: createPluginRouteCatalogGuard(() => pluginSessions),
@@ -8399,7 +8901,7 @@ DSH Go \u626B\u7801\u6682\u4E0D\u652F\u6301\u591A\u53F0\u8BBE\u5907\u63A7\u5236\
             let dismiss = () => {
               setDismissed(!0);
               try {
-                pageDocument.cookie = `${dismissedCookie}; Domain=4ba.io; Path=/; Max-Age=${dismissalSeconds}; Secure; SameSite=Strict`;
+                pageDocument.cookie = `${dismissedCookie}; Path=/; Max-Age=${dismissalSeconds}; Secure; SameSite=Strict`;
               } catch {
               }
               try {
@@ -8425,7 +8927,7 @@ DSH Go \u626B\u7801\u6682\u4E0D\u652F\u6301\u591A\u53F0\u8BBE\u5907\u63A7\u5236\
             ));
           };
           var WebFooter = WebFooter2;
-          let linkProps = { target: "_blank", rel: "noopener noreferrer" }, dismissedKey = "ds-harness-remote.web-footer.dismissed", dismissedCookie = "__Secure-dsh-remote-web-footer-dismissed=1", dismissalSeconds = 4320 * 60;
+          let linkProps = { target: "_blank", rel: "noopener noreferrer" }, dismissedKey = "ds-harness-remote.web-footer.dismissed", dismissedCookie = "__Host-dsh-remote-web-footer-dismissed=1", dismissalSeconds = 4320 * 60;
           ctx.slots.inject("shell.overlay", () => ctx.slots.register({
             name: "shell.overlay",
             id: "ds-harness-remote-web-footer"
