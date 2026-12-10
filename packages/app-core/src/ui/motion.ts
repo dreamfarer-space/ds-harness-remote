@@ -122,6 +122,56 @@ export function finishSheetExit(phase: SheetPhase, waitForNativeDismiss = false)
 }
 
 /**
+ * Three-phase lifecycle for native `Modal`-backed popovers and context menus:
+ * `open` while presented, `dismissing` while waiting for iOS UIKit `onDismiss`
+ * before unmounting, and `unmounted` when settled.
+ */
+export type ModalDismissPhase = 'unmounted' | 'open' | 'dismissing'
+
+/**
+ * Pure phase transition for `useNativeModalDismiss`. While `dismissing` on iOS,
+ * a re-open request stays in `dismissing` until the native dismissal settles
+ * through `unmounted` so UIKit never receives a concurrent present.
+ */
+export function nextModalDismissPhase(
+  phase: ModalDismissPhase,
+  visible: boolean,
+  waitForNativeDismiss = false,
+): ModalDismissPhase {
+  if (visible) {
+    if (phase === 'dismissing') return 'dismissing'
+    return 'open'
+  }
+  if (phase === 'open') {
+    return waitForNativeDismiss ? 'dismissing' : 'unmounted'
+  }
+  return phase
+}
+
+export interface PopoverWidthOptions {
+  minWidth?: number
+  maxWidth?: number
+  horizontalMargin?: number
+}
+
+/**
+ * Clamps a floating popover card width inside horizontal viewport margins so
+ * narrow screens stay readable without clipping while wide screens cap at `maxWidth`.
+ */
+export function clampPopoverWidth(
+  windowWidth: number,
+  options: PopoverWidthOptions = {},
+): number {
+  const { minWidth = 228, maxWidth = 288, horizontalMargin = 16 } = options
+  const safeMin = Number.isFinite(minWidth) && minWidth > 0 ? minWidth : 0
+  const safeMax = Number.isFinite(maxWidth) && maxWidth >= safeMin ? maxWidth : safeMin
+  const safeMargin = Number.isFinite(horizontalMargin) && horizontalMargin >= 0 ? horizontalMargin : 0
+  if (!Number.isFinite(windowWidth) || windowWidth <= 0) return safeMin
+  const available = Math.max(0, windowWidth - safeMargin * 2)
+  return Math.min(safeMax, Math.max(safeMin, available))
+}
+
+/**
  * Vertical travel for a sheet that grows out of its trigger. Bottom-half
  * triggers rise from below; top-half triggers drop in from above so a menu
  * under a toolbar does not slide up from off screen.
