@@ -110,7 +110,7 @@ export function BotProfilePage({
     bot,
     room,
     waitForNativeDismiss,
-    nativeDismiss,
+    settleNativeDismiss,
     topTab,
     setTopTab,
     mountedSubPage,
@@ -137,16 +137,16 @@ export function BotProfilePage({
     loadFullUsage,
   } = controller
 
-  if (phase === 'unmounted' && !nativeDismiss.mounted) return null
-  if (phase === 'unmounted' || (!bot && !room)) {
-    if (!waitForNativeDismiss || !nativeDismiss.mounted) return null
+  if (phase === 'unmounted') return null
+  if (phase === 'dismissing' || (!bot && !room)) {
+    if (!waitForNativeDismiss) return null
     return (
       <Modal
         transparent
         visible={false}
         animationType="none"
         onRequestClose={() => {}}
-        onDismiss={nativeDismiss.handleModalDismiss}
+        onDismiss={settleNativeDismiss}
         statusBarTranslucent
       >
         {null}
@@ -294,7 +294,7 @@ export function BotProfilePage({
       onRequestClose={() => {
         if (targetVisible) handleBack()
       }}
-      onDismiss={nativeDismiss.handleModalDismiss}
+      onDismiss={settleNativeDismiss}
       statusBarTranslucent
     >
       <View style={styles.modalRoot} pointerEvents={targetVisible ? 'auto' : 'none'}>

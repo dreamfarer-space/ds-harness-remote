@@ -319,6 +319,45 @@ describe('bot profile data helpers', () => {
 
           expect(
             resolveBotModelPresentation(
+              makeBot({ model: 'anthropic/missing-model' }),
+              { models },
+              'Default',
+            ),
+          ).toEqual({
+            activeModelRef: 'anthropic/missing-model',
+            available: false,
+            title: 'anthropic/missing-model',
+            provider: 'anthropic',
+          })
+
+          expect(
+            resolveBotModelPresentation(
+              makeBot({ model: '', appliedModel: '' }),
+              { models, defaultModel: 'openai/gpt-5' },
+              'Default Model',
+            ),
+          ).toEqual({
+            activeModelRef: 'openai/gpt-5',
+            available: true,
+            title: 'GPT-5',
+            provider: 'OpenAI',
+          })
+
+          expect(
+            resolveBotModelPresentation(
+              makeBot({ model: '', appliedModel: '' }),
+              { models, defaultModel: 'unknown/model-x' },
+              'Default Model',
+            ),
+          ).toEqual({
+            activeModelRef: 'unknown/model-x',
+            available: false,
+            title: 'unknown/model-x',
+            provider: 'unknown',
+          })
+
+          expect(
+            resolveBotModelPresentation(
               makeBot({ model: '', appliedModel: '' }),
               { models, defaultModel: '' },
               'Default Model',

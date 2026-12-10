@@ -10,7 +10,6 @@ import {
   type BotState,
 } from '../../services/bot-catalog'
 import { finishSheetExit, motionTokens, nextSheetPhase, type SheetPhase } from '../../ui/motion'
-import { useNativeModalDismiss } from '../../ui/use-native-modal-dismiss'
 import { useReduceMotion } from '../../ui/use-reduce-motion'
 import { createModalActionQueue } from '../chat/modal-action-queue'
 import { filterBotSchedules } from './profile-data'
@@ -46,6 +45,8 @@ export function useBotProfileController({
 
   const targetVisible = visible && Boolean(propBot || propRoom)
   const [phase, setPhase] = useState<SheetPhase>(() => (targetVisible ? 'opening' : 'unmounted'))
+  const phaseRef = useRef<SheetPhase>(phase)
+  phaseRef.current = phase
   const retainedTargetRef = useRef<{ bot?: BotEntry; room?: BotRoom }>({ bot: propBot, room: propRoom })
   if (targetVisible) {
     retainedTargetRef.current = { bot: propBot, room: propRoom }
@@ -75,21 +76,12 @@ export function useBotProfileController({
   const slideAnimRef = useRef<Animated.CompositeAnimation | null>(null)
   const subSlideAnimRef = useRef<Animated.CompositeAnimation | null>(null)
   const subAnimSeqRef = useRef(0)
+  const schedulesSeqRef = useRef(0)
+  const usageSeqRef = useRef(0)
+  const dismissTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const onDismissRef = useRef(onDismiss)
+  onDismissRef.current = onDismiss
   const actionQueue = useMemo(() => createModalActionQueue(waitForNativeDismiss), [waitForNativeDismiss])
-
-  const modalVisible = phase !== 'unmounted'
-  const handleNativeDismissSettled = useCallback(() => {
-    retainedTargetRef.current = {}
-    actionQueue.onDismiss()
-  }, [actionQueue])
-
-  const nativeDismiss = useNativeModalDismiss({
-    visible: modalVisible,
-    fallbackMs: NATIVE_DISMISS_FALLBACK_MS,
-    onDismiss,
-    onNativeDismissSettled: handleNativeDismissSettled,
-  })
-  const nativeDismissPhase = nativeDismiss.phase
 
   const runAfterClose = useCallback(
     (action: () => void) => {
@@ -98,9 +90,25 @@ export function useBotProfileController({
     [actionQueue, onClose],
   )
 
+  const settleNativeDismiss = useCallback(() => {
+    if (phaseRef.current !== 'dismissing') return
+    phaseRef.current = 'unmounted'
+    if (dismissTimerRef.current !== undefined) {
+      clearTimeout(dismissTimerRef.current)
+      dismissTimerRef.current = undefined
+    }
+    retainedTargetRef.current = {}
+    setPhase(current => (current === 'dismissing' ? 'unmounted' : current))
+    try {
+      actionQueue.onDismiss()
+    } finally {
+      onDismissRef.current?.()
+    }
+  }, [actionQueue])
+
   useEffect(() => {
     if (targetVisible) {
-      if (nativeDismissPhase === 'dismissing') return
+      if (phase === 'dismissing') return
       if (phase === 'unmounted') {
         setTopTab('details')
         setSubPage(null)
@@ -110,22 +118,22 @@ export function useBotProfileController({
         setFolderPickerOpen(false)
         slideAnim.setValue(screenWidthRef.current)
       }
-      setPhase(current => nextSheetPhase(current, true, false, false))
+      setPhase(current => nextSheetPhase(current, true, false, waitForNativeDismiss))
       return
     }
     setMoreOpen(false)
     setModelPickerOpen(false)
     setFolderPickerOpen(false)
     const hasRetainedTarget = Boolean(bot || room)
-    setPhase(current => nextSheetPhase(current, false, !hasRetainedTarget, false))
-  }, [targetVisible, bot, room, phase, nativeDismissPhase, slideAnim])
+    setPhase(current => nextSheetPhase(current, false, !hasRetainedTarget, waitForNativeDismiss))
+  }, [targetVisible, bot, room, phase, waitForNativeDismiss, slideAnim])
 
   useEffect(() => {
-    if (phase === 'unmounted') {
+    if (phase === 'unmounted' || phase === 'dismissing') {
       slideAnimRef.current?.stop()
       slideAnimRef.current = null
       slideAnim.setValue(screenWidth)
-      if (!waitForNativeDismiss) {
+      if (phase === 'unmounted' && !waitForNativeDismiss) {
         retainedTargetRef.current = {}
       }
       return
@@ -154,11 +162,13 @@ export function useBotProfileController({
       if (!opening) {
         setSubPage(null)
         setMountedSubPage(null)
-        if (!waitForNativeDismiss) {
-          retainedTargetRef.current = {}
-        }
       }
-      setPhase(current => (current === 'opening' ? 'open' : finishSheetExit(current, false)))
+      const next = opening ? 'open' : finishSheetExit('closing', waitForNativeDismiss)
+      setPhase(current => (current === 'opening' ? 'open' : finishSheetExit(current, waitForNativeDismiss)))
+      if (!opening && next === 'unmounted') {
+        retainedTargetRef.current = {}
+        onDismissRef.current?.()
+      }
     })
     return () => {
       stoppedByCleanup = true
@@ -167,9 +177,34 @@ export function useBotProfileController({
     }
   }, [phase, screenWidth, reduceMotion, slideAnim, waitForNativeDismiss])
 
+  useEffect(() => {
+    if (phase !== 'dismissing' || phaseRef.current !== 'dismissing') return
+    if (dismissTimerRef.current !== undefined) {
+      clearTimeout(dismissTimerRef.current)
+    }
+    const timer = setTimeout(() => {
+      if (dismissTimerRef.current === timer) {
+        dismissTimerRef.current = undefined
+      }
+      settleNativeDismiss()
+    }, NATIVE_DISMISS_FALLBACK_MS)
+    dismissTimerRef.current = timer
+    return () => {
+      clearTimeout(timer)
+      if (dismissTimerRef.current === timer) {
+        dismissTimerRef.current = undefined
+      }
+    }
+  }, [phase, settleNativeDismiss])
+
   useEffect(() => () => {
+    phaseRef.current = 'unmounted'
     slideAnimRef.current?.stop()
     subSlideAnimRef.current?.stop()
+    if (dismissTimerRef.current !== undefined) {
+      clearTimeout(dismissTimerRef.current)
+      dismissTimerRef.current = undefined
+    }
     actionQueue.cancel()
   }, [actionQueue])
 
@@ -248,19 +283,34 @@ export function useBotProfileController({
   const roomId = room?.id
 
   const reloadSchedules = useCallback(() => {
-    if (!visible || !client) return
+    if (!visible || !client) {
+      schedulesSeqRef.current += 1
+      setSchedulesLoading(false)
+      return
+    }
+    const seq = ++schedulesSeqRef.current
     setSchedulesLoading(true)
     void client
       .call('schedules')
       .then(val => {
+        if (seq !== schedulesSeqRef.current) return
         setSchedulesData(objects(object(val).tasks))
       })
-      .catch(() => setSchedulesData([]))
-      .finally(() => setSchedulesLoading(false))
+      .catch(() => {
+        if (seq !== schedulesSeqRef.current) return
+        setSchedulesData([])
+      })
+      .finally(() => {
+        if (seq !== schedulesSeqRef.current) return
+        setSchedulesLoading(false)
+      })
   }, [visible, client])
 
   useEffect(() => {
     reloadSchedules()
+    return () => {
+      schedulesSeqRef.current += 1
+    }
   }, [reloadSchedules, botId, roomId])
 
   useEffect(() => {
@@ -286,17 +336,39 @@ export function useBotProfileController({
   }, [visible, client, botId, roomId, state.memory])
 
   const loadFullUsage = useCallback(() => {
-    if (!client) return
+    if (!client) {
+      usageSeqRef.current += 1
+      setUsageLoading(false)
+      return
+    }
+    const seq = ++usageSeqRef.current
     setUsageLoading(true)
     void client
       .call('usage', { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone })
-      .then(val => setUsageData(object(val)))
-      .catch(() => setUsageData(null))
-      .finally(() => setUsageLoading(false))
+      .then(val => {
+        if (seq !== usageSeqRef.current) return
+        setUsageData(object(val))
+      })
+      .catch(() => {
+        if (seq !== usageSeqRef.current) return
+        setUsageData(null)
+      })
+      .finally(() => {
+        if (seq !== usageSeqRef.current) return
+        setUsageLoading(false)
+      })
   }, [client])
 
   useEffect(() => {
-    if (visible && client) loadFullUsage()
+    if (visible && client) {
+      loadFullUsage()
+    } else {
+      usageSeqRef.current += 1
+      setUsageLoading(false)
+    }
+    return () => {
+      usageSeqRef.current += 1
+    }
   }, [visible, client, loadFullUsage, botId, roomId])
 
   const botSchedules = useMemo(
@@ -320,7 +392,7 @@ export function useBotProfileController({
     bot,
     room,
     waitForNativeDismiss,
-    nativeDismiss,
+    settleNativeDismiss,
     topTab,
     setTopTab,
     mountedSubPage,
