@@ -1,6 +1,7 @@
 import { compareAttentionItems, type AttentionStatus } from '@dsh-remote/protocol'
 import { AttentionInboxPill, attentionStatusVisual } from './attention-inbox-sheet'
 import { useAttentionStore } from '../state/attention-store'
+import { confirmInboundShareSessionIfPicking } from '../services/inbound-share'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type RefObject } from 'react'
 import {
   ActivityIndicator,
@@ -630,6 +631,7 @@ const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
   const forkSession = useStoreGateSelector(useAppStore, state => state.forkSession, gate)
   const archiveSession = useStoreGateSelector(useAppStore, state => state.archiveSession, gate)
   const unarchiveSession = useStoreGateSelector(useAppStore, state => state.unarchiveSession, gate)
+  const loadArchivedSessions = useStoreGateSelector(useAppStore, state => state.loadArchivedSessions, gate)
 
   const hostScope = useStoreGateSelector(useAppStore, browseScope, gate)
   const handoffOrigins = useStoreGateSelector(useBrowseMemory, state => state.handoffOrigins[hostScope], gate)
@@ -783,6 +785,12 @@ const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
     const devPrefs = deviceId ? memoryPreferencesByDevice[deviceId] : undefined
     return devPrefs?.filterMode ?? memoryGlobalPreferences.filterMode
   })
+
+  useEffect(() => {
+    if (connected && backend === 'harness' && (filterMode === 'all' || filterMode === 'archivedOnly') && archivedIds.length > 0) {
+      void loadArchivedSessions?.()
+    }
+  }, [connected, backend, filterMode, archivedIds, loadArchivedSessions])
 
   const updateGroupBy = (nextGroupBy: SessionGroupBy) => {
     setGroupBy(nextGroupBy)
@@ -999,10 +1007,17 @@ const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
     }
   }
 
+  const confirmShareForCreatedSession = () => {
+    const selected = useAppStore.getState().selectedSession
+    if (selected === undefined) return
+    confirmInboundShareSessionIfPicking(selected.sessionId, useAppStore.getState().selectedDevice?.deviceId)
+  }
+
   const handleCreateSessionInWorkspace = async (workspace: WorkspaceView) => {
     const targetBackend = workspace.backend ?? backend
     const created = await createSession(workspace.workspaceId, targetBackend)
     if (created) {
+      confirmShareForCreatedSession()
       activateAgentMode()
       if (!inline) closeDrawer()
     }
@@ -1032,6 +1047,7 @@ const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
     }
     const created = await createSession(workspaceId, favBackend)
     if (created) {
+      confirmShareForCreatedSession()
       activateAgentMode()
       if (!inline) closeDrawer()
     }
@@ -2365,6 +2381,7 @@ const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
             }
             void createSession(workspace.workspaceId, nextBackend).then(ok => {
               if (ok && useAppStore.getState().selectedDevice?.deviceId === expectedDeviceId) {
+                confirmShareForCreatedSession()
                 activateAgentMode()
                 closeDrawer()
               }
