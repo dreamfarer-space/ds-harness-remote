@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { HarnessRemoteBridge } from '../src/harness-remote-bridge.js'
 import type { SafeLogger } from '../src/logging.js'
 import { RpcRouter } from '../src/rpc-router.js'
+import { createRouteRegistry } from '../src/rpc-router/registry.js'
 import type { PluginRouteBridge } from '../src/plugin-route-bridge.js'
 import type { CodexPeerBridge } from '../src/codex/peer-bridge.js'
 import type { ModelShareHost } from '../src/model-share/host.js'
@@ -442,10 +443,17 @@ describe('RpcRouter constructor overloads and domain guards', () => {
         },
       },
       {
-        name: 'legacy positional constructor maps all 22 arguments accurately',
+        name: 'legacy positional constructor maps maxPending, capabilities, and tail arguments accurately',
         run: async () => {
+          let releasePending: (() => void) | undefined
+          const pendingGate = new Promise<void>(resolve => {
+            releasePending = resolve
+          })
           const workspaceGit = {
-            status: vi.fn(async () => ({ branch: 'legacy' })),
+            status: vi.fn(async () => {
+              await pendingGate
+              return { branch: 'legacy' }
+            }),
             diff: vi.fn(async () => ({ files: [] })),
             turns: vi.fn(async () => ({ isGitRepo: true, turns: [] })),
             closeAll: vi.fn(async () => undefined),
@@ -464,7 +472,7 @@ describe('RpcRouter constructor overloads and domain guards', () => {
             closeAll: vi.fn(),
           }
           const router = new RpcRouter(
-            16,
+            1,
             undefined,
             undefined,
             undefined,
@@ -488,10 +496,32 @@ describe('RpcRouter constructor overloads and domain guards', () => {
             modelShare as unknown as ModelShareHost,
           )
 
-          expect(await router.handle(createRpcRequest('workspace.git.status' as never, {}))).toMatchObject({
+          // Verify arg 4 (capabilities) via harness.transport.describe
+          const describeResponse = await router.handle(createRpcRequest('harness.transport.describe', {}))
+          expect(describeResponse).toMatchObject({
+            type: 'rpc.response',
+            payload: {
+              result: {
+                capabilities: expect.arrayContaining(['transport.relay']),
+              },
+            },
+          })
+          expect((describeResponse.payload as { result: { capabilities: string[] } }).result.capabilities).not.toContain('harness.remote.v1')
+
+          // Verify arg 0 (maxPending = 1) rate limiting and arg 18 (workspaceGit)
+          const firstRequest = router.handle(createRpcRequest('workspace.git.status' as never, {}))
+          const rateLimited = await router.handle(createRpcRequest('attention.list' as never, {}))
+          expect(rateLimited).toMatchObject({
+            type: 'rpc.error',
+            payload: { code: 'RATE_LIMITED', retryable: true },
+          })
+          releasePending?.()
+          expect(await firstRequest).toMatchObject({
             type: 'rpc.response',
             payload: { result: { branch: 'legacy' } },
           })
+
+          // Verify args 19-21 (attention, enableLargeSecureMessages, modelShare)
           expect(await router.handle(createRpcRequest('attention.list' as never, {}))).toMatchObject({
             type: 'rpc.response',
             payload: { result: { items: [] } },
@@ -502,6 +532,7 @@ describe('RpcRouter constructor overloads and domain guards', () => {
             type: 'rpc.response',
             payload: { result: { maxMessageBytes: NEGOTIATED_SECURE_MESSAGE_BYTES } },
           })
+          expect(enableLargeSecureMessages).toHaveBeenCalledOnce()
           expect(await router.handle(createRpcRequest('model.share.list' as never, {}))).toMatchObject({
             type: 'rpc.response',
             payload: { result: { ok: true } },
@@ -598,7 +629,15 @@ describe('RpcRouter constructor overloads and domain guards', () => {
       } as never,
     })
 
-    await runScenarios(['session.transfer.unknown', 'fileviewer.call', 'unknown.domain.call'].map(method => ({
+    await runScenarios([
+      'session.transfer.unknown',
+      'fileviewer.call',
+      'unknown.domain.call',
+      '__proto__',
+      'constructor',
+      'toString',
+      'hasOwnProperty',
+    ].map(method => ({
       name: method,
       run: async () => {
         const response = await router.handle(createRpcRequest(method as never, {}))
@@ -610,6 +649,23 @@ describe('RpcRouter constructor overloads and domain guards', () => {
     })))
     expect(sessionTransferCall).not.toHaveBeenCalled()
     expect(harnessCall).not.toHaveBeenCalled()
+  })
+
+  it('fails fast when createRouteRegistry encounters duplicate route registrations', () => {
+    const first = vi.fn(() => ({ first: true }))
+    const duplicate = vi.fn(() => ({ duplicate: true }))
+    expect(() => createRouteRegistry([
+      ['harness.remote.call', first],
+      ['harness.remote.call', duplicate],
+    ])).toThrow('Duplicate RPC route registration: harness.remote.call')
+
+    const registry = createRouteRegistry([
+      ['harness.remote.call', first],
+      ['workspace.git.status', duplicate],
+    ])
+    expect(registry.size).toBe(2)
+    expect(registry.get('harness.remote.call')).toBe(first)
+    expect(registry.get('workspace.git.status')).toBe(duplicate)
   })
 })
 

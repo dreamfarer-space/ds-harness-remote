@@ -2,36 +2,18 @@ import {
   createRpcError,
   createRpcResponse,
   type RemoteMessage,
-  type RemoteWorkspaceTypeDescription,
   type RpcErrorPayload,
   type RpcRequestPayload,
 } from '@dsh-remote/protocol'
 import { z } from 'zod'
-import type { AcpPeerBridge } from './acp/peer-bridge.js'
-import type { AttentionPeerRoute } from './attention-tracker.js'
-import type { CodexPeerBridge } from './codex/peer-bridge.js'
-import type { DshWebPeer } from './dsh-web-host.js'
-import type { DshWebLanPeer } from './dsh-web-lan.js'
-import type { HarnessRemoteBridge } from './harness-remote-bridge.js'
-import type { LanUploadHost } from './lan-upload.js'
-import type { SafeLogger } from './logging.js'
-import type { LoopbackHost } from './loopback-host.js'
-import type { ModelShareHost } from './model-share/host.js'
-import type { PluginRouteBridge } from './plugin-route-bridge.js'
-import { normalizeRpcRouterOptions } from './rpc-router/options.js'
+import { normalizeRpcRouterOptions, type PositionalRpcRouterArgs } from './rpc-router/options.js'
 import { buildRouteRegistry } from './rpc-router/registry.js'
 import {
   type NormalizedRpcRouterDeps,
-  type RemoteCompactionRoute,
   type RouteHandler,
   type RpcRouterOptions,
 } from './rpc-router/types.js'
 import { RpcError, safeErrorCode, workspaceFileFailureReason } from './safe-error.js'
-import type { SessionTransferPeer } from './session-transfer.js'
-import type { TransportUpgradeHost } from './transport-upgrade.js'
-import type { AuthenticatedPeerChannel } from './types.js'
-import type { WorkspaceGitHost } from './workspace-git.js'
-import type { WorkspaceUploadHost } from './workspace-upload.js'
 
 export { RpcError } from './safe-error.js'
 export { HOST_CAPABILITIES, type RemoteCompactionRoute, type RpcRouterOptions } from './rpc-router/types.js'
@@ -44,32 +26,7 @@ export class RpcRouter {
   private readonly routes: Map<string, RouteHandler>
 
   constructor(options?: RpcRouterOptions)
-  constructor(
-    maxPending?: number,
-    logger?: SafeLogger,
-    /** Retain positional constructor compatibility for downstream callers. */
-    _reserved?: undefined,
-    harnessRemote?: HarnessRemoteBridge,
-    capabilities?: () => readonly string[] | Promise<readonly string[]>,
-    codex?: CodexPeerBridge,
-    acp?: AcpPeerBridge,
-    loopback?: LoopbackHost,
-    workspaceTypes?: () => readonly RemoteWorkspaceTypeDescription[],
-    pluginRoute?: PluginRouteBridge,
-    workspaceUpload?: WorkspaceUploadHost,
-    compaction?: RemoteCompactionRoute,
-    lanUpload?: LanUploadHost,
-    transportUpgrade?: TransportUpgradeHost,
-    sessionTransfer?: SessionTransferPeer,
-    dshWeb?: DshWebPeer,
-    lanWeb?: DshWebLanPeer,
-    sameLinkIpv6Endpoints?: AuthenticatedPeerChannel['sameLinkIpv6Endpoints'],
-    workspaceGit?: WorkspaceGitHost,
-    attention?: AttentionPeerRoute,
-    enableLargeSecureMessages?: () => void,
-    // Lending side, bound to this connection's peer device.
-    modelShare?: ModelShareHost,
-  )
+  constructor(...args: PositionalRpcRouterArgs)
   constructor(first?: RpcRouterOptions | number, ...rest: unknown[]) {
     this.deps = normalizeRpcRouterOptions(first, ...rest)
     this.routes = buildRouteRegistry(this.deps)

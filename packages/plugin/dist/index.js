@@ -126424,7 +126424,7 @@ function requireFeature(value, message, code = "FEATURE_NOT_SUPPORTED") {
 var DEFAULT_MAX_PENDING = 128;
 var defaultCapabilities = () => HOST_CAPABILITIES;
 function isOptionsObject(value) {
-  return typeof value === "object" && value !== null;
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function finalizeOptions(options) {
   return {
@@ -127030,8 +127030,18 @@ function buildTransportRoutes(deps) {
 }
 
 // packages/plugin/src/rpc-router/registry.ts
+function createRouteRegistry(entries) {
+  const routes = /* @__PURE__ */ new Map();
+  for (const [method, handler] of entries) {
+    if (routes.has(method)) {
+      throw new Error(`Duplicate RPC route registration: ${method}`);
+    }
+    routes.set(method, handler);
+  }
+  return routes;
+}
 function buildRouteRegistry(deps) {
-  return new Map([
+  return createRouteRegistry([
     ...buildTransportRoutes(deps),
     ...buildHarnessRoutes(deps),
     ...buildAgentRoutes(deps),

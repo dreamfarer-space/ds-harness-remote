@@ -52,7 +52,7 @@ export type PositionalRpcRouterArgs = [
 ]
 
 function isOptionsObject(value: unknown): value is RpcRouterOptions {
-  return typeof value === 'object' && value !== null
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 function finalizeOptions(options: RpcRouterOptions): NormalizedRpcRouterDeps {
