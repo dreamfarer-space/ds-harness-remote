@@ -6,21 +6,21 @@ export interface UseNativeModalDismissOptions {
   visible: boolean
   fallbackMs: number
   onDismiss?: () => void
-  /** Runs synchronously before `onDismiss` when native iOS dismissal settles. */
-  onSettled?: () => void
+  /**
+   * Runs synchronously before `onDismiss` exclusively when native iOS dismissal
+   * settles (not invoked on Android immediate unmount).
+   */
+  onNativeDismissSettled?: () => void
 }
 
 export interface UseNativeModalDismissResult {
   phase: ModalDismissPhase
-  waitForNativeDismiss: boolean
   /** True while the Modal should stay mounted (open or waiting for iOS `onDismiss`). */
   mounted: boolean
   /** True when the Modal is visible and interactive. */
   interactive: boolean
   /** Handler to pass to `<Modal onDismiss={...}>`. */
   handleModalDismiss: (() => void) | undefined
-  /** Directly settles an in-flight native dismissal. */
-  settleNativeDismiss: () => void
 }
 
 /**
@@ -32,7 +32,7 @@ export function useNativeModalDismiss({
   visible,
   fallbackMs,
   onDismiss,
-  onSettled,
+  onNativeDismissSettled,
 }: UseNativeModalDismissOptions): UseNativeModalDismissResult {
   const waitForNativeDismiss = Platform.OS === 'ios'
   const [phase, setPhase] = useState<ModalDismissPhase>(() => (visible ? 'open' : 'unmounted'))
@@ -41,8 +41,8 @@ export function useNativeModalDismiss({
   const dismissTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const onDismissRef = useRef(onDismiss)
   onDismissRef.current = onDismiss
-  const onSettledRef = useRef(onSettled)
-  onSettledRef.current = onSettled
+  const onNativeDismissSettledRef = useRef(onNativeDismissSettled)
+  onNativeDismissSettledRef.current = onNativeDismissSettled
 
   const settleNativeDismiss = useCallback(() => {
     if (phaseRef.current !== 'dismissing') return
@@ -53,7 +53,7 @@ export function useNativeModalDismiss({
     }
     setPhase(current => (current === 'dismissing' ? 'unmounted' : current))
     try {
-      onSettledRef.current?.()
+      onNativeDismissSettledRef.current?.()
     } finally {
       onDismissRef.current?.()
     }
@@ -98,10 +98,8 @@ export function useNativeModalDismiss({
 
   return {
     phase,
-    waitForNativeDismiss,
     mounted: phase !== 'unmounted' && (visible || waitForNativeDismiss),
     interactive: visible && phase === 'open',
     handleModalDismiss: waitForNativeDismiss ? settleNativeDismiss : onDismiss,
-    settleNativeDismiss,
   }
 }

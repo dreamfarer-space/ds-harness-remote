@@ -32,7 +32,6 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { strings } from '../../locales/i18n'
 import type { WorkspaceView } from '../../types'
 import { MenuActionRow } from '../../ui/menu-row'
-import { clampPopoverWidth } from '../../ui/motion'
 import { continuousRadius } from '../../ui/platform-style'
 import { floatingShadow, spacing } from '../../ui/theme'
 import { useTheme, type ThemeColors } from '../../ui/theme-context'
@@ -135,11 +134,7 @@ export function ChatHeaderMenuPopover({
 
   const activeView = view ?? retainedViewRef.current
   const displayTitle = visible ? sessionTitle : retainedTitleRef.current
-  const cardWidth = clampPopoverWidth(windowWidth, {
-    minWidth: 228,
-    maxWidth: 288,
-    horizontalMargin: spacing.md,
-  })
+  const cardWidth = Math.min(288, Math.max(228, windowWidth - spacing.md * 2))
   const isWorkspaceView = activeView === 'workspace-from-menu' || activeView === 'workspace-standalone'
   const filteredWorkspaces = workspaces.filter(
     workspace => (workspace.backend ?? 'harness') === (sessionBackend ?? 'harness'),

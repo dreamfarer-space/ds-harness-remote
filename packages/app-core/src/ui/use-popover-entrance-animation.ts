@@ -1,10 +1,15 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { Animated, Easing } from 'react-native'
 import type { ModalDismissPhase } from './motion'
 import { useReduceMotion } from './use-reduce-motion'
 
-export const POPOVER_ENTRANCE_DURATION_MS = 150
-export const POPOVER_ENTRANCE_INITIAL_SCALE = 0.94
+const DEFAULT_POPOVER_ENTRANCE_DURATION_MS = 150
+const DEFAULT_POPOVER_ENTRANCE_INITIAL_SCALE = 0.94
+
+export interface UsePopoverEntranceAnimationOptions {
+  durationMs?: number
+  initialScale?: number
+}
 
 /**
  * Runs a reduce-motion-aware fade-scale entrance animation for floating
@@ -13,10 +18,13 @@ export const POPOVER_ENTRANCE_INITIAL_SCALE = 0.94
 export function usePopoverEntranceAnimation(
   visible: boolean,
   phase: ModalDismissPhase,
+  options?: UsePopoverEntranceAnimationOptions,
 ): {
   opacity: Animated.Value
   scale: Animated.AnimatedInterpolation<number>
 } {
+  const durationMs = options?.durationMs ?? DEFAULT_POPOVER_ENTRANCE_DURATION_MS
+  const initialScale = options?.initialScale ?? DEFAULT_POPOVER_ENTRANCE_INITIAL_SCALE
   const reduceMotion = useReduceMotion()
   const opacity = useRef(new Animated.Value(0)).current
 
@@ -34,18 +42,22 @@ export function usePopoverEntranceAnimation(
     opacity.setValue(0)
     const animation = Animated.timing(opacity, {
       toValue: 1,
-      duration: POPOVER_ENTRANCE_DURATION_MS,
+      duration: durationMs,
       easing: Easing.out(Easing.cubic),
       useNativeDriver: true,
     })
     animation.start()
     return () => animation.stop()
-  }, [opacity, phase, reduceMotion, visible])
+  }, [durationMs, opacity, phase, reduceMotion, visible])
 
-  const scale = opacity.interpolate({
-    inputRange: [0, 1],
-    outputRange: [POPOVER_ENTRANCE_INITIAL_SCALE, 1],
-  })
+  const scale = useMemo(
+    () =>
+      opacity.interpolate({
+        inputRange: [0, 1],
+        outputRange: [initialScale, 1],
+      }),
+    [initialScale, opacity],
+  )
 
   return { opacity, scale }
 }

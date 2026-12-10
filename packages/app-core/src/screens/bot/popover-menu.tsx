@@ -1,10 +1,9 @@
 import { strings } from '../../locales/i18n'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Animated, Modal, Platform, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native'
+import { Animated, Modal, Platform, Pressable, StyleSheet, View } from 'react-native'
 import type { LucideIcon } from 'lucide-react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import { renderMenuActionRow } from '../../ui/menu-row'
-import { clampPopoverWidth } from '../../ui/motion'
+import { MenuActionRow } from '../../ui/menu-row'
 import { useTheme, type ThemeColors } from '../../ui/theme-context'
 import { hexToRgba } from '../../ui/theme'
 import { useNativeModalDismiss } from '../../ui/use-native-modal-dismiss'
@@ -109,7 +108,6 @@ export function BotFloatingPopover({
   bottomOffset?: number
 }) {
   const insets = useSafeAreaInsets()
-  const { width: windowWidth } = useWindowDimensions()
   const { colors, scheme } = useTheme()
   const styles = useThemedStyles(createPopoverStyles)
   const waitForNativeDismiss = Platform.OS === 'ios'
@@ -119,13 +117,16 @@ export function BotFloatingPopover({
     retainedActionsRef.current = actions
   }
   const actionQueue = useMemo(() => createModalActionQueue(waitForNativeDismiss), [waitForNativeDismiss])
-  const { phase, mounted, handleModalDismiss } = useNativeModalDismiss({
+  const { phase, mounted, interactive, handleModalDismiss } = useNativeModalDismiss({
     visible: activeVisible,
     fallbackMs: NATIVE_DISMISS_FALLBACK_MS,
     onDismiss,
-    onSettled: () => actionQueue.onDismiss(),
+    onNativeDismissSettled: () => actionQueue.onDismiss(),
   })
-  const { opacity, scale } = usePopoverEntranceAnimation(activeVisible, phase)
+  const { opacity, scale } = usePopoverEntranceAnimation(activeVisible, phase, {
+    durationMs: 160,
+    initialScale: 0.92,
+  })
 
   useEffect(() => () => {
     actionQueue.cancel()
@@ -136,11 +137,6 @@ export function BotFloatingPopover({
   const displayActions = activeVisible ? actions : retainedActionsRef.current
   if (phase !== 'dismissing' && displayActions.length === 0) return null
 
-  const cardWidth = clampPopoverWidth(windowWidth, {
-    minWidth: 224,
-    maxWidth: 276,
-    horizontalMargin: 16,
-  })
   const positionStyle =
     anchor === 'top-left'
       ? { top: insets.top + topOffset, left: 16 }
@@ -154,16 +150,16 @@ export function BotFloatingPopover({
       visible={phase !== 'dismissing'}
       animationType="none"
       onRequestClose={() => {
-        if (activeVisible) onClose()
+        if (interactive) onClose()
       }}
       onDismiss={handleModalDismiss}
       statusBarTranslucent
     >
       {phase === 'dismissing' ? null : (
-        <View style={styles.overlay} pointerEvents={activeVisible ? 'auto' : 'none'}>
+        <View style={styles.overlay} pointerEvents={interactive ? 'auto' : 'none'}>
           <Pressable
             style={StyleSheet.absoluteFill}
-            disabled={!activeVisible}
+            disabled={!interactive}
             onPress={onClose}
             accessibilityRole="button"
             accessibilityLabel={strings.common.close}
@@ -173,31 +169,33 @@ export function BotFloatingPopover({
               styles.card,
               scheme === 'light' ? styles.cardLight : styles.cardDark,
               positionStyle,
-              { width: cardWidth, opacity, transform: [{ scale }] },
+              { opacity, transform: [{ scale }] },
             ]}
           >
             {displayActions.map(action => {
               const Icon = action.icon
               const inkColor = action.danger ? colors.danger : colors.ink
-              return renderMenuActionRow({
-                rowKey: action.key,
-                label: action.label,
-                icon: Icon ? <Icon size={19} color={inkColor} strokeWidth={1.9} /> : undefined,
-                danger: action.danger,
-                selected: action.selected,
-                disabled: action.disabled,
-                interactive: activeVisible,
-                onPress: () => {
-                  actionQueue.run(onClose, action.onPress)
-                },
-                style: styles.row,
-                selectedStyle: styles.rowSelected,
-                pressedStyle: styles.rowPressed,
-                disabledStyle: styles.rowDisabled,
-                labelStyle: styles.label,
-                dangerLabelStyle: styles.labelDanger,
-                numberOfLines: 1,
-              })
+              return (
+                <MenuActionRow
+                  key={action.key}
+                  label={action.label}
+                  icon={Icon ? <Icon size={19} color={inkColor} strokeWidth={1.9} /> : undefined}
+                  danger={action.danger}
+                  selected={action.selected}
+                  disabled={action.disabled}
+                  interactive={interactive}
+                  onPress={() => {
+                    actionQueue.run(onClose, action.onPress)
+                  }}
+                  style={styles.row}
+                  selectedStyle={styles.rowSelected}
+                  pressedStyle={styles.rowPressed}
+                  disabledStyle={styles.rowDisabled}
+                  labelStyle={styles.label}
+                  dangerLabelStyle={styles.labelDanger}
+                  numberOfLines={1}
+                />
+              )
             })}
           </Animated.View>
         </View>

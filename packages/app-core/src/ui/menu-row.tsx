@@ -24,37 +24,39 @@ export interface MenuActionRowProps {
 }
 
 /**
- * Stateless renderer for a menu action row `<Pressable accessibilityRole="menuitem">`.
+ * Shared menu action row `<Pressable accessibilityRole="menuitem">` with
+ * consistent disabled, pressed, danger, and selected accessibility semantics.
  */
-export function renderMenuActionRow(props: MenuActionRowProps & { rowKey?: string }) {
-  const {
-    rowKey,
-    label,
-    accessibilityLabel,
-    icon,
-    trailing,
-    danger = false,
-    selected = false,
-    disabled = false,
-    interactive = true,
-    onPress,
-    style,
-    selectedStyle,
-    pressedStyle,
-    disabledStyle,
-    labelStyle,
-    dangerLabelStyle,
-    numberOfLines,
-    ellipsizeMode,
-  } = props
+export function MenuActionRow({
+  label,
+  accessibilityLabel,
+  icon,
+  trailing,
+  danger = false,
+  selected,
+  disabled = false,
+  interactive = true,
+  onPress,
+  style,
+  selectedStyle,
+  pressedStyle,
+  disabledStyle,
+  labelStyle,
+  dangerLabelStyle,
+  numberOfLines,
+  ellipsizeMode,
+}: MenuActionRowProps) {
   const pressableDisabled = disabled || !interactive
+  const accessibilityState =
+    selected === undefined
+      ? { disabled: pressableDisabled }
+      : { disabled: pressableDisabled, selected }
 
   return (
     <Pressable
-      key={rowKey}
       accessibilityRole="menuitem"
       accessibilityLabel={accessibilityLabel ?? label}
-      accessibilityState={{ disabled: pressableDisabled }}
+      accessibilityState={accessibilityState}
       disabled={pressableDisabled}
       onPress={onPress}
       style={({ pressed }) => [
@@ -75,8 +77,4 @@ export function renderMenuActionRow(props: MenuActionRowProps & { rowKey?: strin
       {trailing}
     </Pressable>
   )
-}
-
-export function MenuActionRow(props: MenuActionRowProps) {
-  return renderMenuActionRow(props)
 }
