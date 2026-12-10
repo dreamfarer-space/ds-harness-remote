@@ -119,8 +119,10 @@ export function AutomationTasksModal({
 
   const emptyTitle = getEmptyListTitle(statusFilter, search, tasks.length)
 
+  const togglingRef = useRef(false)
   const handleToggleActive = async () => {
-    if (!selectedTask || toggling) return
+    if (!selectedTask || togglingRef.current) return
+    togglingRef.current = true
     setToggling(true)
     try {
       const ok = await toggleScheduleTask(selectedTask)
@@ -133,12 +135,14 @@ export function AutomationTasksModal({
         Alert.alert(strings.automation.title, strings.automation.saveFailed)
       }
     } finally {
+      togglingRef.current = false
       setToggling(false)
     }
   }
 
+  const deletingRef = useRef(false)
   const handleDelete = () => {
-    if (!selectedTask || deleting) return
+    if (!selectedTask || deletingRef.current) return
     Alert.alert(
       strings.automation.deleteConfirmTitle,
       strings.automation.deleteConfirmDesc,
@@ -148,6 +152,8 @@ export function AutomationTasksModal({
           text: strings.automation.deleteConfirm,
           style: 'destructive',
           onPress: () => {
+            if (deletingRef.current) return
+            deletingRef.current = true
             void (async () => {
               setDeleting(true)
               try {
@@ -161,6 +167,7 @@ export function AutomationTasksModal({
               } catch {
                 Alert.alert(strings.common.unknown, strings.automation.deleteFailed)
               } finally {
+                deletingRef.current = false
                 setDeleting(false)
               }
             })()

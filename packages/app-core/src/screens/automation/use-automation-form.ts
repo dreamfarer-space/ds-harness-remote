@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState, type RefObject } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { Dimensions, type View } from 'react-native'
 import { Alert } from '../../ui/alert'
 import { strings } from '../../locales/i18n'
@@ -69,7 +69,6 @@ export interface AutomationFormController {
   formWeekdays: number[]
   formDelayMinutes: number
   formCronExpression: string
-  setFormCronExpression: (value: string) => void
   submitting: boolean
   formTargetMode: TargetMode
   formTriggerMode: TriggerMode
@@ -132,12 +131,22 @@ export function useAutomationForm({
   const [pickerAnchor, setPickerAnchor] = useState<PickerAnchor | null>(null)
 
   const formTokenRef = useRef(0)
+  const pickerTokenRef = useRef(0)
+  const submittingRef = useRef(false)
   const modelRowRef = useRef<View>(null)
   const projectRowRef = useRef<View>(null)
   const sendToRowRef = useRef<View>(null)
   const repeatRowRef = useRef<View>(null)
   const timeRowRef = useRef<View>(null)
-  const windowHeight = Dimensions.get('window').height
+
+  useEffect(
+    () => () => {
+      formTokenRef.current++
+      pickerTokenRef.current++
+      submittingRef.current = false
+    },
+    [],
+  )
 
   const modelOptions = useMemo<ModelOption[]>(
     () => (sessionModels?.groups ?? []).flatMap(group => group.models.map(model => ({ id: model.id, name: model.name }))),
@@ -150,18 +159,21 @@ export function useAutomationForm({
   const effectiveKind: TimingKind = presetToKind(formPreset)
   const currentKindLabel = getPresetLabel(formPreset)
 
-  const picker = buildPickerConfig({
-    expandedRow,
-    modelOptions,
-    currentModelLabel,
-    workspaces,
-    formWorkspaceId,
-    formTargetMode,
-    formPreset,
-    effectiveKind,
-    formDelayMinutes,
-    formTime,
-  })
+  const picker =
+    formMode === null
+      ? null
+      : buildPickerConfig({
+          expandedRow,
+          modelOptions,
+          currentModelLabel,
+          workspaces,
+          formWorkspaceId,
+          formTargetMode,
+          formPreset,
+          effectiveKind,
+          formDelayMinutes,
+          formTime,
+        })
 
   /** Preview of the next three local runs for the chosen preset. */
   const nextRunsLabel = useMemo(
@@ -177,26 +189,35 @@ export function useAutomationForm({
 
   const nextRunsText =
     formTriggerMode === 'now' ? strings.automation.triggerNowHint : nextRunsLabel
-  const showNextRuns = formPreset !== 'cron'
+  const showNextRuns =
+    formMode !== null
+    && formPreset !== 'cron'
     && (formPreset !== 'monthly' || formTimeZone === Intl.DateTimeFormat().resolvedOptions().timeZone)
 
   const resetForm = useCallback(() => {
+    formTokenRef.current++
+    pickerTokenRef.current++
+    submittingRef.current = false
     setFormMode(null)
     setEditSnapshot(null)
     setTimingDirty(false)
     setSubmitting(false)
     setExpandedRow(null)
     setPickerAnchor(null)
-    formTokenRef.current++
   }, [])
 
   const closeForm = useCallback(() => {
     formTokenRef.current++
+    pickerTokenRef.current++
+    submittingRef.current = false
     setSubmitting(false)
+    setExpandedRow(null)
+    setPickerAnchor(null)
     setFormMode(null)
   }, [])
 
   const closePicker = useCallback(() => {
+    pickerTokenRef.current++
     setExpandedRow(null)
     setPickerAnchor(null)
   }, [])
@@ -206,8 +227,11 @@ export function useAutomationForm({
       closePicker()
       return
     }
+    const token = ++pickerTokenRef.current
     ref.current?.measureInWindow((x, y, width, height) => {
-      setPickerAnchor(computePickerAnchor({ x, y, width, height }, windowHeight, spacing.md))
+      if (pickerTokenRef.current !== token) return
+      const currentWindowHeight = Dimensions.get('window').height
+      setPickerAnchor(computePickerAnchor({ x, y, width, height }, currentWindowHeight, spacing.md))
       setExpandedRow(row)
     })
   }
@@ -238,6 +262,8 @@ export function useAutomationForm({
 
   const openCreateForm = () => {
     formTokenRef.current++
+    pickerTokenRef.current++
+    submittingRef.current = false
     setSubmitting(false)
     setFormTitle('')
     setFormPrompt('')
@@ -263,6 +289,8 @@ export function useAutomationForm({
 
   const openEditForm = (task: ScheduleCatalogEntry) => {
     formTokenRef.current++
+    pickerTokenRef.current++
+    submittingRef.current = false
     setSubmitting(false)
     const hydrated = buildEditFormState(task)
     setEditSnapshot(hydrated.editSnapshot)
@@ -296,6 +324,7 @@ export function useAutomationForm({
   }
 
   const handleSaveForm = async () => {
+    if (submittingRef.current) return
     const formInput = {
       title: formTitle,
       prompt: formPrompt,
@@ -328,6 +357,7 @@ export function useAutomationForm({
 
     const currentToken = formTokenRef.current
 
+    submittingRef.current = true
     setSubmitting(true)
     try {
       if (formMode === 'create') {
@@ -369,6 +399,7 @@ export function useAutomationForm({
       }
     } finally {
       if (formTokenRef.current === currentToken) {
+        submittingRef.current = false
         setSubmitting(false)
       }
     }
@@ -388,7 +419,6 @@ export function useAutomationForm({
     formWeekdays,
     formDelayMinutes,
     formCronExpression,
-    setFormCronExpression,
     submitting,
     formTargetMode,
     formTriggerMode,
