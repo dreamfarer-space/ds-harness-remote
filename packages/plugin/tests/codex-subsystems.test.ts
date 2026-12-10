@@ -46,7 +46,7 @@ describe('CodexWorkspaceAuthorityService', () => {
     const escapeLink = join(root, 'escape-link')
     mkdirSync(validSubdir)
     writeFileSync(filePath, 'hello')
-    symlinkSync(outside, escapeLink, 'dir')
+    symlinkSync(outside, escapeLink, process.platform === 'win32' ? 'junction' : 'dir')
 
     const callUpstream = vi.fn(async (method: string) => {
       if (method === 'project/list') {
