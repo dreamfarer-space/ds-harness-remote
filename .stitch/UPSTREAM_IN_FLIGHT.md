@@ -17,24 +17,23 @@
 | Directory / Area | Open Upstream PRs |
 | --- | --- |
 | `.github/workflows` | #772, #756 |
-| `apps/android` | #839, #756 |
-| `apps/android/plugins` | #839, #756 |
-| `apps/harmony` | #810, #779, #756 |
+| `apps/android` | #756 |
+| `apps/android/plugins` | #756 |
+| `apps/harmony` | #810, #756 |
 | `apps/server/src` | #856 |
 | `fixtures/pbt-traceability.json` | #862 |
-| `packages/app-core` | #839 |
-| `packages/app-core/src/lib` | #858, #839, #779, #756 |
-| `packages/app-core/src/locales` | #839, #794 |
-| `packages/app-core/src/screens` | #858, #839, #794, #779, #756, #747 |
-| `packages/app-core/src/services` | #858, #856, #839, #794, #747 |
-| `packages/app-core/src/state` | #858, #779, #747 |
-| `packages/client-core/src` | #861, #856, #855, #779, #770, #747 |
+| `packages/app-core/src/lib` | #858, #756 |
+| `packages/app-core/src/locales` | #794 |
+| `packages/app-core/src/screens` | #858, #794, #756, #747 |
+| `packages/app-core/src/services` | #858, #856, #794, #747 |
+| `packages/app-core/src/state` | #858, #747 |
+| `packages/client-core/src` | #861, #856, #855, #770, #747 |
 | `packages/crypto/src` | #857 |
-| `packages/plugin/src` | #861, #859, #856, #855, #842, #779, #778, #776, #770, #747, #682 |
+| `packages/plugin/src` | #861, #859, #856, #855, #778, #776, #770, #747, #682 |
 | `packages/plugin/src/acp` | #859, #855, #747 |
 | `packages/plugin/src/client` | #861, #778 |
 | `packages/plugin/src/codex` | #855 |
-| `packages/protocol/src` | #857, #779, #747 |
+| `packages/protocol/src` | #857, #747 |
 | `packages/webrtc/src` | #857, #856, #770 |
 | `scripts/check-pbt-traceability.mjs` | #862 |
 | `scripts/check-repository-contracts.d.mts` | #862 |
@@ -45,7 +44,7 @@
 | `scripts/pbt.mjs` | #862 |
 | `scripts/verify-install-migration.sh` | #772 |
 
-## Active Upstream Open PRs (20)
+## Active Upstream Open PRs (17)
 
 ### #862: test: 增加 PBT 家族与形式化状态机验证
 - Author: `@Aa728848` | Branch: `test/pbt-formal-infra`
@@ -79,14 +78,6 @@
 - Author: `@Aa728848` | Branch: `test/compat-e2e-matrix`
 - Touched files: `docs/compatibility.md`, `docs/compatibility.zh.md`, `packages/plugin/tests/e2e-compat.test.ts`, `scripts/e2e/README.md`, `scripts/e2e/compat-matrix.ts`, `scripts/e2e/compat-peer.ts`
 
-### #842: perf(plugin): use platform-safe Dirent fast-path and bounded concurrent lstat in WorkspaceBridge
-- Author: `@dreamfarer-space` | Branch: `upstream/workspace-bridge-dirent-bounded-lstat`
-- Touched files: `packages/plugin/src/workspace-bridge.ts`, `packages/plugin/tests/codex-workspace-bridge.test.ts`
-
-### #839: feat(android): accept system shares into the chat composer
-- Author: `@zzalancelot` | Branch: `feat/android-system-share`
-- Touched files: `apps/android/app.json`, `apps/android/plugins/remote-foreground-service/RemoteForegroundServicePackage.kt`, `apps/android/plugins/remote-foreground-service/RemoteShareIntentModule.kt`, `apps/android/plugins/with-remote-foreground-service.js`, `packages/app-core/App.tsx`, `packages/app-core/src/lib/navigation.ts`, `packages/app-core/src/locales/de-DE.ts`, `packages/app-core/src/locales/en-US.ts`, `packages/app-core/src/locales/es-ES.ts`, `packages/app-core/src/locales/fr-FR.ts`, `packages/app-core/src/locales/ja-JP.ts`, `packages/app-core/src/locales/ru-RU.ts`, `packages/app-core/src/locales/uk-UA.ts`, `packages/app-core/src/locales/zh-CN.ts`, `packages/app-core/src/locales/zh-TW.ts`, _(+9 more)_
-
 ### #810: fix(harmony): inline host-local images, background notifications, in-app file links
 - Author: `@chengxuyuanXie` | Branch: `fix/harmony-inline-images-notifications`
 - Touched files: `apps/harmony/entry/src/main/ets/entryability/EntryAbility.ets`, `apps/harmony/entry/src/main/ets/net/HarnessClient.ets`, `apps/harmony/entry/src/main/ets/pages/Index.ets`, `apps/harmony/entry/src/main/ets/services/AppRuntime.ets`, `apps/harmony/entry/src/main/ets/services/I18n.ets`
@@ -94,10 +85,6 @@
 ### #794: fix: App 端 UI 适配 DS-Bot 0.4.5+/0.4.6：busy 排队/插话、委派状态与等待时间戳
 - Author: `@sailtrack410` | Branch: `fix/issue-791`
 - Touched files: `packages/app-core/src/locales/de-DE.ts`, `packages/app-core/src/locales/en-US.ts`, `packages/app-core/src/locales/es-ES.ts`, `packages/app-core/src/locales/fr-FR.ts`, `packages/app-core/src/locales/ja-JP.ts`, `packages/app-core/src/locales/ru-RU.ts`, `packages/app-core/src/locales/uk-UA.ts`, `packages/app-core/src/locales/zh-CN.ts`, `packages/app-core/src/locales/zh-TW.ts`, `packages/app-core/src/screens/bot/conversation.tsx`, `packages/app-core/src/screens/bot/styles.ts`, `packages/app-core/src/screens/chat/messages.tsx`, `packages/app-core/src/services/bot-catalog.ts`, `packages/app-core/tests/bot-catalog.test.ts`
-
-### #779: fix(plugin): 默认过滤 DSH harness session/list 已归档会话并支持按需拉取
-- Author: `@vccddd` | Branch: `agent/issue-768-bug-dsh-harness-session-list-archive`
-- Touched files: `apps/harmony/entry/src/main/ets/net/HarnessClient.ets`, `apps/harmony/entry/src/main/ets/net/RemoteGateway.ets`, `apps/harmony/entry/src/main/ets/services/AppRuntime.ets`, `docs/protocol.md`, `packages/app-core/src/lib/workspace-sessions.ts`, `packages/app-core/src/screens/host-sessions-drawer.tsx`, `packages/app-core/src/state/connection-actions.ts`, `packages/app-core/src/state/session-actions.ts`, `packages/app-core/src/state/session-runtime.ts`, `packages/app-core/src/state/store-state.ts`, `packages/app-core/src/state/store.ts`, `packages/app-core/src/state/workspace-actions.ts`, `packages/app-core/tests/error-banner.test.ts`, `packages/app-core/tests/fast-browse.test.ts`, `packages/client-core/src/harness-alpha-client.ts`, _(+12 more)_
 
 ### #778: fix(plugin): fall back to the RPC carrier when the control route is rejected
 - Author: `@sailtrack410` | Branch: `fix/issue-481`
@@ -127,21 +114,16 @@
 - Author: `@vccddd` | Branch: `agent/issue-594-bug-musl-aarch64-wrtc-peerconnection`
 - Touched files: `README.ja.md`, `README.md`, `README.zh.md`, `docs/network.md`, `packages/plugin/src/native-rtc-helper.ts`, `packages/plugin/src/server-connection.ts`, `packages/plugin/src/werift-rtc.ts`, `packages/plugin/tests/native-rtc-node-probe.test.ts`, `packages/plugin/tests/server-connection.test.ts`, `packages/plugin/tests/werift-rtc.test.ts`
 
-## Hot-Zone Source Files (128)
+## Hot-Zone Source Files (111)
 
 - `.github/workflows/ci.yml` (#772)
 - `.github/workflows/harmony-hap.yml` (#756)
-- `apps/android/app.json` (#839)
 - `apps/android/package.json` (#756)
-- `apps/android/plugins/remote-foreground-service/RemoteForegroundServicePackage.kt` (#839)
-- `apps/android/plugins/remote-foreground-service/RemoteShareIntentModule.kt` (#839)
 - `apps/android/plugins/remote-notification-strings.cjs` (#756)
-- `apps/android/plugins/with-remote-foreground-service.js` (#839)
 - `apps/harmony/entry/src/main/ets/entryability/EntryAbility.ets` (#810)
-- `apps/harmony/entry/src/main/ets/net/HarnessClient.ets` (#810, #779)
-- `apps/harmony/entry/src/main/ets/net/RemoteGateway.ets` (#779)
+- `apps/harmony/entry/src/main/ets/net/HarnessClient.ets` (#810)
 - `apps/harmony/entry/src/main/ets/pages/Index.ets` (#810)
-- `apps/harmony/entry/src/main/ets/services/AppRuntime.ets` (#810, #779)
+- `apps/harmony/entry/src/main/ets/services/AppRuntime.ets` (#810)
 - `apps/harmony/entry/src/main/ets/services/I18n.ets` (#810)
 - `apps/harmony/entry/src/ohosTest/ets/testrunner/OpenHarmonyTestRunner.ets` (#756)
 - `apps/harmony/entry/src/ohosTest/module.json5` (#756)
@@ -150,48 +132,38 @@
 - `apps/server/src/server.ts` (#856)
 - `apps/server/src/store.ts` (#856)
 - `fixtures/pbt-traceability.json` (#862)
-- `packages/app-core/App.tsx` (#839)
 - `packages/app-core/src/lib/gated-store.ts` (#756)
-- `packages/app-core/src/lib/navigation.ts` (#839)
-- `packages/app-core/src/lib/workspace-sessions.ts` (#779)
 - `packages/app-core/src/lib/workspace-tree.ts` (#858)
-- `packages/app-core/src/locales/de-DE.ts` (#839, #794)
-- `packages/app-core/src/locales/en-US.ts` (#839, #794)
-- `packages/app-core/src/locales/es-ES.ts` (#839, #794)
-- `packages/app-core/src/locales/fr-FR.ts` (#839, #794)
-- `packages/app-core/src/locales/ja-JP.ts` (#839, #794)
-- `packages/app-core/src/locales/ru-RU.ts` (#839, #794)
-- `packages/app-core/src/locales/uk-UA.ts` (#839, #794)
-- `packages/app-core/src/locales/zh-CN.ts` (#839, #794)
-- `packages/app-core/src/locales/zh-TW.ts` (#839, #794)
+- `packages/app-core/src/locales/de-DE.ts` (#794)
+- `packages/app-core/src/locales/en-US.ts` (#794)
+- `packages/app-core/src/locales/es-ES.ts` (#794)
+- `packages/app-core/src/locales/fr-FR.ts` (#794)
+- `packages/app-core/src/locales/ja-JP.ts` (#794)
+- `packages/app-core/src/locales/ru-RU.ts` (#794)
+- `packages/app-core/src/locales/uk-UA.ts` (#794)
+- `packages/app-core/src/locales/zh-CN.ts` (#794)
+- `packages/app-core/src/locales/zh-TW.ts` (#794)
 - `packages/app-core/src/screens/bot/conversation.tsx` (#794)
 - `packages/app-core/src/screens/bot/styles.ts` (#794)
-- `packages/app-core/src/screens/chat-files.ts` (#839)
-- `packages/app-core/src/screens/chat-screen.tsx` (#839)
 - `packages/app-core/src/screens/chat/chat-search.ts` (#858)
 - `packages/app-core/src/screens/chat/messages.tsx` (#794)
 - `packages/app-core/src/screens/chat/use-chat-scroll.ts` (#747)
-- `packages/app-core/src/screens/host-sessions-drawer.tsx` (#839, #779, #756)
+- `packages/app-core/src/screens/host-sessions-drawer.tsx` (#756)
 - `packages/app-core/src/services/bot-catalog.ts` (#794)
 - `packages/app-core/src/services/cursor.ts` (#858, #747)
-- `packages/app-core/src/services/inbound-share-apply.ts` (#839)
-- `packages/app-core/src/services/inbound-share.ts` (#839)
 - `packages/app-core/src/services/native-chacha-poly.ts` (#856)
-- `packages/app-core/src/services/share-intent.ts` (#839)
 - `packages/app-core/src/state/acp-backend-helpers.ts` (#747)
-- `packages/app-core/src/state/connection-actions.ts` (#779, #747)
+- `packages/app-core/src/state/connection-actions.ts` (#747)
 - `packages/app-core/src/state/event-reducer.ts` (#858)
-- `packages/app-core/src/state/session-actions.ts` (#779, #747)
+- `packages/app-core/src/state/session-actions.ts` (#747)
 - `packages/app-core/src/state/session-event-actions.ts` (#858, #747)
-- `packages/app-core/src/state/session-runtime.ts` (#858, #779, #747)
-- `packages/app-core/src/state/store-state.ts` (#779, #747)
-- `packages/app-core/src/state/store.ts` (#779)
-- `packages/app-core/src/state/workspace-actions.ts` (#779)
+- `packages/app-core/src/state/session-runtime.ts` (#858, #747)
+- `packages/app-core/src/state/store-state.ts` (#747)
 - `packages/client-core/src/acp-client.ts` (#861, #747)
 - `packages/client-core/src/chunked-transfer.ts` (#861)
 - `packages/client-core/src/codex-client.ts` (#861)
-- `packages/client-core/src/harness-alpha-client.ts` (#856, #779, #770)
-- `packages/client-core/src/remote-gateway.ts` (#855, #779)
+- `packages/client-core/src/harness-alpha-client.ts` (#856, #770)
+- `packages/client-core/src/remote-gateway.ts` (#855)
 - `packages/crypto/src/index.ts` (#857)
 - `packages/crypto/src/node-chacha-poly.ts` (#857)
 - `packages/crypto/src/noise.ts` (#857)
@@ -218,9 +190,9 @@
 - `packages/plugin/src/client/workspaces.ts` (#861)
 - `packages/plugin/src/codex/virtual-harness.ts` (#855)
 - `packages/plugin/src/control-route.ts` (#856, #778)
-- `packages/plugin/src/harness-remote-bridge.ts` (#856, #855, #779, #770)
+- `packages/plugin/src/harness-remote-bridge.ts` (#856, #855, #770)
 - `packages/plugin/src/host-pairing.ts` (#856)
-- `packages/plugin/src/index.ts` (#779, #778)
+- `packages/plugin/src/index.ts` (#778)
 - `packages/plugin/src/loopback-host.ts` (#856)
 - `packages/plugin/src/native-rtc-helper.ts` (#682)
 - `packages/plugin/src/remote-directory-browser.ts` (#856)
@@ -229,18 +201,16 @@
 - `packages/plugin/src/remote-tools.ts` (#776)
 - `packages/plugin/src/server-connection.ts` (#856, #770, #682)
 - `packages/plugin/src/server-credentials.ts` (#856)
-- `packages/plugin/src/service.ts` (#779, #770, #747)
-- `packages/plugin/src/session-list-cache.ts` (#779, #770)
-- `packages/plugin/src/session-transfer.ts` (#779)
+- `packages/plugin/src/service.ts` (#770, #747)
+- `packages/plugin/src/session-list-cache.ts` (#770)
 - `packages/plugin/src/virtual-peer-transfer.ts` (#861)
 - `packages/plugin/src/werift-rtc.ts` (#682)
-- `packages/plugin/src/workspace-bridge.ts` (#842)
 - `packages/plugin/src/workspace-git.ts` (#859)
 - `packages/plugin/src/workspace-path-guard.ts` (#856)
 - `packages/plugin/src/workspace-turn-diff.ts` (#859)
 - `packages/plugin/src/workspace-upload.ts` (#856)
 - `packages/protocol/src/base64.ts` (#857)
-- `packages/protocol/src/index.ts` (#857, #779, #747)
+- `packages/protocol/src/index.ts` (#857, #747)
 - `packages/protocol/src/wire-json.ts` (#857)
 - `packages/webrtc/src/adaptive-transport.ts` (#856)
 - `packages/webrtc/src/control-lease.ts` (#856)
@@ -282,11 +252,11 @@
 - #782: [Feature]: Web 端应显示当前会话运行模式（PTC / 标准等），避免 MCP 上下文占用失控 [area: ui, enhancement, platform: web]
 - #781: [Feature]: 是否考虑引入跨端模型借出 / 借用功能（已在我自己的fork上实现） [area: connection, area: host, area: plugins, enhancement]
 - #769: [Feature]: 远程通信与 Relay 传输系统性优化建议（会话分页增量、优先级队列、二进制压缩协议与多网卡直连治理） [area: connection, area: host, area: server, compatibility, enhancement, performance, platform: android, platform: ios, platform: web]
-- #768: [Bug]: DSH harness 主链路转发 session/list 未过滤 archivedSessionIds，已归档会话仍全量下发（关联 #766） [area: connection, area: host, bug, compatibility, performance, platform: android]
 - #766: [Bug]: 会话数较多（~1290条）时，Relay 建连并发 4 次全量 session/list 触发背压/断流，导致 Relay 始终无法发送消息（LAN 正常） [area: connection, area: host, area: server, bug, compatibility, performance, platform: android]
 - #758: composer inline/stacked 闸门在 #744 之后仍遗留的问题 [area: ui, bug, platform: android, platform: ios]
 - #752: [Bug]: 测试治理：清理无效与重复测试，补齐 CI 测试入口 [area: ui, bug, enhancement, platform: android, platform: ios]
 - #739: [Bug]: 事件序列模型失效 [area: connection, area: host, area: ui, bug, compatibility, platform: android]
 - #698: [Bug][Android] 切后台/息屏即断：WebRTC 数据通道被系统冻结，主机侧确认为对端主动关闭（821 次全为 WebRTC data channel closed.） [area: connection, bug, platform: android, status: needs-info]
+- #594: [Bug] musl/aarch64 上原生 wrtc 建 PeerConnection 段错误，直接把 Host 进程带走（0.6.7） [area: connection, area: host, bug, compatibility, status: upstream]
 - #119: DS Harness Remote 内测群招募 / Beta Testing Group [announcement]
 - #20: iOS 版本内测招募 / iOS Beta Testing [announcement, platform: ios]
