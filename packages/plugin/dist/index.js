@@ -112481,8 +112481,9 @@ function formatCandidateDiffLines(candidateLines, maxBytes2, maxLines) {
 }
 
 // packages/plugin/src/codex/workspace-authority.ts
+import { realpathSync as realpathSync2 } from "node:fs";
 import { readdir as readdir4, realpath as realpath4, stat as stat7 } from "node:fs/promises";
-import { basename as basename7, isAbsolute as isAbsolute6, relative as relative2, resolve as resolve5 } from "node:path";
+import { basename as basename7, isAbsolute as isAbsolute6, posix as posix3, relative as relative2, resolve as resolve5, win32 as win324 } from "node:path";
 
 // packages/plugin/src/workspace-path-guard.ts
 import { realpath as realpath3 } from "node:fs/promises";
@@ -112733,6 +112734,9 @@ async function inspectWorkspacePath(path, options) {
   }
   return { allowed: true };
 }
+async function isDisallowedWorkspacePath(path, options) {
+  return !(await inspectWorkspacePath(path, options)).allowed;
+}
 async function assertAllowedWorkspacePath(path, options) {
   const result = await inspectWorkspacePath(path, options);
   if (!result.allowed) {
@@ -112754,6 +112758,10 @@ async function assertAllowedWorkspacePath(path, options) {
 var CODEX_PAGE_LIMIT2 = 100;
 var MAX_CODEX_PAGES2 = 32;
 var CODEX_DIRECTORY_ENTRY_LIMIT = 500;
+var CODEX_PATH_GUARD_OPTIONS = {
+  invalidCode: "CODEX_PATH_NOT_ALLOWED",
+  deniedCode: "CODEX_PATH_NOT_ALLOWED"
+};
 var CodexWorkspaceAuthorityService = class {
   constructor(callUpstream) {
     this.callUpstream = callUpstream;
@@ -112807,7 +112815,7 @@ var CodexWorkspaceAuthorityService = class {
     if (thread === void 0 || typeof thread.id !== "string") {
       throw new RpcError("CODEX_INVALID_RESPONSE", "Codex App Server returned an invalid thread.");
     }
-    if (!isThreadAllowedByWorkspaceAuthority(thread, await this.readWorkspaceAuthority())) {
+    if (!await isAllowedCodexThread(thread, await this.readWorkspaceAuthority())) {
       throw new RpcError("CODEX_THREAD_NOT_ALLOWED", "The Codex thread is not available through this Remote Host.");
     }
   }
@@ -112815,8 +112823,8 @@ var CodexWorkspaceAuthorityService = class {
     if (!isAbsolute6(path)) {
       throw new RpcError("CODEX_PATH_NOT_ALLOWED", "The CodeX working directory is not available as a Workspace.");
     }
-    const paths = await this.listCodexWorkspacePaths();
     const lexicalCandidate = resolve5(path);
+    await assertAllowedWorkspacePath(lexicalCandidate, CODEX_PATH_GUARD_OPTIONS);
     let candidate;
     try {
       candidate = await realpath4(path);
@@ -112824,6 +112832,8 @@ var CodexWorkspaceAuthorityService = class {
     } catch {
       throw new RpcError("CODEX_PATH_NOT_ALLOWED", "The CodeX working directory is not available as a Workspace.");
     }
+    await assertAllowedWorkspacePath(candidate, CODEX_PATH_GUARD_OPTIONS);
+    const paths = await this.listCodexWorkspacePaths();
     for (const root2 of paths.values()) {
       try {
         if (!containsCodexPath(resolve5(root2), lexicalCandidate)) continue;
@@ -112841,14 +112851,8 @@ var CodexWorkspaceAuthorityService = class {
     try {
       const canonical = await realpath4(resolve5(path));
       if (!(await stat7(canonical)).isDirectory()) throw new Error("not a directory");
-      await assertAllowedWorkspacePath(path, {
-        invalidCode: "CODEX_PATH_NOT_ALLOWED",
-        deniedCode: "CODEX_PATH_NOT_ALLOWED"
-      });
-      await assertAllowedWorkspacePath(canonical, {
-        invalidCode: "CODEX_PATH_NOT_ALLOWED",
-        deniedCode: "CODEX_PATH_NOT_ALLOWED"
-      });
+      await assertAllowedWorkspacePath(path, CODEX_PATH_GUARD_OPTIONS);
+      await assertAllowedWorkspacePath(canonical, CODEX_PATH_GUARD_OPTIONS);
       return canonical;
     } catch (error62) {
       if (error62 instanceof RpcError) throw error62;
@@ -112873,6 +112877,8 @@ var CodexWorkspaceAuthorityService = class {
         const canonicalChild = await realpath4(child);
         if (!(await stat7(canonicalChild)).isDirectory()) continue;
         if (!containsCodexPath(target3.canonicalRoot, canonicalChild)) continue;
+        if (await isDisallowedWorkspacePath(child)) continue;
+        if (canonicalChild !== child && await isDisallowedWorkspacePath(canonicalChild)) continue;
       } catch {
         continue;
       }
@@ -112902,10 +112908,13 @@ var CodexWorkspaceAuthorityService = class {
           ...cursor3 === void 0 ? {} : { cursor: cursor3 }
         }));
         for (const project2 of result.data) {
-          const projectRoots = project2.roots.map((root2) => root2.path).filter((path) => isAbsolute6(path));
-          if (projectRoots.length === 0) continue;
+          const absoluteRoots = project2.roots.map((root2) => root2.path).filter((path) => isAbsolute6(path));
+          if (absoluteRoots.length === 0) continue;
+          const allowedFlags = await Promise.all(absoluteRoots.map((path) => isAllowedCodexWorkspacePath(path)));
+          const allowedProjectRoots = absoluteRoots.filter((_, index) => allowedFlags[index] === true);
+          if (allowedProjectRoots.length === 0) continue;
           projectIds.add(project2.id);
-          roots.push(...projectRoots);
+          roots.push(...allowedProjectRoots);
         }
         cursor3 = typeof result.nextCursor === "string" && result.nextCursor.length > 0 ? result.nextCursor : void 0;
         if (cursor3 === void 0) break;
@@ -112930,8 +112939,10 @@ var CodexWorkspaceAuthorityService = class {
         if (cursor3 === void 0) break;
       }
     }
-    for (const workspace2 of deriveCodexCwdWorkspaces(threads)) {
-      if (isAbsolute6(workspace2.path)) roots.push(workspace2.path);
+    const derivedPaths = deriveCodexCwdWorkspaces(threads).map((workspace2) => workspace2.path).filter((path) => isAbsolute6(path));
+    const derivedAllowed = await Promise.all(derivedPaths.map((path) => isAllowedCodexWorkspacePath(path)));
+    for (let index = 0; index < derivedPaths.length; index += 1) {
+      if (derivedAllowed[index] === true) roots.push(derivedPaths[index]);
     }
     return { projectIds, roots };
   }
@@ -112949,7 +112960,7 @@ var CodexWorkspaceAuthorityService = class {
       return { thread: listed, ...typeof listed.cwd === "string" && listed.cwd.length > 0 ? { cwd: listed.cwd } : {} };
     }
     const thread = extractThread(result);
-    if (thread === void 0 || thread.id !== threadId || !isThreadAllowedByWorkspaceAuthority(thread, authority)) {
+    if (thread === void 0 || thread.id !== threadId || !await isAllowedCodexThread(thread, authority)) {
       throw new RpcError("CODEX_THREAD_NOT_ALLOWED", "The Codex thread is not available through this Remote Host.");
     }
     return { thread, ...typeof thread.cwd === "string" && thread.cwd.length > 0 ? { cwd: thread.cwd } : {} };
@@ -112966,7 +112977,7 @@ var CodexWorkspaceAuthorityService = class {
       }));
       const thread = result.data.find((item) => item.id === threadId);
       if (thread !== void 0) {
-        return isThreadAllowedByWorkspaceAuthority(thread, authority) ? thread : void 0;
+        return await isAllowedCodexThread(thread, authority) ? thread : void 0;
       }
       cursor3 = typeof result.nextCursor === "string" && result.nextCursor.length > 0 ? result.nextCursor : void 0;
       if (cursor3 === void 0) break;
@@ -112977,8 +112988,8 @@ var CodexWorkspaceAuthorityService = class {
     if (!isAbsolute6(path)) {
       throw new RpcError("CODEX_PATH_NOT_ALLOWED", "The CodeX working directory is not available as a Workspace.");
     }
-    const authority = await this.readWorkspaceAuthority();
     const lexicalCandidate = resolve5(path);
+    await assertAllowedWorkspacePath(lexicalCandidate, CODEX_PATH_GUARD_OPTIONS);
     let canonicalCandidate;
     try {
       canonicalCandidate = await realpath4(path);
@@ -112986,6 +112997,8 @@ var CodexWorkspaceAuthorityService = class {
     } catch {
       throw new RpcError("CODEX_PATH_NOT_ALLOWED", "The CodeX working directory is not available as a Workspace.");
     }
+    await assertAllowedWorkspacePath(canonicalCandidate, CODEX_PATH_GUARD_OPTIONS);
+    const authority = await this.readWorkspaceAuthority();
     for (const root2 of authority.roots) {
       try {
         const lexicalRoot = resolve5(root2);
@@ -113006,13 +113019,25 @@ var CodexWorkspaceAuthorityService = class {
     return paths;
   }
 };
-function filterThreadListByWorkspaceAuthority(result, authority) {
+var RESOLVE_REALPATH_FAST = async (target3) => realpathSync2(target3);
+async function isAllowedCodexWorkspacePath(path) {
+  return !await isDisallowedWorkspacePath(path, { resolveRealpath: RESOLVE_REALPATH_FAST });
+}
+async function isAllowedCodexThread(thread, authority) {
+  if (!isThreadAllowedByWorkspaceAuthority(thread, authority)) return false;
+  const cwd2 = typeof thread.cwd === "string" && thread.cwd.length > 0 ? thread.cwd : void 0;
+  if (cwd2 !== void 0 && !await isAllowedCodexWorkspacePath(cwd2)) return false;
+  return true;
+}
+async function filterThreadListByWorkspaceAuthority(result, authority) {
   if (!isRecord16(result) || !Array.isArray(result.data)) {
     throw new RpcError("CODEX_INVALID_RESPONSE", "Codex App Server returned an invalid thread list.");
   }
+  const records = result.data.filter((record13) => isRecord16(record13));
+  const allowedFlags = await Promise.all(records.map((record13) => isAllowedCodexThread(record13, authority)));
   return {
     ...result,
-    data: result.data.map((record13) => isRecord16(record13) ? record13 : void 0).filter((thread) => thread !== void 0 && isThreadAllowedByWorkspaceAuthority(thread, authority))
+    data: records.filter((_, index) => allowedFlags[index] === true)
   };
 }
 function isThreadAllowedByWorkspaceAuthority(thread, authority) {
@@ -113021,12 +113046,52 @@ function isThreadAllowedByWorkspaceAuthority(thread, authority) {
   const cwd2 = typeof thread.cwd === "string" ? thread.cwd : void 0;
   return cwd2 !== void 0 && authority.roots.some((root2) => containsCodexPath(root2, cwd2));
 }
+function isWindowsAbsolutePath(value) {
+  return /^[A-Za-z]:[\\/]/u.test(value) || /^\\\\[^\\]+\\[^\\]+/u.test(value) || /^\\\\[?.]\\/u.test(value);
+}
+function normalizeAbsoluteCodexPath(raw) {
+  if (raw.length === 0 || raw.includes("\0")) return void 0;
+  if (isWindowsAbsolutePath(raw)) {
+    let cleaned = raw.replace(/\//gu, "\\");
+    if (/^\\\\[?.]\\UNC\\/iu.test(cleaned)) {
+      cleaned = `\\\\${cleaned.slice(8)}`;
+    } else if (/^\\\\[?.]\\[A-Za-z]:(?:\\|$)/u.test(cleaned)) {
+      cleaned = cleaned.slice(4);
+    }
+    if (!/^[A-Za-z]:\\/u.test(cleaned) && !/^\\\\[^\\]+\\[^\\]+/u.test(cleaned)) {
+      return void 0;
+    }
+    let normalized2 = win324.normalize(cleaned);
+    const parsedRoot = win324.parse(normalized2).root;
+    const isRoot = normalized2.toLowerCase() === parsedRoot.toLowerCase();
+    if (!isRoot) {
+      normalized2 = normalized2.replace(/\\+$/u, "");
+    }
+    return { kind: "win32", normalized: normalized2.toLowerCase() };
+  }
+  if (!posix3.isAbsolute(raw)) return void 0;
+  let normalized = posix3.normalize(raw);
+  if (normalized.length > 1) {
+    normalized = normalized.replace(/\/+$/u, "") || "/";
+  }
+  return { kind: "posix", normalized };
+}
 function containsCodexPath(root2, candidate) {
-  const normalizedRoot = normalizeCodexPathForCompare(root2);
-  const normalizedCandidate = normalizeCodexPathForCompare(candidate);
-  return normalizedCandidate === normalizedRoot || normalizedCandidate.startsWith(`${normalizedRoot}/`) || normalizedCandidate.startsWith(`${normalizedRoot}\\`);
+  const normalizedRoot = normalizeAbsoluteCodexPath(root2);
+  const normalizedCandidate = normalizeAbsoluteCodexPath(candidate);
+  if (normalizedRoot === void 0 || normalizedCandidate === void 0 || normalizedRoot.kind !== normalizedCandidate.kind) {
+    return false;
+  }
+  if (normalizedRoot.kind === "win32") {
+    const rel2 = win324.relative(normalizedRoot.normalized, normalizedCandidate.normalized);
+    return rel2 === "" || rel2 !== ".." && !rel2.startsWith("..\\") && !win324.isAbsolute(rel2);
+  }
+  const rel = posix3.relative(normalizedRoot.normalized, normalizedCandidate.normalized);
+  return rel === "" || rel !== ".." && !rel.startsWith("../") && !posix3.isAbsolute(rel);
 }
 function normalizeCodexPathForCompare(path) {
+  const normalized = normalizeAbsoluteCodexPath(path);
+  if (normalized !== void 0) return normalized.normalized;
   return path.replace(/[\\/]+$/u, "") || path;
 }
 function codexDirectoryCrumbs(root2, path) {
@@ -117683,14 +117748,14 @@ function agySelectionArgs(catalog, modelId, effort) {
 }
 
 // packages/plugin/src/acp/adapters/antigravity/image-store.ts
-import { promises as fs, realpathSync as realpathSync2, constants as constants6 } from "node:fs";
+import { promises as fs, realpathSync as realpathSync3, constants as constants6 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join as join13, basename as basename8 } from "node:path";
 import { createHash as createHash8, randomUUID as randomUUID18 } from "node:crypto";
 var EXTENSIONS = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif" };
 var IMAGE_NAME = /^[0-9a-f-]{36}\.(png|jpg|webp|gif)$/;
 var TTL = 24 * 60 * 60 * 1e3;
-var AGY_IMAGE_ROOT = join13(realpathSync2(tmpdir()), `dsh-remote-agy-images-${process.getuid?.() ?? "user"}`);
+var AGY_IMAGE_ROOT = join13(realpathSync3(tmpdir()), `dsh-remote-agy-images-${process.getuid?.() ?? "user"}`);
 var stagingChain = Promise.resolve();
 var sessionFolder = (sessionId) => createHash8("sha256").update(sessionId).digest("hex");
 async function privateDirectory(path) {
@@ -123860,7 +123925,7 @@ import { execFile as execFile4, execFileSync as execFileSync2 } from "node:child
 import { existsSync as existsSync3, constants as constants7, accessSync as accessSync2, statSync as statSync3 } from "node:fs";
 import { access as access5, stat as stat10 } from "node:fs/promises";
 import { homedir as homedir7 } from "node:os";
-import { dirname as dirname9, join as join18, posix as posix3, win32 as win324 } from "node:path";
+import { dirname as dirname9, join as join18, posix as posix4, win32 as win325 } from "node:path";
 import { promisify as promisify5 } from "node:util";
 var execFileAsync2 = promisify5(execFile4);
 var BUILTIN_ACP_SPECS = Object.freeze({
@@ -123978,7 +124043,7 @@ async function candidateBinaryPathsAsync(id7, options = {}) {
   return buildCandidateBinaryPaths(id7, platform3, env, home, resolvedPrefix);
 }
 function buildCandidateBinaryPaths(id7, platform3, env, home, resolvedPrefix) {
-  const pJoin = platform3 === "win32" ? win324.join : posix3.join;
+  const pJoin = platform3 === "win32" ? win325.join : posix4.join;
   const localAppData = env.LOCALAPPDATA ?? (platform3 === "win32" ? pJoin(home, "AppData", "Local") : "");
   const appData = env.APPDATA ?? (platform3 === "win32" ? pJoin(home, "AppData", "Roaming") : "");
   const programFiles = env.ProgramFiles ?? (platform3 === "win32" ? "C:\\Program Files" : "");
@@ -124154,7 +124219,7 @@ async function lookupSystemPathAsync(command, platform3 = process.platform, chec
     }
     const firstLine = lines.find((line) => line.trim().length > 0);
     if (firstLine && await checkExecutable(firstLine.trim())) {
-      return posix3.resolve(firstLine.trim());
+      return posix4.resolve(firstLine.trim());
     }
     return void 0;
   } catch {
@@ -124167,7 +124232,7 @@ async function findExistingBinaryAsync(id7, options = {}) {
   const candidates = await candidateBinaryPathsAsync(id7, options);
   for (const candidate of candidates) {
     if (await check2(candidate)) {
-      return platform3 === "win32" ? win324.resolve(candidate) : posix3.resolve(candidate);
+      return platform3 === "win32" ? win325.resolve(candidate) : posix4.resolve(candidate);
     }
   }
   const defaultCmd = DEFAULT_BACKEND_COMMANDS[id7] ?? id7;
