@@ -1,4 +1,3 @@
-import { realpathSync } from 'node:fs'
 import { readdir, realpath, stat } from 'node:fs/promises'
 import { basename, isAbsolute, posix, relative, resolve, win32 } from 'node:path'
 import { deriveCodexCwdWorkspaces } from '@dsh-remote/client-core'
@@ -107,14 +106,20 @@ export class CodexWorkspaceAuthorityService {
   }
 
   async requireCodexWorkspacePath(path: string): Promise<string> {
+    await assertAllowedWorkspacePath(path, CODEX_PATH_GUARD_OPTIONS)
     if (!isAbsolute(path)) {
       throw new RpcError('CODEX_PATH_NOT_ALLOWED', 'The CodeX working directory is not available as a Workspace.')
     }
-    const lexicalCandidate = resolve(path)
+    let lexicalCandidate: string
+    try {
+      lexicalCandidate = resolve(path)
+    } catch {
+      throw new RpcError('CODEX_PATH_NOT_ALLOWED', 'The CodeX working directory is not available as a Workspace.')
+    }
     await assertAllowedWorkspacePath(lexicalCandidate, CODEX_PATH_GUARD_OPTIONS)
     let candidate: string
     try {
-      candidate = await realpath(path)
+      candidate = await realpath(lexicalCandidate)
       if (!(await stat(candidate)).isDirectory()) throw new Error('not a directory')
     } catch {
       throw new RpcError('CODEX_PATH_NOT_ALLOWED', 'The CodeX working directory is not available as a Workspace.')
@@ -191,23 +196,22 @@ export class CodexWorkspaceAuthorityService {
   private async readWorkspaceAuthorityUncached(
     listedThreads?: Record<string, unknown>[],
   ): Promise<CodexWorkspaceAuthority> {
+    const pathCheckCache = new Map<string, Promise<boolean>>()
     const projectIds = new Set<string>()
     const roots: string[] = []
     let cursor: string | null | undefined
     try {
       for (let page = 0; page < MAX_CODEX_PAGES; page += 1) {
-        const result = sanitizeProjectList(await this.callUpstream('project/list', {
-          limit: CODEX_PAGE_LIMIT,
-          ...(cursor === undefined ? {} : { cursor }),
-        })) as { data: Array<{ id: string; roots: Array<{ path: string }> }>; nextCursor?: string | null }
+        const result = await filterProjectListByWorkspaceGuard(
+          sanitizeProjectList(await this.callUpstream('project/list', {
+            limit: CODEX_PAGE_LIMIT,
+            ...(cursor === undefined ? {} : { cursor }),
+          })),
+          pathCheckCache,
+        )
         for (const project of result.data) {
-          const absoluteRoots = project.roots.map(root => root.path).filter(path => isAbsolute(path))
-          if (absoluteRoots.length === 0) continue
-          const allowedFlags = await Promise.all(absoluteRoots.map(path => isAllowedCodexWorkspacePath(path)))
-          const allowedProjectRoots = absoluteRoots.filter((_, index) => allowedFlags[index] === true)
-          if (allowedProjectRoots.length === 0) continue
           projectIds.add(project.id)
-          roots.push(...allowedProjectRoots)
+          roots.push(...project.roots.map(root => root.path))
         }
         cursor = typeof result.nextCursor === 'string' && result.nextCursor.length > 0 ? result.nextCursor : undefined
         if (cursor === undefined) break
@@ -236,7 +240,9 @@ export class CodexWorkspaceAuthorityService {
     const derivedPaths = deriveCodexCwdWorkspaces(threads)
       .map(workspace => workspace.path)
       .filter(path => isAbsolute(path))
-    const derivedAllowed = await Promise.all(derivedPaths.map(path => isAllowedCodexWorkspacePath(path)))
+    const derivedAllowed = await Promise.all(
+      derivedPaths.map(path => isAllowedCodexWorkspacePath(path, pathCheckCache)),
+    )
     for (let index = 0; index < derivedPaths.length; index += 1) {
       if (derivedAllowed[index] === true) roots.push(derivedPaths[index]!)
     }
@@ -287,14 +293,20 @@ export class CodexWorkspaceAuthorityService {
   }
 
   private async resolveCodexDirectory(path: string): Promise<{ path: string; root: string; canonicalRoot: string }> {
+    await assertAllowedWorkspacePath(path, CODEX_PATH_GUARD_OPTIONS)
     if (!isAbsolute(path)) {
       throw new RpcError('CODEX_PATH_NOT_ALLOWED', 'The CodeX working directory is not available as a Workspace.')
     }
-    const lexicalCandidate = resolve(path)
+    let lexicalCandidate: string
+    try {
+      lexicalCandidate = resolve(path)
+    } catch {
+      throw new RpcError('CODEX_PATH_NOT_ALLOWED', 'The CodeX working directory is not available as a Workspace.')
+    }
     await assertAllowedWorkspacePath(lexicalCandidate, CODEX_PATH_GUARD_OPTIONS)
     let canonicalCandidate: string
     try {
-      canonicalCandidate = await realpath(path)
+      canonicalCandidate = await realpath(lexicalCandidate)
       if (!(await stat(canonicalCandidate)).isDirectory()) throw new Error('not a directory')
     } catch {
       throw new RpcError('CODEX_PATH_NOT_ALLOWED', 'The CodeX working directory is not available as a Workspace.')
@@ -324,19 +336,71 @@ export class CodexWorkspaceAuthorityService {
   }
 }
 
-const RESOLVE_REALPATH_FAST = async (target: string): Promise<string> => realpathSync(target)
+export interface FilteredCodexProject extends Record<string, unknown> {
+  id: string
+  roots: Array<{ path: string }>
+}
 
-async function isAllowedCodexWorkspacePath(path: string): Promise<boolean> {
-  return !(await isDisallowedWorkspacePath(path, { resolveRealpath: RESOLVE_REALPATH_FAST }))
+export interface FilteredCodexProjectList extends Record<string, unknown> {
+  data: FilteredCodexProject[]
+  nextCursor?: string | null
+}
+
+function isAllowedCodexWorkspacePath(
+  path: string,
+  cache?: Map<string, Promise<boolean>>,
+): Promise<boolean> {
+  if (cache !== undefined) {
+    const cached = cache.get(path)
+    if (cached !== undefined) return cached
+  }
+  const pending = isDisallowedWorkspacePath(path).then(disallowed => !disallowed)
+  cache?.set(path, pending)
+  return pending
+}
+
+export async function filterProjectListByWorkspaceGuard(
+  result: unknown,
+  pathCheckCache?: Map<string, Promise<boolean>>,
+): Promise<FilteredCodexProjectList> {
+  if (!isRecord(result) || !Array.isArray(result.data)) {
+    throw new RpcError('CODEX_INVALID_RESPONSE', 'Codex App Server returned an invalid project list.')
+  }
+  const cache = pathCheckCache ?? new Map<string, Promise<boolean>>()
+  const filtered = await Promise.all(result.data.map(async item => {
+    if (!isRecord(item) || typeof item.id !== 'string' || !Array.isArray(item.roots)) {
+      return undefined
+    }
+    const absoluteRoots = item.roots.flatMap(root => {
+      const path = isRecord(root) && typeof root.path === 'string' && root.path.length > 0 ? root.path : undefined
+      return path === undefined || !isAbsolute(path) ? [] : [{ path }]
+    })
+    if (absoluteRoots.length === 0) return undefined
+    const allowedFlags = await Promise.all(
+      absoluteRoots.map(root => isAllowedCodexWorkspacePath(root.path, cache)),
+    )
+    const allowedRoots = absoluteRoots.filter((_, index) => allowedFlags[index] === true)
+    if (allowedRoots.length === 0) return undefined
+    return {
+      ...item,
+      id: item.id,
+      roots: allowedRoots,
+    } satisfies FilteredCodexProject
+  }))
+  return {
+    ...result,
+    data: filtered.filter((project): project is FilteredCodexProject => project !== undefined),
+  }
 }
 
 async function isAllowedCodexThread(
   thread: Record<string, unknown>,
   authority: CodexWorkspaceAuthority,
+  pathCheckCache?: Map<string, Promise<boolean>>,
 ): Promise<boolean> {
   if (!isThreadAllowedByWorkspaceAuthority(thread, authority)) return false
   const cwd = typeof thread.cwd === 'string' && thread.cwd.length > 0 ? thread.cwd : undefined
-  if (cwd !== undefined && !(await isAllowedCodexWorkspacePath(cwd))) return false
+  if (cwd !== undefined && !(await isAllowedCodexWorkspacePath(cwd, pathCheckCache))) return false
   return true
 }
 
@@ -348,7 +412,10 @@ export async function filterThreadListByWorkspaceAuthority(
     throw new RpcError('CODEX_INVALID_RESPONSE', 'Codex App Server returned an invalid thread list.')
   }
   const records = result.data.filter((record): record is Record<string, unknown> => isRecord(record))
-  const allowedFlags = await Promise.all(records.map(record => isAllowedCodexThread(record, authority)))
+  const pathCheckCache = new Map<string, Promise<boolean>>()
+  const allowedFlags = await Promise.all(
+    records.map(record => isAllowedCodexThread(record, authority, pathCheckCache)),
+  )
   return {
     ...result,
     data: records.filter((_, index) => allowedFlags[index] === true),
@@ -363,9 +430,10 @@ export function isThreadAllowedByWorkspaceAuthority(thread: Record<string, unkno
 }
 
 function isWindowsAbsolutePath(value: string): boolean {
-  return /^[A-Za-z]:[\\/]/u.test(value)
-    || /^\\\\[^\\]+\\[^\\]+/u.test(value)
-    || /^\\\\[?.]\\/u.test(value)
+  const cleaned = value.replace(/\//gu, '\\')
+  return /^[A-Za-z]:\\/u.test(cleaned)
+    || /^\\\\[?.]\\/u.test(cleaned)
+    || /^\\\\[^\\]+\\[^\\]+/u.test(cleaned)
 }
 
 function normalizeAbsoluteCodexPath(raw: string): { kind: 'win32' | 'posix'; normalized: string } | undefined {

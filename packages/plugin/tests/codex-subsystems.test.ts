@@ -18,6 +18,8 @@ import { CodexThreadLifecycle } from '../src/codex/thread-lifecycle.js'
 import {
   CodexWorkspaceAuthorityService,
   containsCodexPath,
+  filterProjectListByWorkspaceGuard,
+  filterThreadListByWorkspaceAuthority,
 } from '../src/codex/workspace-authority.js'
 
 const tempDirs: string[] = []
@@ -155,6 +157,13 @@ describe('CodexWorkspaceAuthorityService workspace-path-guard enforcement', () =
       { name: 'posix nul byte', root: '/allowed/project', candidate: '/allowed/project\0/sub', expected: false },
       { name: 'win32 mixed slashes and drive case', root: 'C:\\Users\\dev\\project', candidate: 'c:/Users/dev/project/packages', expected: true },
       { name: 'win32 extended prefix', root: '\\\\?\\C:\\Users\\dev\\project', candidate: 'C:\\Users\\dev\\project\\sub', expected: true },
+      { name: 'win32 forward-slash extended prefix root', root: '//?/C:/Users/dev/project', candidate: 'C:\\Users\\dev\\project\\sub', expected: true },
+      { name: 'win32 forward-slash extended prefix candidate', root: 'C:\\Users\\dev\\project', candidate: '//?/C:/Users/dev/project/sub', expected: true },
+      { name: 'win32 forward-slash extended prefix dot-dot escape', root: '//?/C:/Users/dev/project', candidate: '//?/C:/Users/dev/project/../.dsh', expected: false },
+      { name: 'win32 forward-slash extended UNC root', root: '//?/UNC/server/share/project', candidate: '\\\\server\\share\\project\\sub', expected: true },
+      { name: 'win32 forward-slash UNC root', root: '//server/share/project', candidate: '\\\\server\\share\\project\\sub', expected: true },
+      { name: 'win32 forward-slash UNC candidate', root: '\\\\server\\share\\project', candidate: '//server/share/project/sub', expected: true },
+      { name: 'win32 forward-slash UNC dot-dot escape', root: '//server/share/project', candidate: '//server/share/project/../secret', expected: false },
       { name: 'win32 dot-dot escape to .dsh', root: 'C:\\Users\\dev\\project', candidate: 'C:\\Users\\dev\\project\\..\\.dsh\\ds-harness-remote', expected: false },
       { name: 'win32 different drive', root: 'C:\\Users\\dev\\project', candidate: 'D:\\Users\\dev\\project\\sub', expected: false },
       { name: 'mixed posix and win32', root: '/allowed/project', candidate: 'C:\\allowed\\project', expected: false },
@@ -215,6 +224,7 @@ describe('CodexWorkspaceAuthorityService workspace-path-guard enforcement', () =
             return {
               data: [
                 { id: 'proj-home', name: 'Home', roots: [{ path: fakeHome }] },
+                { id: 'proj-mixed', name: 'Mixed', roots: [{ path: fakeHome }, { path: fakeDshHome }, { path: linkToDsh }, { path: allowedProject }] },
                 { id: 'proj-allowed', name: 'Project', roots: [{ path: allowedProject }] },
               ],
               nextCursor: null,
@@ -252,7 +262,20 @@ describe('CodexWorkspaceAuthorityService workspace-path-guard enforcement', () =
           async () => undefined,
         )!
 
-        // 1. thread/start rejects disallowed paths and allows legitimate project subdir
+        // 0. project/list RPC filters disallowed projects and strips disallowed roots from mixed multi-root projects
+        const listedProjects = await peer.call({
+          method: 'project/list',
+          params: {},
+        }) as { data: Array<{ id: string; roots: Array<{ path: string }> }>; nextCursor: string | null }
+        expect(listedProjects).toEqual({
+          data: [
+            { id: 'proj-mixed', name: 'Mixed', roots: [{ path: allowedProject }] },
+            { id: 'proj-allowed', name: 'Project', roots: [{ path: allowedProject }] },
+          ],
+          nextCursor: null,
+        })
+
+        // 1. thread/start rejects disallowed paths (including NUL-byte paths as RpcError) and allows legitimate project subdir
         await runScenarios([
           { name: 'thread/start rejects DSH_HOME', path: fakeDshHome },
           { name: 'thread/start rejects DSH_HOME child', path: fakeDshRemote },
@@ -261,13 +284,14 @@ describe('CodexWorkspaceAuthorityService workspace-path-guard enforcement', () =
           { name: 'thread/start rejects system directory', path: systemDir },
           { name: 'thread/start rejects symlink to DSH_HOME', path: linkToDsh },
           { name: 'thread/start rejects dot-dot escape to DSH_HOME', path: dotDotToDsh },
+          { name: 'thread/start rejects NUL-byte path as RpcError', path: `${allowedProject}\0` },
         ].map(entry => ({
           name: entry.name,
           run: async () => {
             await expect(peer.call({
               method: 'thread/start',
               params: { cwd: entry.path },
-            })).rejects.toMatchObject({ code: 'CODEX_PATH_NOT_ALLOWED' })
+            })).rejects.toSatisfy((error: unknown) => error instanceof RpcError && error.code === 'CODEX_PATH_NOT_ALLOWED')
           },
         })))
         expect(upstreamThreadStarts).toEqual([])
@@ -278,7 +302,7 @@ describe('CodexWorkspaceAuthorityService workspace-path-guard enforcement', () =
         })).resolves.toMatchObject({ thread: { id: 'thr-created', cwd: allowedSubdir } })
         expect(upstreamThreadStarts).toEqual([allowedSubdir])
 
-        // 2. dsh/directoryList rejects disallowed paths and omits disallowed / symlinked children
+        // 2. dsh/directoryList rejects disallowed paths (including NUL-byte paths as RpcError) and omits disallowed / symlinked children
         await runScenarios([
           { name: 'directoryList rejects DSH_HOME', path: fakeDshHome },
           { name: 'directoryList rejects DSH_HOME child', path: fakeDshRemote },
@@ -286,13 +310,14 @@ describe('CodexWorkspaceAuthorityService workspace-path-guard enforcement', () =
           { name: 'directoryList rejects filesystem root', path: fsRoot },
           { name: 'directoryList rejects system directory', path: systemDir },
           { name: 'directoryList rejects symlink to DSH_HOME', path: linkToDsh },
+          { name: 'directoryList rejects NUL-byte path as RpcError', path: `${allowedProject}\0` },
         ].map(entry => ({
           name: entry.name,
           run: async () => {
             await expect(peer.call({
               method: 'dsh/directoryList',
               params: { path: entry.path },
-            })).rejects.toMatchObject({ code: 'CODEX_PATH_NOT_ALLOWED' })
+            })).rejects.toSatisfy((error: unknown) => error instanceof RpcError && error.code === 'CODEX_PATH_NOT_ALLOWED')
           },
         })))
 
@@ -343,6 +368,114 @@ describe('CodexWorkspaceAuthorityService workspace-path-guard enforcement', () =
       } finally {
         await domain.close()
       }
+    })
+  })
+
+  it('returns an empty project/list when upstream only has disallowed projects and deduplicates repeated async path checks', async () => {
+    const fakeHome = makeTempDir('codex-guard-fallback-home-')
+    const fakeDshHome = join(fakeHome, '.dsh')
+    const fakeDshRemote = join(fakeDshHome, 'ds-harness-remote')
+    const allowedProject = join(fakeHome, 'project')
+    const allowedSubdir = join(allowedProject, 'packages')
+    mkdirSync(fakeDshRemote, { recursive: true })
+    mkdirSync(allowedSubdir, { recursive: true })
+
+    await withIsolatedHomeEnv(fakeHome, fakeDshHome, async () => {
+      const fakeAppServer: CodexAppServerLike = {
+        start: async () => undefined,
+        close: async () => undefined,
+        isReady: () => true,
+        call: async (method: string) => {
+          if (method === 'account/read') {
+            return { account: { type: 'chatgpt' }, requiresOpenaiAuth: false }
+          }
+          if (method === 'project/list') {
+            return {
+              data: [
+                { id: 'proj-home', name: 'Home', roots: [{ path: fakeHome }] },
+                { id: 'proj-dsh', name: 'DSH', roots: [{ path: fakeDshHome }] },
+              ],
+              nextCursor: null,
+            }
+          }
+          if (method === 'thread/list') {
+            return {
+              data: [
+                { id: 'thr-allowed-1', cwd: allowedSubdir },
+                { id: 'thr-allowed-2', cwd: allowedSubdir },
+                { id: 'thr-home', cwd: fakeHome },
+                { id: 'thr-dsh', cwd: fakeDshRemote },
+              ],
+              nextCursor: null,
+            }
+          }
+          throw new RpcError('METHOD_NOT_FOUND', `Unexpected ${method}`)
+        },
+        respond: async () => undefined,
+        respondError: async () => undefined,
+        onInbound: () => () => undefined,
+        onUnavailable: () => () => undefined,
+      }
+
+      const domain = new CodexRemoteDomain(
+        { enabled: true, binary: 'codex' },
+        createLogger(),
+        () => fakeAppServer,
+      )
+      await domain.start()
+      try {
+        const peer = domain.createPeer(
+          { connectionId: 'conn-1', peerDeviceId: 'dev-1', peerName: 'Test Peer' } as never,
+          async () => undefined,
+        )!
+
+        // Upstream only has disallowed projects -> project/list returns empty so client falls back to thread/list consistently with Host
+        const listedProjects = await peer.call({ method: 'project/list', params: {} })
+        expect(listedProjects).toEqual({ data: [], nextCursor: null })
+
+        // thread/list falls back to deriving allowed workspaces from threads and keeps only allowed threads
+        const listedThreads = await peer.call({ method: 'thread/list', params: {} }) as {
+          data: Array<{ id: string }>
+        }
+        expect(listedThreads.data.map(item => item.id)).toEqual(['thr-allowed-1', 'thr-allowed-2'])
+      } finally {
+        await domain.close()
+      }
+
+      // Per-call deduplication in filterProjectListByWorkspaceGuard
+      const projectCache = new Map<string, Promise<boolean>>()
+      const filteredProjects = await filterProjectListByWorkspaceGuard({
+        data: [
+          { id: 'p1', name: 'One', roots: [{ path: allowedProject }, { path: fakeHome }] },
+          { id: 'p2', name: 'Two', roots: [{ path: allowedProject }, { path: fakeHome }] },
+        ],
+        nextCursor: null,
+      }, projectCache)
+      expect(filteredProjects.data).toEqual([
+        { id: 'p1', name: 'One', roots: [{ path: allowedProject }] },
+        { id: 'p2', name: 'Two', roots: [{ path: allowedProject }] },
+      ])
+      expect(projectCache.size).toBe(2)
+
+      // Repeated cwd async validation in filterThreadListByWorkspaceAuthority
+      const repeatedThreads = [
+        ...Array.from({ length: 15 }, (_, index) => ({
+          id: `thr-ok-${index}`,
+          projectId: 'proj-allowed',
+          cwd: allowedSubdir,
+        })),
+        ...Array.from({ length: 10 }, (_, index) => ({
+          id: `thr-bad-${index}`,
+          projectId: 'proj-allowed',
+          cwd: fakeDshRemote,
+        })),
+      ]
+      const filteredThreads = await filterThreadListByWorkspaceAuthority(
+        { data: repeatedThreads, nextCursor: null },
+        { projectIds: new Set(['proj-allowed']), roots: [allowedProject] },
+      ) as { data: Array<{ id: string }> }
+      expect(filteredThreads.data).toHaveLength(15)
+      expect(filteredThreads.data.every(item => item.id.startsWith('thr-ok-'))).toBe(true)
     })
   })
 })

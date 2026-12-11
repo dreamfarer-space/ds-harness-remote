@@ -112481,7 +112481,6 @@ function formatCandidateDiffLines(candidateLines, maxBytes2, maxLines) {
 }
 
 // packages/plugin/src/codex/workspace-authority.ts
-import { realpathSync as realpathSync2 } from "node:fs";
 import { readdir as readdir4, realpath as realpath4, stat as stat7 } from "node:fs/promises";
 import { basename as basename7, isAbsolute as isAbsolute6, posix as posix3, relative as relative2, resolve as resolve5, win32 as win324 } from "node:path";
 
@@ -112820,14 +112819,20 @@ var CodexWorkspaceAuthorityService = class {
     }
   }
   async requireCodexWorkspacePath(path) {
+    await assertAllowedWorkspacePath(path, CODEX_PATH_GUARD_OPTIONS);
     if (!isAbsolute6(path)) {
       throw new RpcError("CODEX_PATH_NOT_ALLOWED", "The CodeX working directory is not available as a Workspace.");
     }
-    const lexicalCandidate = resolve5(path);
+    let lexicalCandidate;
+    try {
+      lexicalCandidate = resolve5(path);
+    } catch {
+      throw new RpcError("CODEX_PATH_NOT_ALLOWED", "The CodeX working directory is not available as a Workspace.");
+    }
     await assertAllowedWorkspacePath(lexicalCandidate, CODEX_PATH_GUARD_OPTIONS);
     let candidate;
     try {
-      candidate = await realpath4(path);
+      candidate = await realpath4(lexicalCandidate);
       if (!(await stat7(candidate)).isDirectory()) throw new Error("not a directory");
     } catch {
       throw new RpcError("CODEX_PATH_NOT_ALLOWED", "The CodeX working directory is not available as a Workspace.");
@@ -112898,23 +112903,22 @@ var CodexWorkspaceAuthorityService = class {
     };
   }
   async readWorkspaceAuthorityUncached(listedThreads) {
+    const pathCheckCache = /* @__PURE__ */ new Map();
     const projectIds = /* @__PURE__ */ new Set();
     const roots = [];
     let cursor3;
     try {
       for (let page = 0; page < MAX_CODEX_PAGES2; page += 1) {
-        const result = sanitizeProjectList(await this.callUpstream("project/list", {
-          limit: CODEX_PAGE_LIMIT2,
-          ...cursor3 === void 0 ? {} : { cursor: cursor3 }
-        }));
+        const result = await filterProjectListByWorkspaceGuard(
+          sanitizeProjectList(await this.callUpstream("project/list", {
+            limit: CODEX_PAGE_LIMIT2,
+            ...cursor3 === void 0 ? {} : { cursor: cursor3 }
+          })),
+          pathCheckCache
+        );
         for (const project2 of result.data) {
-          const absoluteRoots = project2.roots.map((root2) => root2.path).filter((path) => isAbsolute6(path));
-          if (absoluteRoots.length === 0) continue;
-          const allowedFlags = await Promise.all(absoluteRoots.map((path) => isAllowedCodexWorkspacePath(path)));
-          const allowedProjectRoots = absoluteRoots.filter((_, index) => allowedFlags[index] === true);
-          if (allowedProjectRoots.length === 0) continue;
           projectIds.add(project2.id);
-          roots.push(...allowedProjectRoots);
+          roots.push(...project2.roots.map((root2) => root2.path));
         }
         cursor3 = typeof result.nextCursor === "string" && result.nextCursor.length > 0 ? result.nextCursor : void 0;
         if (cursor3 === void 0) break;
@@ -112940,7 +112944,9 @@ var CodexWorkspaceAuthorityService = class {
       }
     }
     const derivedPaths = deriveCodexCwdWorkspaces(threads).map((workspace2) => workspace2.path).filter((path) => isAbsolute6(path));
-    const derivedAllowed = await Promise.all(derivedPaths.map((path) => isAllowedCodexWorkspacePath(path)));
+    const derivedAllowed = await Promise.all(
+      derivedPaths.map((path) => isAllowedCodexWorkspacePath(path, pathCheckCache))
+    );
     for (let index = 0; index < derivedPaths.length; index += 1) {
       if (derivedAllowed[index] === true) roots.push(derivedPaths[index]);
     }
@@ -112985,14 +112991,20 @@ var CodexWorkspaceAuthorityService = class {
     return void 0;
   }
   async resolveCodexDirectory(path) {
+    await assertAllowedWorkspacePath(path, CODEX_PATH_GUARD_OPTIONS);
     if (!isAbsolute6(path)) {
       throw new RpcError("CODEX_PATH_NOT_ALLOWED", "The CodeX working directory is not available as a Workspace.");
     }
-    const lexicalCandidate = resolve5(path);
+    let lexicalCandidate;
+    try {
+      lexicalCandidate = resolve5(path);
+    } catch {
+      throw new RpcError("CODEX_PATH_NOT_ALLOWED", "The CodeX working directory is not available as a Workspace.");
+    }
     await assertAllowedWorkspacePath(lexicalCandidate, CODEX_PATH_GUARD_OPTIONS);
     let canonicalCandidate;
     try {
-      canonicalCandidate = await realpath4(path);
+      canonicalCandidate = await realpath4(lexicalCandidate);
       if (!(await stat7(canonicalCandidate)).isDirectory()) throw new Error("not a directory");
     } catch {
       throw new RpcError("CODEX_PATH_NOT_ALLOWED", "The CodeX working directory is not available as a Workspace.");
@@ -113019,14 +113031,49 @@ var CodexWorkspaceAuthorityService = class {
     return paths;
   }
 };
-var RESOLVE_REALPATH_FAST = async (target3) => realpathSync2(target3);
-async function isAllowedCodexWorkspacePath(path) {
-  return !await isDisallowedWorkspacePath(path, { resolveRealpath: RESOLVE_REALPATH_FAST });
+function isAllowedCodexWorkspacePath(path, cache) {
+  if (cache !== void 0) {
+    const cached2 = cache.get(path);
+    if (cached2 !== void 0) return cached2;
+  }
+  const pending = isDisallowedWorkspacePath(path).then((disallowed) => !disallowed);
+  cache?.set(path, pending);
+  return pending;
 }
-async function isAllowedCodexThread(thread, authority) {
+async function filterProjectListByWorkspaceGuard(result, pathCheckCache) {
+  if (!isRecord16(result) || !Array.isArray(result.data)) {
+    throw new RpcError("CODEX_INVALID_RESPONSE", "Codex App Server returned an invalid project list.");
+  }
+  const cache = pathCheckCache ?? /* @__PURE__ */ new Map();
+  const filtered = await Promise.all(result.data.map(async (item) => {
+    if (!isRecord16(item) || typeof item.id !== "string" || !Array.isArray(item.roots)) {
+      return void 0;
+    }
+    const absoluteRoots = item.roots.flatMap((root2) => {
+      const path = isRecord16(root2) && typeof root2.path === "string" && root2.path.length > 0 ? root2.path : void 0;
+      return path === void 0 || !isAbsolute6(path) ? [] : [{ path }];
+    });
+    if (absoluteRoots.length === 0) return void 0;
+    const allowedFlags = await Promise.all(
+      absoluteRoots.map((root2) => isAllowedCodexWorkspacePath(root2.path, cache))
+    );
+    const allowedRoots = absoluteRoots.filter((_, index) => allowedFlags[index] === true);
+    if (allowedRoots.length === 0) return void 0;
+    return {
+      ...item,
+      id: item.id,
+      roots: allowedRoots
+    };
+  }));
+  return {
+    ...result,
+    data: filtered.filter((project2) => project2 !== void 0)
+  };
+}
+async function isAllowedCodexThread(thread, authority, pathCheckCache) {
   if (!isThreadAllowedByWorkspaceAuthority(thread, authority)) return false;
   const cwd2 = typeof thread.cwd === "string" && thread.cwd.length > 0 ? thread.cwd : void 0;
-  if (cwd2 !== void 0 && !await isAllowedCodexWorkspacePath(cwd2)) return false;
+  if (cwd2 !== void 0 && !await isAllowedCodexWorkspacePath(cwd2, pathCheckCache)) return false;
   return true;
 }
 async function filterThreadListByWorkspaceAuthority(result, authority) {
@@ -113034,7 +113081,10 @@ async function filterThreadListByWorkspaceAuthority(result, authority) {
     throw new RpcError("CODEX_INVALID_RESPONSE", "Codex App Server returned an invalid thread list.");
   }
   const records = result.data.filter((record13) => isRecord16(record13));
-  const allowedFlags = await Promise.all(records.map((record13) => isAllowedCodexThread(record13, authority)));
+  const pathCheckCache = /* @__PURE__ */ new Map();
+  const allowedFlags = await Promise.all(
+    records.map((record13) => isAllowedCodexThread(record13, authority, pathCheckCache))
+  );
   return {
     ...result,
     data: records.filter((_, index) => allowedFlags[index] === true)
@@ -113047,7 +113097,8 @@ function isThreadAllowedByWorkspaceAuthority(thread, authority) {
   return cwd2 !== void 0 && authority.roots.some((root2) => containsCodexPath(root2, cwd2));
 }
 function isWindowsAbsolutePath(value) {
-  return /^[A-Za-z]:[\\/]/u.test(value) || /^\\\\[^\\]+\\[^\\]+/u.test(value) || /^\\\\[?.]\\/u.test(value);
+  const cleaned = value.replace(/\//gu, "\\");
+  return /^[A-Za-z]:\\/u.test(cleaned) || /^\\\\[?.]\\/u.test(cleaned) || /^\\\\[^\\]+\\[^\\]+/u.test(cleaned);
 }
 function normalizeAbsoluteCodexPath(raw) {
   if (raw.length === 0 || raw.includes("\0")) return void 0;
@@ -113122,7 +113173,9 @@ async function handleModelList(ctx, _connectionId, params) {
   return ctx.callUpstream("model/list", codexPermission(params).params);
 }
 async function handleProjectList(ctx, _connectionId, params) {
-  return sanitizeProjectList(await ctx.callUpstream("project/list", params));
+  return filterProjectListByWorkspaceGuard(
+    sanitizeProjectList(await ctx.callUpstream("project/list", params))
+  );
 }
 async function handleProjectMutation(method, ctx, params, assertCurrent) {
   const { projectId, beforeProjectId } = params;
@@ -117748,14 +117801,14 @@ function agySelectionArgs(catalog, modelId, effort) {
 }
 
 // packages/plugin/src/acp/adapters/antigravity/image-store.ts
-import { promises as fs, realpathSync as realpathSync3, constants as constants6 } from "node:fs";
+import { promises as fs, realpathSync as realpathSync2, constants as constants6 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join as join13, basename as basename8 } from "node:path";
 import { createHash as createHash8, randomUUID as randomUUID18 } from "node:crypto";
 var EXTENSIONS = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif" };
 var IMAGE_NAME = /^[0-9a-f-]{36}\.(png|jpg|webp|gif)$/;
 var TTL = 24 * 60 * 60 * 1e3;
-var AGY_IMAGE_ROOT = join13(realpathSync3(tmpdir()), `dsh-remote-agy-images-${process.getuid?.() ?? "user"}`);
+var AGY_IMAGE_ROOT = join13(realpathSync2(tmpdir()), `dsh-remote-agy-images-${process.getuid?.() ?? "user"}`);
 var stagingChain = Promise.resolve();
 var sessionFolder = (sessionId) => createHash8("sha256").update(sessionId).digest("hex");
 async function privateDirectory(path) {
