@@ -22,19 +22,22 @@
 | `apps/harmony` | #810, #756 |
 | `apps/server/src` | #856 |
 | `fixtures/pbt-traceability.json` | #862 |
+| `packages/app-core` | #893 |
+| `packages/app-core/src/app` | #893 |
 | `packages/app-core/src/lib` | #858, #756 |
 | `packages/app-core/src/locales` | #794 |
-| `packages/app-core/src/screens` | #858, #794, #756, #747 |
+| `packages/app-core/src/screens` | #896, #894, #892, #858, #794, #756, #747 |
 | `packages/app-core/src/services` | #858, #856, #794, #747 |
-| `packages/app-core/src/state` | #858, #747 |
+| `packages/app-core/src/state` | #891, #858, #747 |
+| `packages/app-core/src/ui` | #896, #890 |
 | `packages/client-core/src` | #861, #856, #855, #770, #747 |
 | `packages/crypto/src` | #857 |
-| `packages/plugin/src` | #861, #859, #856, #855, #778, #776, #770, #747, #682 |
+| `packages/plugin/src` | #895, #861, #859, #856, #855, #778, #776, #770, #747, #682 |
 | `packages/plugin/src/acp` | #859, #855, #747 |
 | `packages/plugin/src/client` | #861, #778 |
 | `packages/plugin/src/codex` | #855 |
 | `packages/protocol/src` | #857, #747 |
-| `packages/webrtc/src` | #857, #856, #770 |
+| `packages/webrtc/src` | #895, #857, #856, #770 |
 | `scripts/check-pbt-traceability.mjs` | #862 |
 | `scripts/check-repository-contracts.d.mts` | #862 |
 | `scripts/e2e` | #854 |
@@ -44,7 +47,35 @@
 | `scripts/pbt.mjs` | #862 |
 | `scripts/verify-install-migration.sh` | #772 |
 
-## Active Upstream Open PRs (17)
+## Active Upstream Open PRs (24)
+
+### #896: style(app-core): 减少主题强调色对普通界面元素的影响
+- Author: `@gcnyin` | Branch: `feat/rn-accent-restraint`
+- Touched files: `docs/design/DESIGN.md`, `packages/app-core/src/screens/about-screen.tsx`, `packages/app-core/src/screens/attention-inbox-sheet.tsx`, `packages/app-core/src/screens/automation/task-detail-view.tsx`, `packages/app-core/src/screens/automation/task-list-view.tsx`, `packages/app-core/src/screens/bot-mode-screen.tsx`, `packages/app-core/src/screens/bot-sidebar-section.tsx`, `packages/app-core/src/screens/bot/conversation.tsx`, `packages/app-core/src/screens/bot/ds-bot-settings-screen.tsx`, `packages/app-core/src/screens/bot/ds-bot-settings-subpages.tsx`, `packages/app-core/src/screens/bot/editor.tsx`, `packages/app-core/src/screens/bot/interactive-cards.tsx`, `packages/app-core/src/screens/bot/popover-menu.tsx`, `packages/app-core/src/screens/bot/profile-sections.tsx`, `packages/app-core/src/screens/bot/profile-subpages.tsx`, _(+50 more)_
+
+### #895: fix(plugin): improve WebRTC fallback diagnostics
+- Author: `@luojiyin1987` | Branch: `fix/webrtc-fallback-diagnostics`
+- Touched files: `packages/plugin/src/server-connection.ts`, `packages/plugin/tests/server-connection.test.ts`, `packages/webrtc/src/rtc-data-channel.ts`
+
+### #894: refactor(app-core): split bot shared-panels into domain modules
+- Author: `@dreamfarer-space` | Branch: `upstream/split-bot-shared-panels`
+- Touched files: `packages/app-core/src/screens/bot/browser-grants-section.tsx`, `packages/app-core/src/screens/bot/browser-pane.tsx`, `packages/app-core/src/screens/bot/ds-bot-settings-screen.tsx`, `packages/app-core/src/screens/bot/ds-bot-settings-subpages.tsx`, `packages/app-core/src/screens/bot/editor.tsx`, `packages/app-core/src/screens/bot/folder-picker-modal.tsx`, `packages/app-core/src/screens/bot/memory-panel.tsx`, `packages/app-core/src/screens/bot/panel-styles.ts`, `packages/app-core/src/screens/bot/panel-utils.ts`, `packages/app-core/src/screens/bot/profile-page.tsx`, `packages/app-core/src/screens/bot/profile-sections.tsx`, `packages/app-core/src/screens/bot/profile-subpages.tsx`, `packages/app-core/src/screens/bot/schedules-panel.tsx`, `packages/app-core/src/screens/bot/shared-panels.tsx`, `packages/app-core/tests/bot-ios-session-switch.test.ts`, _(+2 more)_
+
+### #893: refactor(app-core): modularize root shell into cohesive navigation and lifecycle hooks
+- Author: `@dreamfarer-space` | Branch: `upstream/modularize-root-shell-hooks`
+- Touched files: `packages/app-core/App.tsx`, `packages/app-core/src/app/root-overlays.tsx`, `packages/app-core/src/app/route-layer.tsx`, `packages/app-core/src/app/route-screen-renderer.tsx`, `packages/app-core/src/app/use-app-lifecycle.ts`, `packages/app-core/src/app/use-deep-links-and-share.ts`, `packages/app-core/src/app/use-hardware-back.ts`, `packages/app-core/src/app/use-navigation-stack.ts`, `packages/app-core/src/app/use-session-routing.ts`, `packages/app-core/tests/app-lifecycle-hooks.test.ts`, `packages/app-core/tests/app-navigation-hooks.test.ts`
+
+### #892: refactor(app-core): split attention inbox into feature folder with stable re-exports
+- Author: `@dreamfarer-space` | Branch: `upstream/split-attention-inbox-feature-folder`
+- Touched files: `packages/app-core/src/screens/attention-inbox-sheet.tsx`, `packages/app-core/src/screens/attention-inbox/attention-host-bridge-card.tsx`, `packages/app-core/src/screens/attention-inbox/attention-inbox-dropdowns.tsx`, `packages/app-core/src/screens/attention-inbox/attention-inbox-pill.tsx`, `packages/app-core/src/screens/attention-inbox/attention-inbox-sections.tsx`, `packages/app-core/src/screens/attention-inbox/model.ts`, `packages/app-core/src/screens/attention-inbox/styles.ts`, `packages/app-core/src/screens/attention-inbox/theme.ts`, `packages/app-core/src/screens/attention-inbox/use-attention-inbox-state.ts`, `packages/app-core/tests/attention-inbox.test.ts`
+
+### #891: refactor(app-core): split attention-store into cohesive sibling modules
+- Author: `@dreamfarer-space` | Branch: `upstream/split-attention-store`
+- Touched files: `packages/app-core/src/state/attention-legacy.ts`, `packages/app-core/src/state/attention-selectors.ts`, `packages/app-core/src/state/attention-store.ts`, `packages/app-core/src/state/attention-text.ts`, `packages/app-core/tests/attention-inbox.test.ts`
+
+### #890: refactor(app-core): extract syntax-highlight lexing helpers and add matrix tests
+- Author: `@dreamfarer-space` | Branch: `upstream/extract-syntax-highlight-lexing-helpers`
+- Touched files: `packages/app-core/src/ui/syntax-highlight.ts`, `packages/app-core/tests/syntax-highlight.test.ts`
 
 ### #862: test: 增加 PBT 家族与形式化状态机验证
 - Author: `@Aa728848` | Branch: `test/pbt-formal-infra`
@@ -114,7 +145,7 @@
 - Author: `@vccddd` | Branch: `agent/issue-594-bug-musl-aarch64-wrtc-peerconnection`
 - Touched files: `README.ja.md`, `README.md`, `README.zh.md`, `docs/network.md`, `packages/plugin/src/native-rtc-helper.ts`, `packages/plugin/src/server-connection.ts`, `packages/plugin/src/werift-rtc.ts`, `packages/plugin/tests/native-rtc-node-probe.test.ts`, `packages/plugin/tests/server-connection.test.ts`, `packages/plugin/tests/werift-rtc.test.ts`
 
-## Hot-Zone Source Files (111)
+## Hot-Zone Source Files (202)
 
 - `.github/workflows/ci.yml` (#772)
 - `.github/workflows/harmony-hap.yml` (#756)
@@ -132,6 +163,15 @@
 - `apps/server/src/server.ts` (#856)
 - `apps/server/src/store.ts` (#856)
 - `fixtures/pbt-traceability.json` (#862)
+- `packages/app-core/App.tsx` (#893)
+- `packages/app-core/src/app/root-overlays.tsx` (#893)
+- `packages/app-core/src/app/route-layer.tsx` (#893)
+- `packages/app-core/src/app/route-screen-renderer.tsx` (#893)
+- `packages/app-core/src/app/use-app-lifecycle.ts` (#893)
+- `packages/app-core/src/app/use-deep-links-and-share.ts` (#893)
+- `packages/app-core/src/app/use-hardware-back.ts` (#893)
+- `packages/app-core/src/app/use-navigation-stack.ts` (#893)
+- `packages/app-core/src/app/use-session-routing.ts` (#893)
 - `packages/app-core/src/lib/gated-store.ts` (#756)
 - `packages/app-core/src/lib/workspace-tree.ts` (#858)
 - `packages/app-core/src/locales/de-DE.ts` (#794)
@@ -143,22 +183,103 @@
 - `packages/app-core/src/locales/uk-UA.ts` (#794)
 - `packages/app-core/src/locales/zh-CN.ts` (#794)
 - `packages/app-core/src/locales/zh-TW.ts` (#794)
-- `packages/app-core/src/screens/bot/conversation.tsx` (#794)
-- `packages/app-core/src/screens/bot/styles.ts` (#794)
+- `packages/app-core/src/screens/about-screen.tsx` (#896)
+- `packages/app-core/src/screens/attention-inbox-sheet.tsx` (#896, #892)
+- `packages/app-core/src/screens/attention-inbox/attention-host-bridge-card.tsx` (#892)
+- `packages/app-core/src/screens/attention-inbox/attention-inbox-dropdowns.tsx` (#892)
+- `packages/app-core/src/screens/attention-inbox/attention-inbox-pill.tsx` (#892)
+- `packages/app-core/src/screens/attention-inbox/attention-inbox-sections.tsx` (#892)
+- `packages/app-core/src/screens/attention-inbox/model.ts` (#892)
+- `packages/app-core/src/screens/attention-inbox/styles.ts` (#892)
+- `packages/app-core/src/screens/attention-inbox/theme.ts` (#892)
+- `packages/app-core/src/screens/attention-inbox/use-attention-inbox-state.ts` (#892)
+- `packages/app-core/src/screens/automation/task-detail-view.tsx` (#896)
+- `packages/app-core/src/screens/automation/task-list-view.tsx` (#896)
+- `packages/app-core/src/screens/bot-mode-screen.tsx` (#896)
+- `packages/app-core/src/screens/bot-sidebar-section.tsx` (#896)
+- `packages/app-core/src/screens/bot/browser-grants-section.tsx` (#894)
+- `packages/app-core/src/screens/bot/browser-pane.tsx` (#894)
+- `packages/app-core/src/screens/bot/conversation.tsx` (#896, #794)
+- `packages/app-core/src/screens/bot/ds-bot-settings-screen.tsx` (#896, #894)
+- `packages/app-core/src/screens/bot/ds-bot-settings-subpages.tsx` (#896, #894)
+- `packages/app-core/src/screens/bot/editor.tsx` (#896, #894)
+- `packages/app-core/src/screens/bot/folder-picker-modal.tsx` (#894)
+- `packages/app-core/src/screens/bot/interactive-cards.tsx` (#896)
+- `packages/app-core/src/screens/bot/memory-panel.tsx` (#894)
+- `packages/app-core/src/screens/bot/panel-styles.ts` (#894)
+- `packages/app-core/src/screens/bot/panel-utils.ts` (#894)
+- `packages/app-core/src/screens/bot/popover-menu.tsx` (#896)
+- `packages/app-core/src/screens/bot/profile-page.tsx` (#894)
+- `packages/app-core/src/screens/bot/profile-sections.tsx` (#896, #894)
+- `packages/app-core/src/screens/bot/profile-subpages.tsx` (#896, #894)
+- `packages/app-core/src/screens/bot/reference-chat-modal.tsx` (#896)
+- `packages/app-core/src/screens/bot/reply-view.tsx` (#896)
+- `packages/app-core/src/screens/bot/schedules-panel.tsx` (#894)
+- `packages/app-core/src/screens/bot/shared-panels.tsx` (#896, #894)
+- `packages/app-core/src/screens/bot/side-chat-panel.tsx` (#896)
+- `packages/app-core/src/screens/bot/styles.ts` (#896, #794)
+- `packages/app-core/src/screens/bot/task-bar.tsx` (#896)
+- `packages/app-core/src/screens/bot/view-card.tsx` (#896)
+- `packages/app-core/src/screens/bot/view-chart.tsx` (#896)
+- `packages/app-core/src/screens/chat-screen.tsx` (#896)
+- `packages/app-core/src/screens/chat-trajectory.tsx` (#896)
+- `packages/app-core/src/screens/chat/activity-card-shared.tsx` (#896)
+- `packages/app-core/src/screens/chat/agents.tsx` (#896)
+- `packages/app-core/src/screens/chat/background-jobs-card.tsx` (#896)
 - `packages/app-core/src/screens/chat/chat-search.ts` (#858)
-- `packages/app-core/src/screens/chat/messages.tsx` (#794)
+- `packages/app-core/src/screens/chat/composer.tsx` (#896)
+- `packages/app-core/src/screens/chat/expanded-composer.tsx` (#896)
+- `packages/app-core/src/screens/chat/handoff-badge.tsx` (#896)
+- `packages/app-core/src/screens/chat/handoff-modal.tsx` (#896)
+- `packages/app-core/src/screens/chat/header-menu-popover.tsx` (#896)
+- `packages/app-core/src/screens/chat/messages.tsx` (#896, #794)
+- `packages/app-core/src/screens/chat/pickers.tsx` (#896)
+- `packages/app-core/src/screens/chat/session-activity.tsx` (#896)
+- `packages/app-core/src/screens/chat/session-info.tsx` (#896)
+- `packages/app-core/src/screens/chat/styles.ts` (#896)
 - `packages/app-core/src/screens/chat/use-chat-scroll.ts` (#747)
-- `packages/app-core/src/screens/host-sessions-drawer.tsx` (#756)
+- `packages/app-core/src/screens/connection-hero.tsx` (#896)
+- `packages/app-core/src/screens/device-screens.tsx` (#896)
+- `packages/app-core/src/screens/diagnostics-screen.tsx` (#896)
+- `packages/app-core/src/screens/dsh-web-screen.tsx` (#896)
+- `packages/app-core/src/screens/home-actions-menu.tsx` (#896)
+- `packages/app-core/src/screens/host-sessions-drawer.tsx` (#896, #756)
+- `packages/app-core/src/screens/host-switcher-sheet.tsx` (#896)
+- `packages/app-core/src/screens/intelligent-ui-card.tsx` (#896)
+- `packages/app-core/src/screens/message-actions.tsx` (#896)
+- `packages/app-core/src/screens/pdf-preview.tsx` (#896)
+- `packages/app-core/src/screens/remote-hosts-screen.tsx` (#896)
+- `packages/app-core/src/screens/settings-screen.tsx` (#896)
+- `packages/app-core/src/screens/setup-screens.tsx` (#896)
+- `packages/app-core/src/screens/terminal-panel.tsx` (#896)
+- `packages/app-core/src/screens/workspace-changes/changes-diff-viewer.tsx` (#896)
+- `packages/app-core/src/screens/workspace-changes/changes-drawers.tsx` (#896)
+- `packages/app-core/src/screens/workspace-changes/changes-file-list.tsx` (#896)
+- `packages/app-core/src/screens/workspace-changes/model.ts` (#896)
+- `packages/app-core/src/screens/workspace-file-viewer.tsx` (#896)
+- `packages/app-core/src/screens/workspace-files-panel.tsx` (#896)
+- `packages/app-core/src/screens/workspace-modals.tsx` (#896)
 - `packages/app-core/src/services/bot-catalog.ts` (#794)
 - `packages/app-core/src/services/cursor.ts` (#858, #747)
 - `packages/app-core/src/services/native-chacha-poly.ts` (#856)
 - `packages/app-core/src/state/acp-backend-helpers.ts` (#747)
+- `packages/app-core/src/state/attention-legacy.ts` (#891)
+- `packages/app-core/src/state/attention-selectors.ts` (#891)
+- `packages/app-core/src/state/attention-store.ts` (#891)
+- `packages/app-core/src/state/attention-text.ts` (#891)
 - `packages/app-core/src/state/connection-actions.ts` (#747)
 - `packages/app-core/src/state/event-reducer.ts` (#858)
 - `packages/app-core/src/state/session-actions.ts` (#747)
 - `packages/app-core/src/state/session-event-actions.ts` (#858, #747)
 - `packages/app-core/src/state/session-runtime.ts` (#858, #747)
 - `packages/app-core/src/state/store-state.ts` (#747)
+- `packages/app-core/src/ui/chat-image.tsx` (#896)
+- `packages/app-core/src/ui/components.tsx` (#896)
+- `packages/app-core/src/ui/markdown-helpers.ts` (#896)
+- `packages/app-core/src/ui/mermaid/mermaid-block.tsx` (#896)
+- `packages/app-core/src/ui/quote-preview.tsx` (#896)
+- `packages/app-core/src/ui/review-card.tsx` (#896)
+- `packages/app-core/src/ui/syntax-highlight.ts` (#890)
 - `packages/client-core/src/acp-client.ts` (#861, #747)
 - `packages/client-core/src/chunked-transfer.ts` (#861)
 - `packages/client-core/src/codex-client.ts` (#861)
@@ -199,7 +320,7 @@
 - `packages/plugin/src/remote-file-download.ts` (#856)
 - `packages/plugin/src/remote-session-tools.ts` (#776)
 - `packages/plugin/src/remote-tools.ts` (#776)
-- `packages/plugin/src/server-connection.ts` (#856, #770, #682)
+- `packages/plugin/src/server-connection.ts` (#895, #856, #770, #682)
 - `packages/plugin/src/server-credentials.ts` (#856)
 - `packages/plugin/src/service.ts` (#770, #747)
 - `packages/plugin/src/session-list-cache.ts` (#770)
@@ -216,6 +337,7 @@
 - `packages/webrtc/src/control-lease.ts` (#856)
 - `packages/webrtc/src/index.ts` (#770)
 - `packages/webrtc/src/rtc-chunking.ts` (#857)
+- `packages/webrtc/src/rtc-data-channel.ts` (#895)
 - `packages/webrtc/src/serial-send.ts` (#770)
 - `packages/webrtc/src/websocket-backpressure.ts` (#770)
 - `scripts/check-pbt-traceability.mjs` (#862)
@@ -230,6 +352,7 @@
 
 ## Recent Open Upstream Issues (Top 30)
 
+- #897: [Bug][v0.6.9] Host 中继 commands/execute 硬编码 60s 超时，远程 /compact（长上下文）必被掐断
 - #873: [Bug]: ACP 与 AGY (Antigravity) 在移动端 App 使用体验现状问题梳理 [area: host, area: plugins, area: ui, bug, platform: android, platform: ios]
 - #872: [Bug] PeerConnection 关闭后 WebRTC 线程不释放：Linux 下线程数随重连单调增长，需定期重启 Host [area: connection, area: host, bug, compatibility, performance, status: upstream]
 - #871: [Bug]: HarmonyOS PC (HMFS)：凭据锁硬链接被 EPERM 拒绝、私钥 0600 校验无法满足，Remote 无法初始化 [area: host, bug, compatibility]
@@ -245,9 +368,8 @@
 - #827: [Bug]: [Android][0.6.9] 拍照返回后提示重新连接，刚拍的照片从输入框丢失（主机侧观测到 7 次 CONNECTION_REPLACED） [area: connection, area: ui, bug, compatibility, platform: android]
 - #826: [Bug][v0.6.9] Host↔Server 控制连接心跳精确 3×25s 超时（silentMs 75014~75019），credential_refresh 重试把恢复拖到 196 秒 [area: connection, area: host, bug, performance]
 - #817: [Bug]: 官方托管服务端（有 TURN）下，客户端约 5s 即回落中继（短于下发的 8s 预算），且 TURN 尝试无日志痕迹 [area: connection, area: host, bug, compatibility, enhancement, platform: android, status: upstream]
-- #812: [Bug]: Windows 局域网(LAN)传输断开后不会自动重连，必须手动点击 [area: connection, area: host, bug, status: needs-info]
+- #812: [Bug]: Windows 局域网(LAN)传输断开后不会自动重连，必须手动点击 [area: connection, area: host, bug, compatibility, status: upstream]
 - #791: App 端 UI 适配 DS-Bot 0.4.5+/0.4.6：busy 排队/插话、委派状态与等待时间戳 [area: plugins, area: ui, compatibility, enhancement, platform: android, platform: ios]
-- #789: [Proposal] 评估将 Pi 后端指向 @openma/pi-acp（进程内 SDK、fork/delegation、完整历史回放）——邀请讨论 [area: host, area: plugins, compatibility, enhancement]
 - #783: [Feature]: Web 端可配置 Enter 发送 / Shift+Enter 换行，并增加 Enter 换行、Ctrl+Enter 换行等选项 [area: ui, enhancement, platform: web]
 - #782: [Feature]: Web 端应显示当前会话运行模式（PTC / 标准等），避免 MCP 上下文占用失控 [area: ui, enhancement, platform: web]
 - #781: [Feature]: 是否考虑引入跨端模型借出 / 借用功能（已在我自己的fork上实现） [area: connection, area: host, area: plugins, enhancement]
