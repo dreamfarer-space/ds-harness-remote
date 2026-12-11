@@ -135,8 +135,8 @@ class HttpStream implements Stream {
 				}
 				this.receiveCredit -= bytes;
 				// Return the window once the bytes are handed to the local socket.
-				request?.write(frame.payload, () => {
-					if (!this.finished) {
+				request?.write(frame.payload, (error) => {
+					if (!error && !this.finished) {
 						const grant = bytes + this.window.delivered(bytes, request.writableLength === 0);
 						if (grant > 0) {
 							this.receiveCredit += grant;

@@ -66558,8 +66558,8 @@ var HttpStream = class {
           throw new ProtocolError("HTTP request exceeded receive window");
         }
         this.receiveCredit -= bytes;
-        request2?.write(frame.payload, () => {
-          if (!this.finished) {
+        request2?.write(frame.payload, (error62) => {
+          if (!error62 && !this.finished) {
             const grant = bytes + this.window.delivered(bytes, request2.writableLength === 0);
             if (grant > 0) {
               this.receiveCredit += grant;
@@ -66833,6 +66833,7 @@ var Connection = class _Connection {
   windowBudget = new WindowBudget();
   heartbeat;
   pongTimeout;
+  closing = false;
   static open(options, signal) {
     return new Promise((resolve13, reject) => {
       signal?.throwIfAborted();
@@ -66869,6 +66870,9 @@ var Connection = class _Connection {
       resolveClosed = resolve13;
     });
     socket.on("message", (data2, isBinary2) => {
+      if (this.closing || this.socket.readyState !== import_websocket.default.OPEN) {
+        return;
+      }
       clearTimeout(this.pongTimeout);
       if (isBinary2) {
         this.receive(data2);
@@ -66877,12 +66881,10 @@ var Connection = class _Connection {
     socket.on("error", () => {
     });
     socket.on("close", (code, reason) => {
+      this.closing = true;
       clearInterval(this.heartbeat);
       clearTimeout(this.pongTimeout);
-      for (const stream of this.streams.values()) {
-        stream.abort();
-      }
-      this.streams.clear();
+      this.abortStreams();
       resolveClosed({ code, reason: reason.toString() || closeDescription(code) });
     });
     const { intervalMs, timeoutMs } = options.heartbeat ?? {
@@ -66896,10 +66898,20 @@ var Connection = class _Connection {
     }, intervalMs);
   }
   close(code, reason) {
+    this.closing = true;
+    clearInterval(this.heartbeat);
+    clearTimeout(this.pongTimeout);
+    this.abortStreams();
     if (this.socket.readyState === import_websocket.default.OPEN || this.socket.readyState === import_websocket.default.CONNECTING) {
       this.socket.close(code, reason);
       setTimeout(() => this.socket.terminate(), 1e3).unref();
     }
+  }
+  abortStreams() {
+    for (const stream of this.streams.values()) {
+      stream.abort();
+    }
+    this.streams.clear();
   }
   receive(data2) {
     let frame;
@@ -66957,7 +66969,7 @@ var Connection = class _Connection {
     stream.start();
   }
   send(type, stream, payload, flushed) {
-    if (this.socket.readyState === import_websocket.default.OPEN) {
+    if (!this.closing && this.socket.readyState === import_websocket.default.OPEN) {
       this.socket.send(encodeFrame(type, stream, payload), flushed);
     }
   }

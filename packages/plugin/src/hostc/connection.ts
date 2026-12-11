@@ -45,6 +45,7 @@ export class Connection {
 	private readonly windowBudget = new WindowBudget();
 	private readonly heartbeat: NodeJS.Timeout;
 	private pongTimeout: NodeJS.Timeout | undefined;
+	private closing = false;
 
 	static open(options: ConnectionOptions, signal?: AbortSignal): Promise<Connection> {
 		return new Promise((resolve, reject) => {
@@ -84,6 +85,9 @@ export class Connection {
 		});
 
 		socket.on("message", (data, isBinary) => {
+			if (this.closing || this.socket.readyState !== WebSocket.OPEN) {
+				return;
+			}
 			// Anything that arrives proves the connection works. The pong can wait behind megabytes of
 			// a wide upload window when the link slows down, and waiting for it alone dropped the tunnel.
 			clearTimeout(this.pongTimeout);
@@ -95,12 +99,10 @@ export class Connection {
 			// A close event always follows.
 		});
 		socket.on("close", (code, reason) => {
+			this.closing = true;
 			clearInterval(this.heartbeat);
 			clearTimeout(this.pongTimeout);
-			for (const stream of this.streams.values()) {
-				stream.abort();
-			}
-			this.streams.clear();
+			this.abortStreams();
 			resolveClosed({ code, reason: reason.toString() || closeDescription(code) });
 		});
 
@@ -118,10 +120,21 @@ export class Connection {
 	}
 
 	close(code: number, reason: string): void {
+		this.closing = true;
+		clearInterval(this.heartbeat);
+		clearTimeout(this.pongTimeout);
+		this.abortStreams();
 		if (this.socket.readyState === WebSocket.OPEN || this.socket.readyState === WebSocket.CONNECTING) {
 			this.socket.close(code, reason);
 			setTimeout(() => this.socket.terminate(), 1000).unref();
 		}
+	}
+
+	private abortStreams(): void {
+		for (const stream of this.streams.values()) {
+			stream.abort();
+		}
+		this.streams.clear();
 	}
 
 	private receive(data: RawData): void {
@@ -185,7 +198,7 @@ export class Connection {
 	}
 
 	private send(type: FrameType, stream: number, payload?: Uint8Array, flushed?: () => void): void {
-		if (this.socket.readyState === WebSocket.OPEN) {
+		if (!this.closing && this.socket.readyState === WebSocket.OPEN) {
 			this.socket.send(encodeFrame(type, stream, payload), flushed);
 		}
 	}

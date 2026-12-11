@@ -790,10 +790,19 @@ describe('hostc tunnel stream and lifecycle hardening', () => {
       trigger: (peerWs: WebSocket, conn: Connection) => void
     }> = [
       {
-        name: 'receive-window overflow',
+        name: 'receive-window overflow (single frame)',
         open: { method: 'POST', path: '/hold', headers: [], body: true },
         trigger: peerWs => {
           peerWs.send(encodeFrame(FrameType.Data, 1, new Uint8Array(STREAM_WINDOW_BYTES + 1)))
+        },
+      },
+      {
+        name: 'receive-window overflow (multi-frame cumulative)',
+        open: { method: 'POST', path: '/hold', headers: [], body: true },
+        trigger: peerWs => {
+          const halfPlusOne = Math.floor(STREAM_WINDOW_BYTES / 2) + 1
+          peerWs.send(encodeFrame(FrameType.Data, 1, new Uint8Array(halfPlusOne)))
+          peerWs.send(encodeFrame(FrameType.Data, 1, new Uint8Array(halfPlusOne)))
         },
       },
       {
@@ -945,6 +954,147 @@ describe('hostc tunnel stream and lifecycle hardening', () => {
     expect(frames.filter(f => f.type === FrameType.Reset)).toHaveLength(0)
     expect(localHits).toBe(0)
   }, 30_000)
+
+  it('stops dispatching pipelined frames and aborts active streams immediately after ProtocolError', async () => {
+    const receivedRequests: Array<{ path: string; body: string; ended: boolean }> = []
+    const local = await listenHttp((req, res) => {
+      const record = { path: req.url ?? '', body: '', ended: false }
+      receivedRequests.push(record)
+      req.setEncoding('utf8')
+      req.on('data', chunk => {
+        record.body += chunk
+      })
+      req.on('end', () => {
+        record.ended = true
+        res.writeHead(200)
+        res.end('ok')
+      })
+    })
+    cleanups.push(local.close)
+
+    const tunnel = await listenWs()
+    cleanups.push(tunnel.close)
+
+    const clientPromise = tunnel.nextClient()
+    const conn = await Connection.open({
+      tunnel: { id: 't22222222222', url: 'https://test.tun-test.4ba.io/', connectUrl: tunnel.url, token: 'tok' },
+      target: local.origin,
+      authorize: req => req,
+      stripResponseHeaders,
+      onRequest: () => undefined,
+    })
+    cleanups.push(() => { conn.close(CLOSE_SHUTDOWN, 'test') })
+    const peerWs = await clientPromise
+    const { frames } = collectFrames(peerWs)
+    const peerClosed = new Promise<number>(resolve => {
+      peerWs.once('close', code => resolve(code))
+    })
+
+    // Pipeline an offending receive-window overflow frame immediately followed by smuggled
+    // Data + End on stream 1 and a brand-new Open + Data + End on stream 2.
+    peerWs.send(encodeFrame(FrameType.Open, 1, encodeOpen({ method: 'POST', path: '/submit', headers: [], body: true })))
+    peerWs.send(encodeFrame(FrameType.Data, 1, new Uint8Array(STREAM_WINDOW_BYTES + 1)))
+    peerWs.send(encodeFrame(FrameType.Data, 1, encodeText('smuggled-after-protocol-error')))
+    peerWs.send(encodeFrame(FrameType.End, 1))
+    peerWs.send(encodeFrame(FrameType.Open, 2, encodeOpen({ method: 'POST', path: '/smuggled', headers: [], body: true })))
+    peerWs.send(encodeFrame(FrameType.Data, 2, encodeText('smuggled-new-stream')))
+    peerWs.send(encodeFrame(FrameType.End, 2))
+
+    const [closed, peerCode] = await Promise.all([conn.closed, peerClosed])
+    expect(closed.code).toBe(CLOSE_PROTOCOL_ERROR)
+    expect(peerCode).toBe(CLOSE_PROTOCOL_ERROR)
+
+    // Allow any pending loopback I/O to settle before asserting nothing leaked to local HTTP.
+    await new Promise(resolve => setTimeout(resolve, 50))
+
+    expect(receivedRequests.filter(r => r.path === '/smuggled')).toHaveLength(0)
+    for (const req of receivedRequests.filter(r => r.path === '/submit')) {
+      expect(req.body).not.toContain('smuggled-after-protocol-error')
+      expect(req.ended).toBe(false)
+    }
+    expect(frames.filter(f => f.type === FrameType.Window)).toHaveLength(0)
+    expect(frames.filter(f => f.type === FrameType.Reset)).toHaveLength(0)
+  })
+
+  it('streams HTTP request bodies larger than STREAM_WINDOW_BYTES using Window credit refills', async () => {
+    const totalBytes = STREAM_WINDOW_BYTES * 2 + 12_345
+    const payload = Buffer.allocUnsafe(totalBytes)
+    for (let i = 0; i < totalBytes; i++) {
+      payload[i] = (i * 31 + 7) & 0xff
+    }
+
+    let receivedBody: Buffer | undefined
+    const local = await listenHttp((req, res) => {
+      const chunks: Buffer[] = []
+      req.on('data', chunk => {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+      })
+      req.on('end', () => {
+        receivedBody = Buffer.concat(chunks)
+        res.writeHead(200, { 'content-type': 'text/plain' })
+        res.end(`received:${receivedBody.byteLength}`)
+      })
+    })
+    cleanups.push(local.close)
+
+    const tunnel = await listenWs()
+    cleanups.push(tunnel.close)
+
+    const clientPromise = tunnel.nextClient()
+    const conn = await Connection.open({
+      tunnel: { id: 't22222222222', url: 'https://test.tun-test.4ba.io/', connectUrl: tunnel.url, token: 'tok' },
+      target: local.origin,
+      authorize: req => req,
+      stripResponseHeaders,
+      onRequest: () => undefined,
+    })
+    cleanups.push(() => { conn.close(CLOSE_SHUTDOWN, 'test') })
+    const peerWs = await clientPromise
+    const { frames, waitFor } = collectFrames(peerWs)
+
+    peerWs.send(encodeFrame(FrameType.Open, 1, encodeOpen({ method: 'POST', path: '/upload', headers: [], body: true })))
+
+    const chunkSize = 64 * 1024
+    let peerSendCredit = STREAM_WINDOW_BYTES
+    let offset = 0
+    let consumedWindowFrames = 0
+
+    while (offset < payload.byteLength) {
+      while (peerSendCredit > 0 && offset < payload.byteLength) {
+        const size = Math.min(chunkSize, peerSendCredit, payload.byteLength - offset)
+        peerWs.send(encodeFrame(FrameType.Data, 1, payload.subarray(offset, offset + size)))
+        offset += size
+        peerSendCredit -= size
+      }
+      if (offset < payload.byteLength) {
+        await waitFor(
+          all => all.filter(f => f.stream === 1 && f.type === FrameType.Window).length > consumedWindowFrames,
+          5_000,
+        )
+        const windowFrames = frames.filter(f => f.stream === 1 && f.type === FrameType.Window)
+        while (consumedWindowFrames < windowFrames.length) {
+          peerSendCredit += decodeWindow(windowFrames[consumedWindowFrames]!.payload)
+          consumedWindowFrames++
+        }
+      }
+    }
+    peerWs.send(encodeFrame(FrameType.End, 1))
+
+    await waitFor(all => all.some(f => f.stream === 1 && f.type === FrameType.End), 5_000)
+
+    const headFrame = frames.find(f => f.stream === 1 && f.type === FrameType.Head)
+    expect(headFrame).toBeDefined()
+    expect(decodeHead(headFrame!.payload).status).toBe(200)
+    const responseBody = Buffer.concat(
+      frames.filter(f => f.stream === 1 && f.type === FrameType.Data).map(f => Buffer.from(f.payload)),
+    ).toString('utf8')
+    expect(responseBody).toBe(`received:${totalBytes}`)
+    expect(receivedBody).toBeDefined()
+    expect(receivedBody!.equals(payload)).toBe(true)
+    expect(consumedWindowFrames).toBeGreaterThan(0)
+    expect(frames.filter(f => f.type === FrameType.Reset)).toHaveLength(0)
+    expect(peerWs.readyState).toBe(WebSocket.OPEN)
+  })
 })
 
 describe('DSH Web connector establishment', () => {
