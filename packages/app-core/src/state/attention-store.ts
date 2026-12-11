@@ -20,6 +20,11 @@ import {
   selectAttentionCounts,
   selectAttentionGroups,
   selectCrossHostAttentionCounts,
+  totalAttentionDigestCount,
+  type AttentionCounts,
+  type AttentionGroups,
+  type CrossHostAttentionCounts,
+  type HostAttentionFreshness,
   type HostAttentionOverview,
   type HostAttentionSnapshot,
 } from './attention-selectors'
@@ -33,10 +38,17 @@ export {
   selectAttentionCounts,
   selectAttentionGroups,
   selectCrossHostAttentionCounts,
+  totalAttentionDigestCount,
+  type AttentionCounts,
+  type AttentionGroups,
+  type CrossHostAttentionCounts,
+  type HostAttentionFreshness,
   type HostAttentionOverview,
+  type HostAttentionSnapshot,
+  type LegacyAttentionSources,
 }
 
-interface AttachAttentionConnectionParams {
+export interface AttachAttentionConnectionParams {
   hostId: string
   generation: number
   advertisedSupported: boolean
@@ -49,7 +61,7 @@ interface AttachAttentionConnectionParams {
   probeIfUnadvertised?: boolean
 }
 
-interface AttentionStoreState {
+export interface AttentionStoreState {
   hostId?: string
   connectionGeneration: number
   items: AttentionItem[]

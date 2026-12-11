@@ -8,7 +8,7 @@ import {
 } from '@dsh-remote/protocol'
 import type { RemoteDevice } from '../types'
 
-interface AttentionGroups {
+export interface AttentionGroups {
   /** `waiting_question`, `waiting_approval`, `failed_unread` */
   attention: AttentionItem[]
   /** `completed_unread` */
@@ -17,7 +17,7 @@ interface AttentionGroups {
   running: AttentionItem[]
 }
 
-interface AttentionCounts {
+export interface AttentionCounts {
   pendingApprovals: number
   pendingQuestions: number
   runningSessions: number
@@ -36,7 +36,7 @@ export interface HostAttentionSnapshot {
   syncedAt: number
 }
 
-type HostAttentionFreshness =
+export type HostAttentionFreshness =
   | 'live'
   | 'digest-match'
   | 'digest-stale'
@@ -61,7 +61,7 @@ export interface HostAttentionOverview {
   items: readonly AttentionItem[]
 }
 
-interface CrossHostAttentionCounts extends AttentionCounts {
+export interface CrossHostAttentionCounts extends AttentionCounts {
   otherHostsUrgent: number
   otherHostsActive: number
 }
@@ -134,7 +134,7 @@ export function selectAttentionCounts(items: readonly AttentionItem[]): Attentio
 }
 
 /** Total non-negative count reported by a blind Server AttentionDigest. */
-function totalAttentionDigestCount(digest?: AttentionDigest | null): number {
+export function totalAttentionDigestCount(digest?: AttentionDigest | null): number {
   if (digest === undefined || digest === null) return 0
   return Math.max(0, digest.pendingApprovals)
     + Math.max(0, digest.pendingQuestions)

@@ -1,13 +1,9 @@
 import {
-  MAX_ATTENTION_SUMMARY_CHARS,
   MAX_ATTENTION_TITLE_CHARS,
-  type AttentionBackend,
   type AttentionItem,
 } from '@dsh-remote/protocol'
 import { harnessDisplayName, parseHandoffPreview, sanitizeHandoffDisplayTitle } from '../lib/handoff-preview'
-import { isAcpManagedBackend } from '../lib/workspace-key'
 import { strings } from '../locales/i18n'
-import type { ChatItem, RemoteSession } from '../types'
 
 /** A raw session id is never a title: DS-Bot sessions get their platform label, others the local default. */
 export function attentionFallbackTitle(item: Pick<AttentionItem, 'backend' | 'mode'>): string {
@@ -77,45 +73,4 @@ export function trimSnippet(value: unknown, maxChars: number): string | undefine
     .trim()
   if (collapsed.length === 0) return undefined
   return collapsed.slice(0, maxChars)
-}
-
-export function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-export function mapSessionBackend(backend?: string): { backend: AttentionBackend; acpAdapter?: string } {
-  const normalized = (backend ?? 'harness').trim().toLowerCase()
-  if (normalized === 'codex') return { backend: 'codex' }
-  if (normalized === 'harness' || normalized === '') return { backend: 'harness' }
-  if (isAcpManagedBackend(normalized)) {
-    return { backend: 'acp', acpAdapter: normalized }
-  }
-  return { backend: 'acp', acpAdapter: normalized }
-}
-
-export function isPendingChatApproval(
-  session: RemoteSession,
-  item: ChatItem,
-): item is Extract<ChatItem, { kind: 'approval' }> {
-  if (item.kind !== 'approval' || item.outcome !== undefined) return false
-  return session.backend === 'codex'
-    || isAcpManagedBackend(session.backend)
-    || item.frameRpcId !== undefined
-}
-
-export function isPendingChatQuestion(
-  item: ChatItem,
-): item is Extract<ChatItem, { kind: 'question' }> {
-  return item.kind === 'question' && item.outcome === undefined && item.questionState !== 'continued'
-}
-
-export function latestAssistantSnippet(items: readonly ChatItem[]): string | undefined {
-  for (let index = items.length - 1; index >= 0; index -= 1) {
-    const item = items[index]
-    if (item?.kind === 'message' && item.role === 'assistant') {
-      const snippet = trimSnippet(item.text, MAX_ATTENTION_SUMMARY_CHARS)
-      if (snippet !== undefined) return snippet
-    }
-  }
-  return undefined
 }

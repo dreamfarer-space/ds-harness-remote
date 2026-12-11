@@ -8,17 +8,13 @@ import {
   type AttentionStatus,
 } from '@dsh-remote/protocol'
 import type { SessionHandoffOrigin } from '../lib/handoff-preview'
+import { isAcpManagedBackend } from '../lib/workspace-key'
 import { resolveSessionDisplayTitle } from '../screens/session-title'
 import type { BotEntry, BotObject, BotRoom, BotState } from '../services/bot-catalog'
 import type { ChatItem, RemoteSession, WorkspaceView } from '../types'
 import {
   attentionFallbackTitle,
   isBareSessionId,
-  isPendingChatApproval,
-  isPendingChatQuestion,
-  isRecord,
-  latestAssistantSnippet,
-  mapSessionBackend,
   trimSnippet,
 } from './attention-text'
 
@@ -70,6 +66,47 @@ const TERMINAL_WORK_STATUSES: ReadonlySet<string> = new Set(['idle', 'done', 'co
 
 function nonEmptyString(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function mapSessionBackend(backend?: string): { backend: AttentionBackend; acpAdapter?: string } {
+  const normalized = (backend ?? 'harness').trim().toLowerCase()
+  if (normalized === 'codex') return { backend: 'codex' }
+  if (normalized === 'harness' || normalized === '') return { backend: 'harness' }
+  if (isAcpManagedBackend(normalized)) {
+    return { backend: 'acp', acpAdapter: normalized }
+  }
+  return { backend: 'acp', acpAdapter: normalized }
+}
+
+function isPendingChatApproval(
+  session: RemoteSession,
+  item: ChatItem,
+): item is Extract<ChatItem, { kind: 'approval' }> {
+  if (item.kind !== 'approval' || item.outcome !== undefined) return false
+  return session.backend === 'codex'
+    || isAcpManagedBackend(session.backend)
+    || item.frameRpcId !== undefined
+}
+
+function isPendingChatQuestion(
+  item: ChatItem,
+): item is Extract<ChatItem, { kind: 'question' }> {
+  return item.kind === 'question' && item.outcome === undefined && item.questionState !== 'continued'
+}
+
+function latestAssistantSnippet(items: readonly ChatItem[]): string | undefined {
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index]
+    if (item?.kind === 'message' && item.role === 'assistant') {
+      const snippet = trimSnippet(item.text, MAX_ATTENTION_SUMMARY_CHARS)
+      if (snippet !== undefined) return snippet
+    }
+  }
+  return undefined
 }
 
 function validBotTitle(name: string | undefined, ...sessionIds: ReadonlyArray<string | undefined>): string | undefined {
