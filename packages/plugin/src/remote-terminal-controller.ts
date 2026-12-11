@@ -13,24 +13,43 @@ const MAX_SESSION_TERMINALS = 8
 const SCROLLBACK = 1000
 const MAX_SNAPSHOT_BYTES = 256 * 1024
 const MAX_FOLLOWER_BYTES = 1024 * 1024
+const OUTPUT_FRAME_OVERHEAD = 48
+const SNAPSHOT_FRAME_OVERHEAD = 256
+const FOLLOWER_COMPACT_HEAD = 64
 const IDLE_TIMEOUT_MS = 2 * 60 * 60 * 1000
 const POLL_MS = 30_000
 
 type Frame = Record<string, unknown>
 type ScopeError = (code: string, message: string) => RpcError
 
+function frameByteLength(value: Frame): number {
+  if (value.type === 'output' && typeof value.data === 'string') {
+    return Buffer.byteLength(value.data) + OUTPUT_FRAME_OVERHEAD
+  }
+  if (value.type === 'snapshot' && typeof value.screen === 'string') {
+    return Buffer.byteLength(value.screen) + SNAPSHOT_FRAME_OVERHEAD
+  }
+  return Buffer.byteLength(JSON.stringify(value))
+}
+
+function countNewlines(text: string): number {
+  let count = 0
+  for (let index = text.indexOf('\n'); index !== -1; index = text.indexOf('\n', index + 1)) count++
+  return count
+}
+
 /** Slow followers fail; detaching never keeps an unbounded output journal. */
 class TerminalFollower implements AsyncIterable<Frame> {
-  private values: Array<{ value: Frame; bytes: number }> = []
+  private values: Array<{ value: Frame; bytes: number } | undefined> = []
+  private head = 0
   private bytes = 0
   private wake?: () => void
   private finished = false
   private closed = false
   private failure?: Error
   constructor(private readonly detach: () => void) {}
-  push(value: Frame): void {
+  push(value: Frame, bytes = frameByteLength(value)): void {
     if (this.closed || this.finished) return
-    const bytes = Buffer.byteLength(JSON.stringify(value))
     if (this.bytes + bytes > MAX_FOLLOWER_BYTES) {
       this.failure = new RpcError('TERMINAL_BUFFER_EXCEEDED', 'Terminal output fell behind. Reconnect to recover the screen.')
       this.close()
@@ -38,18 +57,51 @@ class TerminalFollower implements AsyncIterable<Frame> {
     }
     this.bytes += bytes
     this.values.push({ value, bytes })
-    this.wake?.()
+    const wake = this.wake
+    if (wake) {
+      this.wake = undefined
+      wake()
+    }
   }
-  finish(): void { this.finished = true; this.wake?.() }
+  finish(): void {
+    this.finished = true
+    const wake = this.wake
+    if (wake) {
+      this.wake = undefined
+      wake()
+    }
+  }
   close(): void {
     if (this.closed) return
-    this.closed = true; this.values = []; this.bytes = 0
-    this.detach(); this.wake?.()
+    this.closed = true
+    this.values = []
+    this.head = 0
+    this.bytes = 0
+    this.detach()
+    const wake = this.wake
+    if (wake) {
+      this.wake = undefined
+      wake()
+    }
+  }
+  private dequeue(): { value: Frame; bytes: number } | undefined {
+    if (this.head >= this.values.length) return undefined
+    const next = this.values[this.head]
+    this.values[this.head] = undefined
+    this.head++
+    if (this.head >= this.values.length) {
+      this.values.length = 0
+      this.head = 0
+    } else if (this.head >= FOLLOWER_COMPACT_HEAD && this.head * 2 >= this.values.length) {
+      this.values = this.values.slice(this.head)
+      this.head = 0
+    }
+    return next
   }
   async *[Symbol.asyncIterator](): AsyncIterator<Frame> {
     try {
       while (!this.closed) {
-        const next = this.values.shift()
+        const next = this.dequeue()
         if (next) { this.bytes -= next.bytes; yield next.value }
         else if (this.finished) break
         else await new Promise<void>(resolve => { this.wake = resolve })
@@ -83,6 +135,8 @@ class OwnedTerminal {
   private timer?: ReturnType<typeof setTimeout>
   private idle?: { since: number; revision: number; observedAt: number }
   private activityEpoch = 0
+  private bytesPerRow = 0
+  private cachedSnapshot?: { sequence: number; cols: number; rows: number; screen: string; bytes: number }
 
   constructor(readonly sessionId: string, readonly id: string, readonly cwd: string,
     public cols: number, public rows: number, private readonly removed: () => void,
@@ -104,11 +158,37 @@ class OwnedTerminal {
     return result
   }
 
-  emit(value: Frame): void {
-    for (const follower of this.followers) follower.push(value)
+  emit(value: Frame, bytes?: number): void {
+    if (this.followers.size > 0) {
+      const frameBytes = bytes ?? frameByteLength(value)
+      for (const follower of this.followers) follower.push(value, frameBytes)
+    }
     if (value.type === 'state') this.rosterChanged()
   }
   invalidate(): void { this.activityEpoch++; this.idle = undefined }
+
+  resize(cols: number, rows: number): void {
+    this.screen.resize(cols, rows)
+    this.cols = cols
+    this.rows = rows
+    this.cachedSnapshot = undefined
+  }
+
+  private recordObservedDensity(writtenBytes: number, rowsProduced: number): void {
+    if (rowsProduced <= 0 || writtenBytes <= 0) return
+    const chunkDensity = writtenBytes / rowsProduced
+    if (this.bytesPerRow <= 0) {
+      this.bytesPerRow = chunkDensity
+      return
+    }
+    const alpha = Math.min(1, rowsProduced / 128)
+    this.bytesPerRow = this.bytesPerRow * (1 - alpha) + chunkDensity * alpha
+  }
+
+  private recordSerializedDensity(bytes: number, scrollbackLines: number): void {
+    const serializedRows = Math.max(1, scrollbackLines + this.rows)
+    this.bytesPerRow = bytes / serializedRows
+  }
 
   async pump(): Promise<void> {
     const process = this.process!
@@ -124,9 +204,17 @@ class OwnedTerminal {
           const data = chunk.slice(start, end); start = end
           await this.enqueue(async () => {
             if (this.disposed) return
+            this.cachedSnapshot = undefined
+            const prevBaseY = this.screen.buffer.active.baseY
+            const prevCursorY = this.screen.buffer.active.cursorY
             await new Promise<void>(resolve => this.screen.write(data, resolve))
+            const writtenBytes = Buffer.byteLength(data)
+            const nextBaseY = this.screen.buffer.active.baseY
+            const nextCursorY = this.screen.buffer.active.cursorY
+            const rowsProduced = Math.max((nextBaseY - prevBaseY) + (nextCursorY - prevCursorY), countNewlines(data))
+            this.recordObservedDensity(writtenBytes, rowsProduced)
             this.sequence++
-            this.emit({ type: 'output', sequence: this.sequence, data })
+            this.emit({ type: 'output', sequence: this.sequence, data }, writtenBytes + OUTPUT_FRAME_OVERHEAD)
           })
         }
       }
@@ -152,14 +240,51 @@ class OwnedTerminal {
   }
 
   snapshot(): string {
-    let lines = SCROLLBACK
-    let screen = this.serializer.serialize({ scrollback: lines })
-    while (Buffer.byteLength(screen) > MAX_SNAPSHOT_BYTES && lines > 0) {
-      lines = Math.floor(lines / 2)
-      screen = this.serializer.serialize({ scrollback: lines })
+    if (
+      this.cachedSnapshot
+      && this.cachedSnapshot.sequence === this.sequence
+      && this.cachedSnapshot.cols === this.cols
+      && this.cachedSnapshot.rows === this.rows
+    ) {
+      return this.cachedSnapshot.screen
     }
-    if (Buffer.byteLength(screen) > MAX_SNAPSHOT_BYTES) throw new RpcError('TERMINAL_BUFFER_EXCEEDED', 'The terminal screen exceeds the recovery limit.')
+
+    const availableScrollback = Math.min(SCROLLBACK, Math.max(0, this.screen.buffer.active.baseY))
+    let lines = availableScrollback
+    if (this.bytesPerRow > 0 && lines > 0) {
+      const estimatedBytes = (lines + this.rows) * this.bytesPerRow
+      if (estimatedBytes > MAX_SNAPSHOT_BYTES) {
+        const targetRows = Math.floor((MAX_SNAPSHOT_BYTES * 0.9) / this.bytesPerRow)
+        lines = Math.max(0, Math.min(availableScrollback, targetRows - this.rows))
+      }
+    }
+
+    let screen = this.serializer.serialize({ scrollback: lines })
+    let bytes = Buffer.byteLength(screen)
+    this.recordSerializedDensity(bytes, lines)
+
+    let usedProportional = false
+    while (bytes > MAX_SNAPSHOT_BYTES && lines > 0) {
+      if (!usedProportional) {
+        usedProportional = true
+        lines = Math.max(0, Math.min(lines - 1, Math.floor((lines * MAX_SNAPSHOT_BYTES * 0.9) / bytes)))
+      } else {
+        lines = Math.floor(lines / 2)
+      }
+      screen = this.serializer.serialize({ scrollback: lines })
+      bytes = Buffer.byteLength(screen)
+      this.recordSerializedDensity(bytes, lines)
+    }
+    if (bytes > MAX_SNAPSHOT_BYTES) throw new RpcError('TERMINAL_BUFFER_EXCEEDED', 'The terminal screen exceeds the recovery limit.')
+    this.cachedSnapshot = { sequence: this.sequence, cols: this.cols, rows: this.rows, screen, bytes }
     return screen
+  }
+
+  snapshotFrameBytes(screen: string): number {
+    const screenBytes = this.cachedSnapshot?.screen === screen
+      ? this.cachedSnapshot.bytes
+      : Buffer.byteLength(screen)
+    return screenBytes + SNAPSHOT_FRAME_OVERHEAD
   }
 
   monitor(): void {
@@ -190,13 +315,14 @@ class OwnedTerminal {
   /** Failed cleanup remains owned and closed to input, allowing a later retry. */
   close(): Promise<void> {
     if (this.cleanup) return this.cleanup
-    this.closing = true; this.invalidate(); this.allocation.abort()
+    this.closing = true; this.cachedSnapshot = undefined; this.invalidate(); this.allocation.abort()
     this.cleanup = (async () => {
       await this.pending?.catch(() => undefined)
       await this.process?.terminate()
       await this.enqueue(() => {
         if (this.disposed) return
         this.disposed = true
+        this.cachedSnapshot = undefined
         if (this.timer) clearTimeout(this.timer)
         this.state = 'exited'
         this.emit({ type: 'state', info: this.info() })
@@ -266,7 +392,7 @@ export class RemoteTerminalController {
       } else {
         const cols = dimension(args.cols, MAX_COLS), rows = dimension(args.rows, MAX_ROWS)
         await terminal.process!.resize(cols, rows)
-        terminal.screen.resize(cols, rows); terminal.cols = cols; terminal.rows = rows
+        terminal.resize(cols, rows)
         terminal.emit({ type: 'state', info: terminal.info() })
       }
     })
@@ -306,7 +432,10 @@ export class RemoteTerminalController {
           const screen = terminal.snapshot()
           terminal.invalidate(); terminal.controller = follower; terminal.controllerId = attachmentId
           terminal.emit({ type: 'state', info: terminal.info() })
-          follower.push({ type: 'snapshot', sequence: terminal.sequence, screen, info: terminal.info() })
+          follower.push(
+            { type: 'snapshot', sequence: terminal.sequence, screen, info: terminal.info() },
+            terminal.snapshotFrameBytes(screen),
+          )
           terminal.followers.add(follower)
           if (terminal.state !== 'running') follower.finish()
         })

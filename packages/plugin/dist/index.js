@@ -115894,21 +115894,38 @@ var MAX_SESSION_TERMINALS = 8;
 var SCROLLBACK = 1e3;
 var MAX_SNAPSHOT_BYTES = 256 * 1024;
 var MAX_FOLLOWER_BYTES = 1024 * 1024;
+var OUTPUT_FRAME_OVERHEAD = 48;
+var SNAPSHOT_FRAME_OVERHEAD = 256;
+var FOLLOWER_COMPACT_HEAD = 64;
 var IDLE_TIMEOUT_MS = 2 * 60 * 60 * 1e3;
 var POLL_MS = 3e4;
+function frameByteLength(value) {
+  if (value.type === "output" && typeof value.data === "string") {
+    return Buffer.byteLength(value.data) + OUTPUT_FRAME_OVERHEAD;
+  }
+  if (value.type === "snapshot" && typeof value.screen === "string") {
+    return Buffer.byteLength(value.screen) + SNAPSHOT_FRAME_OVERHEAD;
+  }
+  return Buffer.byteLength(JSON.stringify(value));
+}
+function countNewlines(text) {
+  let count = 0;
+  for (let index = text.indexOf("\n"); index !== -1; index = text.indexOf("\n", index + 1)) count++;
+  return count;
+}
 var TerminalFollower = class {
   constructor(detach) {
     this.detach = detach;
   }
   values = [];
+  head = 0;
   bytes = 0;
   wake;
   finished = false;
   closed = false;
   failure;
-  push(value) {
+  push(value, bytes = frameByteLength(value)) {
     if (this.closed || this.finished) return;
-    const bytes = Buffer.byteLength(JSON.stringify(value));
     if (this.bytes + bytes > MAX_FOLLOWER_BYTES) {
       this.failure = new RpcError("TERMINAL_BUFFER_EXCEEDED", "Terminal output fell behind. Reconnect to recover the screen.");
       this.close();
@@ -115916,24 +115933,51 @@ var TerminalFollower = class {
     }
     this.bytes += bytes;
     this.values.push({ value, bytes });
-    this.wake?.();
+    const wake = this.wake;
+    if (wake) {
+      this.wake = void 0;
+      wake();
+    }
   }
   finish() {
     this.finished = true;
-    this.wake?.();
+    const wake = this.wake;
+    if (wake) {
+      this.wake = void 0;
+      wake();
+    }
   }
   close() {
     if (this.closed) return;
     this.closed = true;
     this.values = [];
+    this.head = 0;
     this.bytes = 0;
     this.detach();
-    this.wake?.();
+    const wake = this.wake;
+    if (wake) {
+      this.wake = void 0;
+      wake();
+    }
+  }
+  dequeue() {
+    if (this.head >= this.values.length) return void 0;
+    const next = this.values[this.head];
+    this.values[this.head] = void 0;
+    this.head++;
+    if (this.head >= this.values.length) {
+      this.values.length = 0;
+      this.head = 0;
+    } else if (this.head >= FOLLOWER_COMPACT_HEAD && this.head * 2 >= this.values.length) {
+      this.values = this.values.slice(this.head);
+      this.head = 0;
+    }
+    return next;
   }
   async *[Symbol.asyncIterator]() {
     try {
       while (!this.closed) {
-        const next = this.values.shift();
+        const next = this.dequeue();
         if (next) {
           this.bytes -= next.bytes;
           yield next.value;
@@ -115982,6 +116026,8 @@ var OwnedTerminal = class {
   timer;
   idle;
   activityEpoch = 0;
+  bytesPerRow = 0;
+  cachedSnapshot;
   info() {
     return {
       id: this.id,
@@ -116001,13 +116047,36 @@ var OwnedTerminal = class {
     this.operations = result.then(() => void 0, () => void 0);
     return result;
   }
-  emit(value) {
-    for (const follower of this.followers) follower.push(value);
+  emit(value, bytes) {
+    if (this.followers.size > 0) {
+      const frameBytes = bytes ?? frameByteLength(value);
+      for (const follower of this.followers) follower.push(value, frameBytes);
+    }
     if (value.type === "state") this.rosterChanged();
   }
   invalidate() {
     this.activityEpoch++;
     this.idle = void 0;
+  }
+  resize(cols, rows) {
+    this.screen.resize(cols, rows);
+    this.cols = cols;
+    this.rows = rows;
+    this.cachedSnapshot = void 0;
+  }
+  recordObservedDensity(writtenBytes, rowsProduced) {
+    if (rowsProduced <= 0 || writtenBytes <= 0) return;
+    const chunkDensity = writtenBytes / rowsProduced;
+    if (this.bytesPerRow <= 0) {
+      this.bytesPerRow = chunkDensity;
+      return;
+    }
+    const alpha = Math.min(1, rowsProduced / 128);
+    this.bytesPerRow = this.bytesPerRow * (1 - alpha) + chunkDensity * alpha;
+  }
+  recordSerializedDensity(bytes, scrollbackLines) {
+    const serializedRows = Math.max(1, scrollbackLines + this.rows);
+    this.bytesPerRow = bytes / serializedRows;
   }
   async pump() {
     const process2 = this.process;
@@ -116022,9 +116091,17 @@ var OwnedTerminal = class {
           start = end;
           await this.enqueue(async () => {
             if (this.disposed) return;
+            this.cachedSnapshot = void 0;
+            const prevBaseY = this.screen.buffer.active.baseY;
+            const prevCursorY = this.screen.buffer.active.cursorY;
             await new Promise((resolve13) => this.screen.write(data2, resolve13));
+            const writtenBytes = Buffer.byteLength(data2);
+            const nextBaseY = this.screen.buffer.active.baseY;
+            const nextCursorY = this.screen.buffer.active.cursorY;
+            const rowsProduced = Math.max(nextBaseY - prevBaseY + (nextCursorY - prevCursorY), countNewlines(data2));
+            this.recordObservedDensity(writtenBytes, rowsProduced);
             this.sequence++;
-            this.emit({ type: "output", sequence: this.sequence, data: data2 });
+            this.emit({ type: "output", sequence: this.sequence, data: data2 }, writtenBytes + OUTPUT_FRAME_OVERHEAD);
           });
         }
       }
@@ -116054,14 +116131,40 @@ var OwnedTerminal = class {
     });
   }
   snapshot() {
-    let lines = SCROLLBACK;
-    let screen = this.serializer.serialize({ scrollback: lines });
-    while (Buffer.byteLength(screen) > MAX_SNAPSHOT_BYTES && lines > 0) {
-      lines = Math.floor(lines / 2);
-      screen = this.serializer.serialize({ scrollback: lines });
+    if (this.cachedSnapshot && this.cachedSnapshot.sequence === this.sequence && this.cachedSnapshot.cols === this.cols && this.cachedSnapshot.rows === this.rows) {
+      return this.cachedSnapshot.screen;
     }
-    if (Buffer.byteLength(screen) > MAX_SNAPSHOT_BYTES) throw new RpcError("TERMINAL_BUFFER_EXCEEDED", "The terminal screen exceeds the recovery limit.");
+    const availableScrollback = Math.min(SCROLLBACK, Math.max(0, this.screen.buffer.active.baseY));
+    let lines = availableScrollback;
+    if (this.bytesPerRow > 0 && lines > 0) {
+      const estimatedBytes = (lines + this.rows) * this.bytesPerRow;
+      if (estimatedBytes > MAX_SNAPSHOT_BYTES) {
+        const targetRows = Math.floor(MAX_SNAPSHOT_BYTES * 0.9 / this.bytesPerRow);
+        lines = Math.max(0, Math.min(availableScrollback, targetRows - this.rows));
+      }
+    }
+    let screen = this.serializer.serialize({ scrollback: lines });
+    let bytes = Buffer.byteLength(screen);
+    this.recordSerializedDensity(bytes, lines);
+    let usedProportional = false;
+    while (bytes > MAX_SNAPSHOT_BYTES && lines > 0) {
+      if (!usedProportional) {
+        usedProportional = true;
+        lines = Math.max(0, Math.min(lines - 1, Math.floor(lines * MAX_SNAPSHOT_BYTES * 0.9 / bytes)));
+      } else {
+        lines = Math.floor(lines / 2);
+      }
+      screen = this.serializer.serialize({ scrollback: lines });
+      bytes = Buffer.byteLength(screen);
+      this.recordSerializedDensity(bytes, lines);
+    }
+    if (bytes > MAX_SNAPSHOT_BYTES) throw new RpcError("TERMINAL_BUFFER_EXCEEDED", "The terminal screen exceeds the recovery limit.");
+    this.cachedSnapshot = { sequence: this.sequence, cols: this.cols, rows: this.rows, screen, bytes };
     return screen;
+  }
+  snapshotFrameBytes(screen) {
+    const screenBytes = this.cachedSnapshot?.screen === screen ? this.cachedSnapshot.bytes : Buffer.byteLength(screen);
+    return screenBytes + SNAPSHOT_FRAME_OVERHEAD;
   }
   monitor() {
     if (this.timer || this.disposed || !this.closing && !this.process?.inspectActivity) return;
@@ -116102,6 +116205,7 @@ var OwnedTerminal = class {
   close() {
     if (this.cleanup) return this.cleanup;
     this.closing = true;
+    this.cachedSnapshot = void 0;
     this.invalidate();
     this.allocation.abort();
     this.cleanup = (async () => {
@@ -116110,6 +116214,7 @@ var OwnedTerminal = class {
       await this.enqueue(() => {
         if (this.disposed) return;
         this.disposed = true;
+        this.cachedSnapshot = void 0;
         if (this.timer) clearTimeout(this.timer);
         this.state = "exited";
         this.emit({ type: "state", info: this.info() });
@@ -116184,9 +116289,7 @@ var RemoteTerminalController = class {
       } else {
         const cols = dimension(args.cols, MAX_COLS), rows = dimension(args.rows, MAX_ROWS);
         await terminal.process.resize(cols, rows);
-        terminal.screen.resize(cols, rows);
-        terminal.cols = cols;
-        terminal.rows = rows;
+        terminal.resize(cols, rows);
         terminal.emit({ type: "state", info: terminal.info() });
       }
     });
@@ -116229,7 +116332,10 @@ var RemoteTerminalController = class {
           terminal.controller = follower;
           terminal.controllerId = attachmentId;
           terminal.emit({ type: "state", info: terminal.info() });
-          follower.push({ type: "snapshot", sequence: terminal.sequence, screen, info: terminal.info() });
+          follower.push(
+            { type: "snapshot", sequence: terminal.sequence, screen, info: terminal.info() },
+            terminal.snapshotFrameBytes(screen)
+          );
           terminal.followers.add(follower);
           if (terminal.state !== "running") follower.finish();
         });
