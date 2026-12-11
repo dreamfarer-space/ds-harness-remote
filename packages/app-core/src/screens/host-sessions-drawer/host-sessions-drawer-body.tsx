@@ -80,7 +80,14 @@ export const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
   )
   const store = useDrawerStore(gate, backend)
   const prefs = useDrawerPreferences(store.deviceId, store.hostScope)
-  const { loadArchivedSessions } = store
+  const {
+    loadArchivedSessions,
+    refreshDevices,
+    createSession,
+    renameSession,
+    deleteWorkspace,
+  } = store
+  const { markWorkspaceExpanded } = prefs
 
   const activeBotMode = botMode ?? store.persistedBotMode
   const [drawerMode, setDrawerMode] = useState<'agent' | 'bot'>(activeBotMode ? 'bot' : 'agent')
@@ -100,6 +107,18 @@ export const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
     toolbarRef,
     backOverlayRef,
   })
+  const {
+    clearTransientOverlays,
+    harnessPickerActions,
+    setHarnessPickerOpen,
+    setRenaming,
+    setRenameError,
+    setRenameTarget,
+    setWorkspaceActionTarget,
+    setMenuSession,
+    setWorkspaceActionsEverOpened,
+    setAppMenuOpen,
+  } = overlays
 
   const { colors, scheme } = useTheme()
   const styles = useThemedStyles(createStyles)
@@ -198,7 +217,16 @@ export const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
     ],
   )
 
-  const drag = useDrawerDragReorder({
+  const {
+    dragState,
+    setDragState,
+    justDraggedRef,
+    handleRowLongPress,
+    handleRowTouchStart,
+    handleRowTouchMove,
+    handleRowTouchEnd,
+    handleRowTouchCancel,
+  } = useDrawerDragReorder({
     dragActiveRef,
     searchQuery: overlays.searchQuery,
     sections,
@@ -211,12 +239,12 @@ export const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
     orderBy: prefs.orderBy,
     manualOrders: prefs.manualOrders,
     updateManualOrders: prefs.updateManualOrders,
-    onOpenMenu: overlays.setMenuSession,
+    onOpenMenu: setMenuSession,
   })
 
   resetRef.current = () => {
     overlays.resetOverlays()
-    drag.setDragState(null)
+    setDragState(null)
   }
 
   useEffect(() => () => {
@@ -224,30 +252,30 @@ export const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
   }, [resetRef])
 
   const closeDrawer = useCallback(() => {
-    overlays.clearTransientOverlays()
+    clearTransientOverlays()
     onClose()
-  }, [onClose, overlays])
+  }, [onClose, clearTransientOverlays])
 
   const handleSelectHarness = useCallback((target: AgentBackend) => {
     if (!isDrawerBackendAvailable(target)) {
-      overlays.harnessPickerActions.run(() => overlays.setHarnessPickerOpen(false), () => Alert.alert(
+      harnessPickerActions.run(() => setHarnessPickerOpen(false), () => Alert.alert(
         strings.common.unavailable,
         strings.sessions.backendUnavailable(harnessDisplayName(target)),
       ))
       return
     }
-    overlays.setHarnessPickerOpen(false)
+    setHarnessPickerOpen(false)
     setBackend(target)
     setVisibleCounts({})
     if (store.deviceId !== undefined) {
       void saveWorkspaceBackend(store.deviceId, target)
     }
-  }, [overlays, store.deviceId])
+  }, [harnessPickerActions, setHarnessPickerOpen, store.deviceId])
 
   const handleRefresh = useCallback(async () => {
     if (refreshing || store.busy !== undefined) return
     if (!store.connected) {
-      if (!store.devicesRefreshing) await store.refreshDevices()
+      if (!store.devicesRefreshing) await refreshDevices()
       return
     }
     setRefreshing(true)
@@ -260,17 +288,17 @@ export const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
     } finally {
       setRefreshing(false)
     }
-  }, [refreshing, store, drawerMode, backend])
+  }, [refreshing, store.busy, store.connected, store.devicesRefreshing, refreshDevices, drawerMode, backend])
 
   const handleCreateSessionInWorkspace = useCallback(async (workspace: WorkspaceView) => {
     const targetBackend = workspace.backend ?? backend
-    const created = await store.createSession(workspace.workspaceId, targetBackend)
+    const created = await createSession(workspace.workspaceId, targetBackend)
     if (created) {
       confirmShareForCreatedSession()
       activateAgentMode()
       if (!inline) closeDrawer()
     }
-  }, [backend, store, activateAgentMode, inline, closeDrawer])
+  }, [backend, createSession, activateAgentMode, inline, closeDrawer])
 
   const handleOpenFavorite = useCallback(async (workspaceId: string, favBackend: AgentBackend) => {
     if (favBackend !== backend) {
@@ -294,13 +322,13 @@ export const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
         return
       }
     }
-    const created = await store.createSession(workspaceId, favBackend)
+    const created = await createSession(workspaceId, favBackend)
     if (created) {
       confirmShareForCreatedSession()
       activateAgentMode()
       if (!inline) closeDrawer()
     }
-  }, [backend, store, activateAgentMode, inline, gate, onSelect, closeDrawer, releaseFreeze])
+  }, [backend, store.deviceId, store.workspaces, store.sessions, store.archivedIds, createSession, activateAgentMode, inline, gate, onSelect, closeDrawer, releaseFreeze])
 
   const handleWorkspaceCreated = useCallback((workspace: WorkspaceView) => {
     const expectedDeviceId = store.deviceId
@@ -308,7 +336,7 @@ export const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
     const nextBackend = workspace.backend ?? 'harness'
     setBackend(nextBackend)
     if (expectedDeviceId !== undefined) void saveWorkspaceBackend(expectedDeviceId, nextBackend)
-    prefs.markWorkspaceExpanded(expectedDeviceId, `workspace:${nextBackend}:${workspace.workspaceId}`)
+    markWorkspaceExpanded(expectedDeviceId, `workspace:${nextBackend}:${workspace.workspaceId}`)
     const latestSession = [...useAppStore.getState().sessions]
       .filter(item => workspace.sessionIds.includes(item.sessionId) && !useAppStore.getState().archivedSessionIds.includes(item.sessionId))
       .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))[0]
@@ -331,32 +359,32 @@ export const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
         })
       return
     }
-    void store.createSession(workspace.workspaceId, nextBackend).then(ok => {
+    void createSession(workspace.workspaceId, nextBackend).then(ok => {
       if (ok && useAppStore.getState().selectedDevice?.deviceId === expectedDeviceId) {
         confirmShareForCreatedSession()
         activateAgentMode()
         closeDrawer()
       }
     })
-  }, [store, prefs, inline, gate, onSelect, releaseFreeze, closeDrawer, activateAgentMode])
+  }, [store.deviceId, markWorkspaceExpanded, createSession, inline, gate, onSelect, releaseFreeze, closeDrawer, activateAgentMode])
 
   const handleConfirmRename = useCallback(async () => {
     if (overlays.renaming || !overlays.renameDraft.trim() || !overlays.renameTarget) return
     const target = overlays.renameTarget
-    overlays.setRenaming(true)
-    overlays.setRenameError(null)
+    setRenaming(true)
+    setRenameError(null)
     try {
-      const ok = await store.renameSession(target.sessionId, overlays.renameDraft.trim(), target.backend)
+      const ok = await renameSession(target.sessionId, overlays.renameDraft.trim(), target.backend)
       if (ok) {
-        overlays.setRenameTarget(null)
-        overlays.setRenameError(null)
+        setRenameTarget(null)
+        setRenameError(null)
       } else {
-        overlays.setRenameError(strings.sessions.renameFailed)
+        setRenameError(strings.sessions.renameFailed)
       }
     } finally {
-      overlays.setRenaming(false)
+      setRenaming(false)
     }
-  }, [overlays, store])
+  }, [overlays.renaming, overlays.renameDraft, overlays.renameTarget, setRenaming, setRenameError, setRenameTarget, renameSession])
 
   const confirmDeleteWorkspace = useCallback((target: WorkspaceView) => {
     Alert.alert(
@@ -368,19 +396,19 @@ export const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
           text: strings.workspaces.delete,
           style: 'destructive',
           onPress: () => {
-            overlays.setWorkspaceActionTarget(undefined)
-            void store.deleteWorkspace(target.workspaceId)
+            setWorkspaceActionTarget(undefined)
+            void deleteWorkspace(target.workspaceId)
           },
         },
       ],
       // Keep the actions sheet mounted while the confirmation is open: closing
       // one Modal window while another fades in flickers on Android.
-      { onDismiss: () => overlays.setWorkspaceActionTarget(undefined) },
+      { onDismiss: () => setWorkspaceActionTarget(undefined) },
     )
-  }, [overlays, store])
+  }, [setWorkspaceActionTarget, deleteWorkspace])
 
   const actionCallbacksRef = useRef({
-    dragState: drag.dragState,
+    dragState,
     botMode,
     onSelect,
     toggleWorkspace: prefs.toggleWorkspace,
@@ -390,7 +418,7 @@ export const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
     removeFavoriteWorkspace: store.removeFavoriteWorkspace,
   })
   actionCallbacksRef.current = {
-    dragState: drag.dragState,
+    dragState,
     botMode,
     onSelect,
     toggleWorkspace: prefs.toggleWorkspace,
@@ -402,7 +430,7 @@ export const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
 
   const handleRowPress = useCallback((item: RemoteSession, isSelected: boolean) => {
     const ctx = actionCallbacksRef.current
-    if (drag.justDraggedRef.current || ctx.dragState !== null) return
+    if (justDraggedRef.current || ctx.dragState !== null) return
     if (isSelected && !ctx.botMode) {
       if (inline) {
         closeDrawer()
@@ -424,12 +452,12 @@ export const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
       .finally(() => {
         if (!inline) releaseFreeze()
       })
-  }, [drag.justDraggedRef, inline, gate, closeDrawer, smoothClose, releaseFreeze])
+  }, [justDraggedRef, inline, gate, closeDrawer, smoothClose, releaseFreeze])
 
   const handleRowMorePress = useCallback((item: RemoteSession) => {
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined)
-    overlays.setMenuSession(item)
-  }, [overlays])
+    setMenuSession(item)
+  }, [setMenuSession])
 
   const handleToggleWorkspace = useCallback((sectionId: string) => {
     actionCallbacksRef.current.toggleWorkspace(sectionId)
@@ -437,9 +465,9 @@ export const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
 
   const handleWorkspaceLongPress = useCallback((workspace: WorkspaceView) => {
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => undefined)
-    overlays.setWorkspaceActionsEverOpened(true)
-    overlays.setWorkspaceActionTarget(workspace)
-  }, [overlays])
+    setWorkspaceActionsEverOpened(true)
+    setWorkspaceActionTarget(workspace)
+  }, [setWorkspaceActionsEverOpened, setWorkspaceActionTarget])
 
   const handleWorkspaceCreateSession = useCallback((workspace: WorkspaceView) => {
     void actionCallbacksRef.current.handleCreateSessionInWorkspace(workspace)
@@ -558,7 +586,7 @@ export const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
   const selectedSessionId = store.selected?.sessionId
   const renderItem = useCallback(
     ({ item, section, index }: { item: RemoteSession; section: DrawerSection; index: number }) => {
-      const activeDrag = drag.dragState
+      const activeDrag = dragState
       const isSelected = item.sessionId === selectedSessionId && !section.id.startsWith('recent:')
       const hasFooter = prefs.groupBy !== 'list' && section.expanded && section.hasMoreFooter !== false && section.data.length < section.total
       const isHarness = (item.backend ?? 'harness') === 'harness'
@@ -598,11 +626,11 @@ export const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
           styles={styles}
           colors={colors}
           onPress={handleRowPress}
-          onLongPress={drag.handleRowLongPress}
-          onTouchStart={drag.handleRowTouchStart}
-          onTouchMove={drag.handleRowTouchMove}
-          onTouchEnd={drag.handleRowTouchEnd}
-          onTouchCancel={drag.handleRowTouchCancel}
+          onLongPress={handleRowLongPress}
+          onTouchStart={handleRowTouchStart}
+          onTouchMove={handleRowTouchMove}
+          onTouchEnd={handleRowTouchEnd}
+          onTouchCancel={handleRowTouchCancel}
           onMorePress={handleRowMorePress}
         />
       )
@@ -617,11 +645,16 @@ export const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
       store.archivedSet,
       backend,
       store.handoffOrigins,
-      drag,
+      dragState,
       store.language,
       styles,
       colors,
       handleRowPress,
+      handleRowLongPress,
+      handleRowTouchStart,
+      handleRowTouchMove,
+      handleRowTouchEnd,
+      handleRowTouchCancel,
       handleRowMorePress,
     ],
   )
@@ -630,9 +663,9 @@ export const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
     footerToolbarRef.current?.measureInWindow((left, top, width) => {
       if (width <= 0) return
       setFooterAnchor({ left, top, width })
-      if (open) overlays.setAppMenuOpen(true)
+      if (open) setAppMenuOpen(true)
     })
-  }, [overlays])
+  }, [setAppMenuOpen])
   const updateMenuAnchor = inline && overlays.appMenuOpen ? () => measureMenuAnchor() : undefined
   const headerAnchor = useMemo(
     () => resolveDrawerHeaderMenuAnchor({
@@ -753,7 +786,7 @@ export const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
             <SectionList<RemoteSession, DrawerSection>
               refreshControl={listRefreshControl}
               alwaysBounceVertical
-              scrollEnabled={drag.dragState === null}
+              scrollEnabled={dragState === null}
               sections={prefs.groupsReady ? sections : EMPTY_SECTIONS}
               ListHeaderComponent={listHeaderComponent}
               ListEmptyComponent={listEmptyComponent}
@@ -807,6 +840,7 @@ export const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
 
       <DrawerModals
         inline={inline}
+        language={store.language}
         connected={store.connected}
         busy={store.busy}
         backend={backend}

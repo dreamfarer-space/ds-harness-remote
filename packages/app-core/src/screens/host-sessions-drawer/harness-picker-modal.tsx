@@ -18,6 +18,7 @@ export const BotTeamLoadBridge = memo(function BotTeamLoadBridge({ enabled }: { 
 
 export interface HarnessPickerModalProps {
   visible: boolean
+  language: string
   backend: AgentBackend
   backends: AgentBackend[]
   customAcpBackends: readonly string[]
@@ -30,6 +31,7 @@ export interface HarnessPickerModalProps {
 
 export const HarnessPickerModal = memo(function HarnessPickerModal({
   visible,
+  language: _language,
   backend,
   backends,
   customAcpBackends,

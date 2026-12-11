@@ -1,4 +1,3 @@
-import { memo } from 'react'
 import { ActivityIndicator, KeyboardAvoidingView, Modal, Platform, Pressable, Text, TextInput, View } from 'react-native'
 import { strings } from '../../locales/i18n'
 import type { ThemeColors } from '../../ui/theme-context'
@@ -16,7 +15,7 @@ export interface RenameSessionModalProps {
   onConfirm: () => void
 }
 
-export const RenameSessionModal = memo(function RenameSessionModal({
+export function RenameSessionModal({
   target,
   draft,
   error,
@@ -94,4 +93,4 @@ export const RenameSessionModal = memo(function RenameSessionModal({
       </KeyboardAvoidingView>
     </Modal>
   )
-})
+}

@@ -1,4 +1,3 @@
-import { memo } from 'react'
 import { Animated, Pressable, StyleSheet, Text, View } from 'react-native'
 import { Check } from 'lucide-react-native'
 import { strings } from '../../locales/i18n'
@@ -22,7 +21,7 @@ export interface ViewConfigPopoverProps {
   onClose: () => void
 }
 
-export const ViewConfigPopover = memo(function ViewConfigPopover({
+export function ViewConfigPopover({
   visible,
   popoverTop,
   popoverRight,
@@ -103,4 +102,4 @@ export const ViewConfigPopover = memo(function ViewConfigPopover({
       </Animated.View>
     </View>
   )
-})
+}

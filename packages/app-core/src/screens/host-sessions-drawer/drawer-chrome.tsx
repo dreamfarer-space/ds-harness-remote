@@ -1,4 +1,4 @@
-import { memo, type RefObject } from 'react'
+import type { RefObject } from 'react'
 import { Animated, Keyboard, Pressable, Text, TextInput, View } from 'react-native'
 import {
   ChevronDown,
@@ -37,7 +37,7 @@ export interface DrawerBrandHeaderProps {
   onOpenAppMenu: () => void
 }
 
-export const DrawerBrandHeader = memo(function DrawerBrandHeader({
+export function DrawerBrandHeader({
   inline,
   drawerMode,
   membershipLinkHidden,
@@ -102,7 +102,7 @@ export const DrawerBrandHeader = memo(function DrawerBrandHeader({
       </View>
     </View>
   )
-})
+}
 
 export interface DrawerWorkspacesToolbarProps {
   toolbarRef: RefObject<View | null>
@@ -121,7 +121,7 @@ export interface DrawerWorkspacesToolbarProps {
   onOpenCreateWorkspace: () => void
 }
 
-export const DrawerWorkspacesToolbar = memo(function DrawerWorkspacesToolbar({
+export function DrawerWorkspacesToolbar({
   toolbarRef,
   backend,
   showSearch,
@@ -206,7 +206,7 @@ export const DrawerWorkspacesToolbar = memo(function DrawerWorkspacesToolbar({
       )}
     </>
   )
-})
+}
 
 export interface DrawerHostFooterProps {
   inline: boolean
@@ -243,7 +243,7 @@ function resolveHostPlatformIcon(platform?: string) {
   return Laptop
 }
 
-export const DrawerHostFooter = memo(function DrawerHostFooter({
+export function DrawerHostFooter({
   inline,
   hasBottomInset,
   connected,
@@ -344,4 +344,4 @@ export const DrawerHostFooter = memo(function DrawerHostFooter({
       )}
     </View>
   )
-})
+}

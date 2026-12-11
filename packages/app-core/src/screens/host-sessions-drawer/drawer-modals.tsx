@@ -1,4 +1,3 @@
-import { memo } from 'react'
 import { Modal, Text, View } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
 import * as Haptics from 'expo-haptics'
@@ -56,6 +55,7 @@ const CREATE_WORKSPACE_BUSY_ACTIONS = new Set([
 
 export interface DrawerModalsProps {
   inline: boolean
+  language: string
   connected: boolean
   busy?: string
   backend: AgentBackend
@@ -131,8 +131,9 @@ export interface DrawerModalsProps {
   onOpenAbout?: () => void
 }
 
-export const DrawerModals = memo(function DrawerModals({
+export function DrawerModals({
   inline,
+  language,
   connected,
   busy,
   backend,
@@ -305,6 +306,7 @@ export const DrawerModals = memo(function DrawerModals({
       {(harnessPickerEverOpened || harnessPickerOpen) && (
         <HarnessPickerModal
           visible={harnessPickerOpen}
+          language={language}
           backend={backend}
           backends={backends}
           customAcpBackends={customAcpBackends}
@@ -429,4 +431,4 @@ export const DrawerModals = memo(function DrawerModals({
       )}
     </>
   )
-})
+}
