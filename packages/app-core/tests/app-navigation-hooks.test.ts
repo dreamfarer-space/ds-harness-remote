@@ -691,7 +691,8 @@ describe('useSessionRouting', () => {
     const routeRef = { current: { name: 'chat' } as AppRoute }
     mocks.appState.selectedDevice = makeDevice({ deviceId: 'host-1' })
     mocks.appState.connection = { phase: 'connected' }
-    mocks.appState.sessions = [makeSession('sess-att', 10)]
+    const targetSession = makeSession('sess-att', 10)
+    mocks.appState.sessions = [targetSession]
     mocks.appState.openSession = vi.fn(async (session: RemoteSession) => {
       mocks.appState.selectedSession = session
       return true
@@ -717,6 +718,6 @@ describe('useSessionRouting', () => {
     })) as unknown as typeof mocks.attentionState.resolveToken
     await routing.openAttentionTarget({ token: 'tok-123' })
     expect(mocks.attentionState.ackUnread).toHaveBeenCalledWith(['att-item-1'])
-    expect(mocks.appState.openSession).toHaveBeenCalledWith(mocks.appState.sessions[0])
+    expect(mocks.appState.openSession).toHaveBeenCalledWith(targetSession)
   })
 })
