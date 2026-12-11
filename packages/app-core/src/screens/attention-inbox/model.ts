@@ -1,4 +1,5 @@
 import type { AttentionItem } from '@dsh-remote/protocol'
+import { resolveAttentionBackendIdentity } from '../../lib/attention-backend'
 import {
   resolveHostAttentionOverview,
   type CrossHostAttentionCounts,
@@ -60,6 +61,10 @@ export function buildSortedHostEntries({
     }
     return left.device.name.localeCompare(right.device.name)
   })
+}
+
+export function formatBackendLabel(item: Pick<AttentionItem, 'backend' | 'acpAdapter'>): string {
+  return resolveAttentionBackendIdentity(item).label
 }
 
 export function formatDetachedCountdown(expiresAt: number, now: number): string | undefined {

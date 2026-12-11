@@ -28,9 +28,15 @@ import { attentionSurfacePalette, hostToneFromOverview } from './attention-inbox
 import { useAttentionInboxState } from './attention-inbox/use-attention-inbox-state'
 
 export { AttentionInboxPill } from './attention-inbox/attention-inbox-pill'
-export { attentionStatusVisual } from './attention-inbox/theme'
+export { formatBackendLabel, formatDetachedCountdown } from './attention-inbox/model'
+export {
+  attentionStatusVisual,
+  attentionSurfacePalette,
+  type AttentionSurfacePalette,
+  type AttentionToneTokens,
+} from './attention-inbox/theme'
 
-interface AttentionInboxSheetProps {
+export interface AttentionInboxSheetProps {
   visible: boolean
   onClose: () => void
   onSelectItem: (item: AttentionItem) => void

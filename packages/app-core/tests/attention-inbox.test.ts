@@ -36,6 +36,7 @@ import {
   selectAttentionGroups,
   selectCrossHostAttentionCounts,
   useAttentionStore,
+  type HostAttentionOverview,
 } from '../src/state/attention-store'
 import type { BotState } from '../src/services/bot-catalog'
 import { strings } from '../src/locales/i18n'
@@ -47,7 +48,6 @@ import {
   resolvePillPriority,
   resolveRemoteHintKind,
 } from '../src/screens/attention-inbox/model'
-import type { HostAttentionOverview } from '../src/state/attention-store'
 import type { RemoteDevice } from '../src/types'
 
 const VALID_TOKEN = '0123456789abcdef0123456789abcdef'
