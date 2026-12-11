@@ -24,7 +24,7 @@
 | `fixtures/pbt-traceability.json` | #862 |
 | `packages/app-core/src/lib` | #858, #756 |
 | `packages/app-core/src/locales` | #794 |
-| `packages/app-core/src/screens` | #881, #858, #794, #756, #747 |
+| `packages/app-core/src/screens` | #858, #794, #756, #747 |
 | `packages/app-core/src/services` | #858, #856, #794, #747 |
 | `packages/app-core/src/state` | #858, #747 |
 | `packages/client-core/src` | #861, #856, #855, #770, #747 |
@@ -44,11 +44,7 @@
 | `scripts/pbt.mjs` | #862 |
 | `scripts/verify-install-migration.sh` | #772 |
 
-## Active Upstream Open PRs (18)
-
-### #881: refactor(app-core): extract shared DS-Bot settings styles and BotEditor helpers
-- Author: `@dreamfarer-space` | Branch: `upstream/extract-bot-settings-styles-editor-helpers`
-- Touched files: `packages/app-core/src/screens/bot/ds-bot-settings-screen.tsx`, `packages/app-core/src/screens/bot/ds-bot-settings-styles.ts`, `packages/app-core/src/screens/bot/ds-bot-settings-subpages.tsx`, `packages/app-core/src/screens/bot/editor.tsx`
+## Active Upstream Open PRs (17)
 
 ### #862: test: 增加 PBT 家族与形式化状态机验证
 - Author: `@Aa728848` | Branch: `test/pbt-formal-infra`
@@ -118,7 +114,7 @@
 - Author: `@vccddd` | Branch: `agent/issue-594-bug-musl-aarch64-wrtc-peerconnection`
 - Touched files: `README.ja.md`, `README.md`, `README.zh.md`, `docs/network.md`, `packages/plugin/src/native-rtc-helper.ts`, `packages/plugin/src/server-connection.ts`, `packages/plugin/src/werift-rtc.ts`, `packages/plugin/tests/native-rtc-node-probe.test.ts`, `packages/plugin/tests/server-connection.test.ts`, `packages/plugin/tests/werift-rtc.test.ts`
 
-## Hot-Zone Source Files (115)
+## Hot-Zone Source Files (111)
 
 - `.github/workflows/ci.yml` (#772)
 - `.github/workflows/harmony-hap.yml` (#756)
@@ -148,10 +144,6 @@
 - `packages/app-core/src/locales/zh-CN.ts` (#794)
 - `packages/app-core/src/locales/zh-TW.ts` (#794)
 - `packages/app-core/src/screens/bot/conversation.tsx` (#794)
-- `packages/app-core/src/screens/bot/ds-bot-settings-screen.tsx` (#881)
-- `packages/app-core/src/screens/bot/ds-bot-settings-styles.ts` (#881)
-- `packages/app-core/src/screens/bot/ds-bot-settings-subpages.tsx` (#881)
-- `packages/app-core/src/screens/bot/editor.tsx` (#881)
 - `packages/app-core/src/screens/bot/styles.ts` (#794)
 - `packages/app-core/src/screens/chat/chat-search.ts` (#858)
 - `packages/app-core/src/screens/chat/messages.tsx` (#794)
