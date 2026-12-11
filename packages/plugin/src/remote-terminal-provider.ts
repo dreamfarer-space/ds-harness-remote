@@ -114,48 +114,45 @@ function terminalEnv(env: Record<string, string>, filteredKeys = false): Record<
   return env
 }
 
+export interface PipeTerminalSpawnerHooks {
+  platform?: NodeJS.Platform
+  spawn?: typeof spawn
+  execFile?: typeof execFile
+}
+
 function destroyChildStreams(child: ChildProcessWithoutNullStreams): void {
   child.stdin.destroy()
   child.stdout.destroy()
   child.stderr.destroy()
 }
 
-function terminateChildTree(child: ChildProcessWithoutNullStreams, force: boolean): void {
+function terminatePosixTree(child: ChildProcessWithoutNullStreams, force: boolean): void {
+  const signal = force ? 'SIGKILL' : 'SIGTERM'
   const pid = child.pid
-  if (process.platform === 'win32') {
-    if (force && pid !== undefined) {
-      execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, error => {
-        if (error) {
-          try { child.kill() } catch { /* ignore */ }
-        }
-      })
-    } else {
-      try { child.kill() } catch { /* ignore */ }
+  if (pid !== undefined) {
+    try {
+      process.kill(-pid, signal)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') {
+        try { child.kill(signal) } catch { /* ignore */ }
+      }
     }
   } else {
-    const signal = force ? 'SIGKILL' : 'SIGTERM'
-    if (pid !== undefined) {
-      try {
-        process.kill(-pid, signal)
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') {
-          try { child.kill(signal) } catch { /* ignore */ }
-        }
-      }
-    } else {
-      try { child.kill(signal) } catch { /* ignore */ }
-    }
+    try { child.kill(signal) } catch { /* ignore */ }
   }
   if (force) destroyChildStreams(child)
 }
 
 /** Compatibility fallback only: pipes cannot provide PTY resize or job control. */
-export function pipeTerminalSpawner(): RemoteTerminalSpawner {
+export function pipeTerminalSpawner(hooks?: PipeTerminalSpawnerHooks): RemoteTerminalSpawner {
+  const platform = hooks?.platform ?? process.platform
+  const runSpawn = hooks?.spawn ?? spawn
+  const runExecFile = hooks?.execFile ?? execFile
   return Object.assign(async (spec: RemoteTerminalSpec): Promise<RemoteTerminalProcess> => {
     spec.signal.throwIfAborted()
-    const child = spawn(spec.argv[0]!, spec.argv.slice(1), {
+    const child = runSpawn(spec.argv[0]!, spec.argv.slice(1), {
       cwd: spec.cwd, stdio: 'pipe', windowsHide: true,
-      detached: process.platform !== 'win32',
+      detached: platform !== 'win32',
       env: { ...process.env, ...terminalEnv(spec.env), TERM: spec.terminalType },
     })
     const ignoreStreamError = () => undefined
@@ -172,12 +169,49 @@ export function pipeTerminalSpawner(): RemoteTerminalSpawner {
       child.once('close', exitCode => { closed = true; output.end(); resolve({ exitCode }) })
     })
     void completed.catch(() => undefined)
-    const abort = () => { if (!closed) terminateChildTree(child, false) }
+    let windowsKill: Promise<void> | undefined
+    const killWindowsTree = (): Promise<void> => {
+      const pid = child.pid
+      if (pid === undefined) {
+        try { child.kill() } catch { /* ignore */ }
+        return Promise.resolve()
+      }
+      if (windowsKill) return windowsKill
+      windowsKill = (async () => {
+        const failed = await new Promise<boolean>(resolve => {
+          runExecFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: 5000 }, error => {
+            resolve(Boolean(error))
+          })
+        })
+        if (failed && !closed) {
+          try { child.kill() } catch { /* ignore */ }
+        }
+      })()
+      return windowsKill
+    }
+    const abort = () => {
+      if (closed) return
+      if (platform === 'win32') {
+        if (child.pid !== undefined) void killWindowsTree()
+      } else {
+        terminatePosixTree(child, false)
+      }
+    }
     spec.signal.addEventListener('abort', abort, { once: true })
     try {
       await new Promise<void>((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject) })
       spec.signal.throwIfAborted()
-    } catch (error) { if (!closed) terminateChildTree(child, true); throw error }
+    } catch (error) {
+      if (!closed) {
+        if (platform === 'win32') {
+          await killWindowsTree()
+          if (!closed) destroyChildStreams(child)
+        } else {
+          terminatePosixTree(child, true)
+        }
+      }
+      throw error
+    }
     finally { spec.signal.removeEventListener('abort', abort) }
     return {
       output: output as unknown as AsyncIterable<string>,
@@ -187,11 +221,19 @@ export function pipeTerminalSpawner(): RemoteTerminalSpawner {
       },
       resize: () => undefined,
       terminate: async () => {
-        if (closed) { await completed; return }
-        terminateChildTree(child, false)
-        const timer = setTimeout(() => { if (!closed) terminateChildTree(child, true) }, 1000)
+        if (closed) { await completed.catch(() => undefined); return }
+        if (platform === 'win32') {
+          await killWindowsTree()
+          if (closed) { await completed.catch(() => undefined); return }
+          const timer = setTimeout(() => { if (!closed) destroyChildStreams(child) }, 1000)
+          timer.unref()
+          try { await completed.catch(() => undefined) } finally { clearTimeout(timer) }
+          return
+        }
+        terminatePosixTree(child, false)
+        const timer = setTimeout(() => { if (!closed) terminatePosixTree(child, true) }, 1000)
         timer.unref()
-        try { await completed } finally { clearTimeout(timer) }
+        try { await completed.catch(() => undefined) } finally { clearTimeout(timer) }
       },
       completed,
     }

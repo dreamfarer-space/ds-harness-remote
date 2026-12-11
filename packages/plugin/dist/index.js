@@ -115793,54 +115793,39 @@ function destroyChildStreams(child) {
   child.stdout.destroy();
   child.stderr.destroy();
 }
-function terminateChildTree(child, force) {
+function terminatePosixTree(child, force) {
+  const signal = force ? "SIGKILL" : "SIGTERM";
   const pid = child.pid;
-  if (process.platform === "win32") {
-    if (force && pid !== void 0) {
-      execFile3("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true }, (error62) => {
-        if (error62) {
-          try {
-            child.kill();
-          } catch {
-          }
+  if (pid !== void 0) {
+    try {
+      process.kill(-pid, signal);
+    } catch (error62) {
+      if (error62.code !== "ESRCH") {
+        try {
+          child.kill(signal);
+        } catch {
         }
-      });
-    } else {
-      try {
-        child.kill();
-      } catch {
       }
     }
   } else {
-    const signal = force ? "SIGKILL" : "SIGTERM";
-    if (pid !== void 0) {
-      try {
-        process.kill(-pid, signal);
-      } catch (error62) {
-        if (error62.code !== "ESRCH") {
-          try {
-            child.kill(signal);
-          } catch {
-          }
-        }
-      }
-    } else {
-      try {
-        child.kill(signal);
-      } catch {
-      }
+    try {
+      child.kill(signal);
+    } catch {
     }
   }
   if (force) destroyChildStreams(child);
 }
-function pipeTerminalSpawner() {
+function pipeTerminalSpawner(hooks) {
+  const platform3 = hooks?.platform ?? process.platform;
+  const runSpawn = hooks?.spawn ?? spawn4;
+  const runExecFile = hooks?.execFile ?? execFile3;
   return Object.assign(async (spec) => {
     spec.signal.throwIfAborted();
-    const child = spawn4(spec.argv[0], spec.argv.slice(1), {
+    const child = runSpawn(spec.argv[0], spec.argv.slice(1), {
       cwd: spec.cwd,
       stdio: "pipe",
       windowsHide: true,
-      detached: process.platform !== "win32",
+      detached: platform3 !== "win32",
       env: { ...process.env, ...terminalEnv(spec.env), TERM: spec.terminalType }
     });
     const ignoreStreamError = () => void 0;
@@ -115865,8 +115850,39 @@ function pipeTerminalSpawner() {
       });
     });
     void completed.catch(() => void 0);
+    let windowsKill;
+    const killWindowsTree = () => {
+      const pid = child.pid;
+      if (pid === void 0) {
+        try {
+          child.kill();
+        } catch {
+        }
+        return Promise.resolve();
+      }
+      if (windowsKill) return windowsKill;
+      windowsKill = (async () => {
+        const failed = await new Promise((resolve13) => {
+          runExecFile("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true, timeout: 5e3 }, (error62) => {
+            resolve13(Boolean(error62));
+          });
+        });
+        if (failed && !closed) {
+          try {
+            child.kill();
+          } catch {
+          }
+        }
+      })();
+      return windowsKill;
+    };
     const abort = () => {
-      if (!closed) terminateChildTree(child, false);
+      if (closed) return;
+      if (platform3 === "win32") {
+        if (child.pid !== void 0) void killWindowsTree();
+      } else {
+        terminatePosixTree(child, false);
+      }
     };
     spec.signal.addEventListener("abort", abort, { once: true });
     try {
@@ -115876,7 +115892,14 @@ function pipeTerminalSpawner() {
       });
       spec.signal.throwIfAborted();
     } catch (error62) {
-      if (!closed) terminateChildTree(child, true);
+      if (!closed) {
+        if (platform3 === "win32") {
+          await killWindowsTree();
+          if (!closed) destroyChildStreams(child);
+        } else {
+          terminatePosixTree(child, true);
+        }
+      }
       throw error62;
     } finally {
       spec.signal.removeEventListener("abort", abort);
@@ -115890,16 +115913,33 @@ function pipeTerminalSpawner() {
       resize: () => void 0,
       terminate: async () => {
         if (closed) {
-          await completed;
+          await completed.catch(() => void 0);
           return;
         }
-        terminateChildTree(child, false);
+        if (platform3 === "win32") {
+          await killWindowsTree();
+          if (closed) {
+            await completed.catch(() => void 0);
+            return;
+          }
+          const timer3 = setTimeout(() => {
+            if (!closed) destroyChildStreams(child);
+          }, 1e3);
+          timer3.unref();
+          try {
+            await completed.catch(() => void 0);
+          } finally {
+            clearTimeout(timer3);
+          }
+          return;
+        }
+        terminatePosixTree(child, false);
         const timer2 = setTimeout(() => {
-          if (!closed) terminateChildTree(child, true);
+          if (!closed) terminatePosixTree(child, true);
         }, 1e3);
         timer2.unref();
         try {
-          await completed;
+          await completed.catch(() => void 0);
         } finally {
           clearTimeout(timer2);
         }
