@@ -32,7 +32,7 @@
 | `packages/plugin/src` | #861, #859, #856, #855, #778, #776, #770, #747, #682 |
 | `packages/plugin/src/acp` | #859, #855, #747 |
 | `packages/plugin/src/client` | #861, #778 |
-| `packages/plugin/src/codex` | #889, #855 |
+| `packages/plugin/src/codex` | #855 |
 | `packages/protocol/src` | #857, #747 |
 | `packages/webrtc/src` | #857, #856, #770 |
 | `scripts/check-pbt-traceability.mjs` | #862 |
@@ -44,11 +44,7 @@
 | `scripts/pbt.mjs` | #862 |
 | `scripts/verify-install-migration.sh` | #772 |
 
-## Active Upstream Open PRs (18)
-
-### #889: refactor(codex): extract cohesive subsystems and method-family RPC handlers
-- Author: `@dreamfarer-space` | Branch: `upstream/extract-codex-subsystems-rpc-handlers`
-- Touched files: `packages/plugin/src/codex/approval-turn-coordinator.ts`, `packages/plugin/src/codex/binary-discovery.ts`, `packages/plugin/src/codex/domain.ts`, `packages/plugin/src/codex/frame-buffer.ts`, `packages/plugin/src/codex/history-reader.ts`, `packages/plugin/src/codex/rpc-handlers.ts`, `packages/plugin/src/codex/sanitizers.ts`, `packages/plugin/src/codex/virtual-contract.ts`, `packages/plugin/src/codex/workspace-authority.ts`, `packages/plugin/tests/codex-subsystems.test.ts`
+## Active Upstream Open PRs (17)
 
 ### #862: test: 增加 PBT 家族与形式化状态机验证
 - Author: `@Aa728848` | Branch: `test/pbt-formal-infra`
@@ -118,7 +114,7 @@
 - Author: `@vccddd` | Branch: `agent/issue-594-bug-musl-aarch64-wrtc-peerconnection`
 - Touched files: `README.ja.md`, `README.md`, `README.zh.md`, `docs/network.md`, `packages/plugin/src/native-rtc-helper.ts`, `packages/plugin/src/server-connection.ts`, `packages/plugin/src/werift-rtc.ts`, `packages/plugin/tests/native-rtc-node-probe.test.ts`, `packages/plugin/tests/server-connection.test.ts`, `packages/plugin/tests/werift-rtc.test.ts`
 
-## Hot-Zone Source Files (120)
+## Hot-Zone Source Files (111)
 
 - `.github/workflows/ci.yml` (#772)
 - `.github/workflows/harmony-hap.yml` (#756)
@@ -192,16 +188,7 @@
 - `packages/plugin/src/client/oauth-qr.ts` (#861)
 - `packages/plugin/src/client/settings.ts` (#861)
 - `packages/plugin/src/client/workspaces.ts` (#861)
-- `packages/plugin/src/codex/approval-turn-coordinator.ts` (#889)
-- `packages/plugin/src/codex/binary-discovery.ts` (#889)
-- `packages/plugin/src/codex/domain.ts` (#889)
-- `packages/plugin/src/codex/frame-buffer.ts` (#889)
-- `packages/plugin/src/codex/history-reader.ts` (#889)
-- `packages/plugin/src/codex/rpc-handlers.ts` (#889)
-- `packages/plugin/src/codex/sanitizers.ts` (#889)
-- `packages/plugin/src/codex/virtual-contract.ts` (#889)
 - `packages/plugin/src/codex/virtual-harness.ts` (#855)
-- `packages/plugin/src/codex/workspace-authority.ts` (#889)
 - `packages/plugin/src/control-route.ts` (#856, #778)
 - `packages/plugin/src/harness-remote-bridge.ts` (#856, #855, #770)
 - `packages/plugin/src/host-pairing.ts` (#856)
