@@ -19,7 +19,9 @@ import * as remotePlugin from '../src/index.js'
 import { authorizeUpstream, DshWebPeer, resolveDshWebRuntime, type DshWebBrowserAuth } from '../src/dsh-web-host.js'
 import { openDshWebUpstream } from '../src/dsh-web-upstream.js'
 import { Connection } from '../src/hostc/connection.js'
+import { runScenarios } from '../../../scripts/test-scenarios.mjs'
 import {
+  CLOSE_PROTOCOL_ERROR,
   CLOSE_SHUTDOWN,
   decodeClose,
   decodeFrame,
@@ -29,12 +31,15 @@ import {
   encodeFrame,
   encodeOpen,
   encodeText,
+  encodeWindow,
   type Frame,
+  FRAME_HEADER_BYTES,
   FrameType,
   type HeaderList,
   MAX_STREAMS,
   MAX_WEBSOCKET_MESSAGE_BYTES,
   type OpenMessage,
+  STREAM_WINDOW_BYTES,
 } from '../src/hostc/protocol/index.js'
 import type { HostServerApi } from '../src/server-api.js'
 
@@ -775,6 +780,170 @@ describe('hostc tunnel stream and lifecycle hardening', () => {
       code: 1009,
       reason: 'Max payload size exceeded',
     })
+  }, 30_000)
+
+  it('fails closed with CLOSE_PROTOCOL_ERROR on HTTP stream flow-control and framing violations', async () => {
+    const scenarios: Array<{
+      name: string
+      open: OpenMessage
+      waitForRequest?: boolean
+      trigger: (peerWs: WebSocket, conn: Connection) => void
+    }> = [
+      {
+        name: 'receive-window overflow',
+        open: { method: 'POST', path: '/hold', headers: [], body: true },
+        trigger: peerWs => {
+          peerWs.send(encodeFrame(FrameType.Data, 1, new Uint8Array(STREAM_WINDOW_BYTES + 1)))
+        },
+      },
+      {
+        name: 'non-empty Data when open.body is false',
+        open: { method: 'GET', path: '/hold', headers: [], body: false },
+        trigger: peerWs => {
+          peerWs.send(encodeFrame(FrameType.Data, 1, encodeText('unexpected')))
+        },
+      },
+      {
+        name: '0-byte Data when open.body is false',
+        open: { method: 'GET', path: '/hold', headers: [], body: false },
+        trigger: peerWs => {
+          peerWs.send(encodeFrame(FrameType.Data, 1, new Uint8Array(0)))
+        },
+      },
+      {
+        name: 'non-empty Data after End',
+        open: { method: 'POST', path: '/hold', headers: [], body: true },
+        trigger: peerWs => {
+          peerWs.send(encodeFrame(FrameType.End, 1))
+          peerWs.send(encodeFrame(FrameType.Data, 1, encodeText('late')))
+        },
+      },
+      {
+        name: '0-byte Data after End',
+        open: { method: 'POST', path: '/hold', headers: [], body: true },
+        trigger: peerWs => {
+          peerWs.send(encodeFrame(FrameType.End, 1))
+          peerWs.send(encodeFrame(FrameType.Data, 1, new Uint8Array(0)))
+        },
+      },
+      {
+        name: 'non-empty HTTP End',
+        open: { method: 'POST', path: '/hold', headers: [], body: true },
+        trigger: peerWs => {
+          peerWs.send(encodeFrame(FrameType.End, 1, encodeText('unexpected-end-payload')))
+        },
+      },
+      {
+        name: 'duplicate HTTP End after End',
+        open: { method: 'POST', path: '/hold', headers: [], body: true },
+        trigger: peerWs => {
+          peerWs.send(encodeFrame(FrameType.End, 1))
+          peerWs.send(encodeFrame(FrameType.End, 1))
+        },
+      },
+      {
+        name: 'duplicate HTTP End when open.body is false',
+        open: { method: 'GET', path: '/hold', headers: [], body: false },
+        trigger: peerWs => {
+          peerWs.send(encodeFrame(FrameType.End, 1))
+        },
+      },
+      {
+        name: 'Window grant sendCredit safe-integer overflow',
+        open: { method: 'GET', path: '/hold', headers: [], body: false },
+        waitForRequest: true,
+        trigger: (peerWs, conn) => {
+          const stream = (conn as unknown as { streams: Map<number, { sendCredit: number }> }).streams.get(1)
+          expect(stream).toBeDefined()
+          stream!.sendCredit = Number.MAX_SAFE_INTEGER - 10
+          peerWs.send(encodeFrame(FrameType.Window, 1, encodeWindow(11)))
+        },
+      },
+    ]
+
+    await runScenarios(scenarios.map(scenario => ({
+      name: scenario.name,
+      run: async () => {
+        let resolveRequestArrived!: () => void
+        const requestArrived = new Promise<void>(resolve => { resolveRequestArrived = resolve })
+        const local = await listenHttp((req, _res) => {
+          req.pause()
+          resolveRequestArrived()
+        })
+        const tunnel = await listenWs()
+        let conn: Connection | undefined
+        try {
+          const clientPromise = tunnel.nextClient()
+          conn = await Connection.open({
+            tunnel: { id: 't22222222222', url: 'https://test.tun-test.4ba.io/', connectUrl: tunnel.url, token: 'tok' },
+            target: local.origin,
+            authorize: req => req,
+            stripResponseHeaders,
+            onRequest: () => undefined,
+          })
+          const peerWs = await clientPromise
+          const { frames } = collectFrames(peerWs)
+          const peerClosed = new Promise<number>(resolve => {
+            peerWs.once('close', code => resolve(code))
+          })
+
+          peerWs.send(encodeFrame(FrameType.Open, 1, encodeOpen(scenario.open)))
+          if (scenario.waitForRequest) {
+            await requestArrived
+          }
+          scenario.trigger(peerWs, conn)
+
+          const [closed, peerCode] = await Promise.all([conn.closed, peerClosed])
+          expect(closed.code).toBe(CLOSE_PROTOCOL_ERROR)
+          expect(peerCode).toBe(CLOSE_PROTOCOL_ERROR)
+          expect(frames.filter(f => f.type === FrameType.Window)).toHaveLength(0)
+          expect(frames.filter(f => f.type === FrameType.Reset)).toHaveLength(0)
+        } finally {
+          conn?.close(CLOSE_SHUTDOWN, 'test')
+          await tunnel.close()
+          await local.close()
+        }
+      },
+    })))
+  })
+
+  it('rejects oversized inbound tunnel WebSocket frames exceeding maxPayload', async () => {
+    let localHits = 0
+    const local = await listenHttp((_req, res) => {
+      localHits++
+      res.writeHead(200)
+      res.end('ok')
+    })
+    cleanups.push(local.close)
+
+    const tunnel = await listenWs()
+    cleanups.push(tunnel.close)
+
+    const clientPromise = tunnel.nextClient()
+    const conn = await Connection.open({
+      tunnel: { id: 't22222222222', url: 'https://test.tun-test.4ba.io/', connectUrl: tunnel.url, token: 'tok' },
+      target: local.origin,
+      authorize: req => req,
+      stripResponseHeaders,
+      onRequest: () => undefined,
+    })
+    cleanups.push(() => { conn.close(CLOSE_SHUTDOWN, 'test') })
+    const peerWs = await clientPromise
+    const { frames } = collectFrames(peerWs)
+    const peerClosed = new Promise<number>(resolve => {
+      peerWs.once('close', code => resolve(code))
+    })
+
+    const oversized = encodeFrame(FrameType.Data, 1, Buffer.alloc(MAX_WEBSOCKET_MESSAGE_BYTES + 1))
+    expect(oversized.byteLength).toBe(FRAME_HEADER_BYTES + MAX_WEBSOCKET_MESSAGE_BYTES + 1)
+    peerWs.send(oversized)
+
+    const [closed, peerCode] = await Promise.all([conn.closed, peerClosed])
+    expect([1006, 1009]).toContain(closed.code)
+    expect(peerCode).toBe(1009)
+    expect(frames.filter(f => f.type === FrameType.Window)).toHaveLength(0)
+    expect(frames.filter(f => f.type === FrameType.Reset)).toHaveLength(0)
+    expect(localHits).toBe(0)
   }, 30_000)
 })
 

@@ -66505,6 +66505,7 @@ var HttpStream = class {
   request = null;
   response = null;
   sendCredit = STREAM_WINDOW_BYTES;
+  receiveCredit;
   wakeSender = null;
   /** Request body window granted to the server, widened while it holds the upload back. */
   window;
@@ -66514,6 +66515,7 @@ var HttpStream = class {
     this.context = context;
     this.id = id7;
     this.open = open9;
+    this.receiveCredit = open9.body ? STREAM_WINDOW_BYTES : 0;
     this.window = new GrowingWindow(context.windowBudget);
   }
   start() {
@@ -66544,15 +66546,23 @@ var HttpStream = class {
   receive(frame) {
     switch (frame.type) {
       case FrameType.Data: {
+        if (this.requestEnded) {
+          throw new ProtocolError("unexpected DATA frame after HTTP request end");
+        }
         const request2 = this.request;
         const bytes = frame.payload.byteLength;
         if (bytes === 0) {
           return;
         }
+        if (bytes > this.receiveCredit) {
+          throw new ProtocolError("HTTP request exceeded receive window");
+        }
+        this.receiveCredit -= bytes;
         request2?.write(frame.payload, () => {
           if (!this.finished) {
             const grant = bytes + this.window.delivered(bytes, request2.writableLength === 0);
             if (grant > 0) {
+              this.receiveCredit += grant;
               this.context.send(FrameType.Window, this.id, encodeWindow(grant));
             }
           }
@@ -66560,6 +66570,12 @@ var HttpStream = class {
         return;
       }
       case FrameType.End:
+        if (frame.payload.byteLength !== 0) {
+          throw new ProtocolError("HTTP END frame must be empty");
+        }
+        if (this.requestEnded) {
+          throw new ProtocolError("duplicate HTTP END frame");
+        }
         this.requestEnded = true;
         this.request?.end();
         return;
@@ -66567,10 +66583,15 @@ var HttpStream = class {
         this.abort();
         this.finish(499);
         return;
-      case FrameType.Window:
-        this.sendCredit += decodeWindow(frame.payload);
+      case FrameType.Window: {
+        const grant = decodeWindow(frame.payload);
+        if (grant > Number.MAX_SAFE_INTEGER - this.sendCredit) {
+          throw new ProtocolError("HTTP send window overflow");
+        }
+        this.sendCredit += grant;
         this.wakeSender?.();
         return;
+      }
       default:
         throw new ProtocolError(`unexpected frame type ${frame.type} for an HTTP stream`);
     }
@@ -66818,7 +66839,8 @@ var Connection = class _Connection {
       const socket = new import_websocket.default(options.tunnel.connectUrl, {
         headers: { authorization: `Bearer ${options.tunnel.token}`, ...PROTOCOL_HEADERS },
         perMessageDeflate: false,
-        handshakeTimeout: 6e3
+        handshakeTimeout: 6e3,
+        maxPayload: FRAME_HEADER_BYTES + MAX_WEBSOCKET_MESSAGE_BYTES
       });
       const abort = () => socket.terminate();
       const removeAbort = () => signal?.removeEventListener("abort", abort);

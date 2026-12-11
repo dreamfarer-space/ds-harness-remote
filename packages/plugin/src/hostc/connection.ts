@@ -6,6 +6,7 @@ import {
 	encodeFrame,
 	encodeText,
 	type Frame,
+	FRAME_HEADER_BYTES,
 	encodeHead,
 	type OpenMessage,
 	type FrameType,
@@ -13,6 +14,7 @@ import {
 	HEARTBEAT_INTERVAL_MS,
 	HEARTBEAT_TIMEOUT_MS,
 	MAX_STREAMS,
+	MAX_WEBSOCKET_MESSAGE_BYTES,
 	PING,
 	ProtocolError,
 	WindowBudget,
@@ -51,6 +53,7 @@ export class Connection {
 				headers: { authorization: `Bearer ${options.tunnel.token}`, ...PROTOCOL_HEADERS },
 				perMessageDeflate: false,
 				handshakeTimeout: 6_000,
+				maxPayload: FRAME_HEADER_BYTES + MAX_WEBSOCKET_MESSAGE_BYTES,
 			});
 			const abort = () => socket.terminate();
 			const removeAbort = () => signal?.removeEventListener("abort", abort);
