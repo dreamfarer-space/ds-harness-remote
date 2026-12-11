@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react'
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import { Linking } from 'react-native'
 import type { AttentionMode } from '@dsh-remote/protocol'
 import { AttentionDeepLinkBuffer, type ParsedAttentionDeepLink } from '../lib/attention-deeplink'
@@ -17,16 +17,17 @@ import {
 import { cancelPendingInboundShare, startShareIntentListener } from '../services/share-intent'
 import { useAttentionStore } from '../state/attention-store'
 import { useAppStore } from '../state/store'
+import type { AppState } from '../state/store-state'
 import type { RemoteDevice } from '../types'
 
 export interface UseDeepLinksAndShareParams {
-  bootPhase: string
+  bootPhase: AppState['bootPhase']
   bootstrapComplete: boolean
   browseReady: boolean
-  didChooseInitialRoute: MutableRefObject<boolean>
+  didChooseInitialRoute: RefObject<boolean>
   reauthRequired: boolean
   routeName: AppRoute['name']
-  routeRef: MutableRefObject<AppRoute>
+  routeRef: RefObject<AppRoute>
   devices: RemoteDevice[]
   push: (next: AppRoute) => void
   reset: (next: AppRoute) => void
@@ -55,6 +56,17 @@ export function useDeepLinksAndShare({
   setHomeMenuOpen,
 }: UseDeepLinksAndShareParams) {
   const deepLinkBufferRef = useRef(new AttentionDeepLinkBuffer())
+  const handledOAuthUrlRef = useRef<string | undefined>(undefined)
+  const actionsRef = useRef({
+    reset,
+    setHomeMenuOpen,
+    setHostSwitcherOpen,
+  })
+  actionsRef.current = {
+    reset,
+    setHomeMenuOpen,
+    setHostSwitcherOpen,
+  }
   const [pendingDeepLink, setPendingDeepLink] = useState<ParsedAttentionDeepLink>()
   const [linksReady, setLinksReady] = useState(false)
   const autoRestored = useRef(false)
@@ -92,29 +104,36 @@ export function useDeepLinksAndShare({
     const state = useAppStore.getState()
     const connected = state.connection.phase === 'connected' && state.selectedDevice !== undefined
     useAttentionStore.getState().setInboxOpen(false)
-    setHomeMenuOpen(false)
+    actionsRef.current.setHomeMenuOpen(false)
     if (useBrowseMemory.getState().hostModes[browseScope(state)] === 'bot') {
       saveHostMode(browseScope(state), 'agent')
     }
     if (connected) {
       beginInboundSharePick('pick-session')
-      setHostSwitcherOpen(false)
-      reset({ name: 'chat' })
+      actionsRef.current.setHostSwitcherOpen(false)
+      actionsRef.current.reset({ name: 'chat' })
       return
     }
     beginInboundSharePick('pick-device')
-    reset({ name: 'chat' })
-    setHostSwitcherOpen(true)
-  }), [reset, setHomeMenuOpen, setHostSwitcherOpen])
+    actionsRef.current.reset({ name: 'chat' })
+    actionsRef.current.setHostSwitcherOpen(true)
+  }), [])
 
   useEffect(() => {
+    let cancelled = false
     const receive = (url: string) => {
+      if (cancelled) return
       const parsed = deepLinkBufferRef.current.enqueueUrl(url)
       if (parsed !== null) setPendingDeepLink(parsed)
     }
     const subscription = Linking.addEventListener('url', event => receive(event.url))
-    void Linking.getInitialURL().then(url => { if (url) receive(url) }).finally(() => setLinksReady(true))
-    return () => subscription.remove()
+    void Linking.getInitialURL()
+      .then(url => { if (url) receive(url) })
+      .finally(() => { if (!cancelled) setLinksReady(true) })
+    return () => {
+      cancelled = true
+      subscription.remove()
+    }
   }, [])
 
   useEffect(() => {
@@ -199,17 +218,18 @@ export function useDeepLinksAndShare({
   // Zhihu OAuth deep link: dshremote://oauth?token=... completes the
   // account authorization started from the server setup screen.
   useEffect(() => {
+    let cancelled = false
     const completeOAuth = useAppStore.getState().completeOAuth
-    const handledOAuthUrl = { current: undefined as string | undefined }
     const handleOAuthUrl = (url: string) => {
+      if (cancelled) return
       // Android may deliver the same deep link through both the activity
       // event and getInitialURL when returning from the browser. Handle it
       // once so the login screen does not restart its loading state.
-      if (handledOAuthUrl.current === url) return
+      if (handledOAuthUrlRef.current === url) return
       try {
         const parsed = new URL(url)
         if (parsed.protocol !== 'dshremote:' || parsed.hostname !== 'oauth') return
-        handledOAuthUrl.current = url
+        handledOAuthUrlRef.current = url
         const token = parsed.searchParams.get('token')
         const error = parsed.searchParams.get('error')
         if (error !== null) {
@@ -223,9 +243,9 @@ export function useDeepLinksAndShare({
           return
         }
         void completeOAuth(token).then(ok => {
-          if (ok) {
+          if (!cancelled && ok) {
             autoRestored.current = false
-            reset({ name: 'chat' })
+            actionsRef.current.reset({ name: 'chat' })
             // Keep the setup screen in its loading state until navigation is
             // scheduled, then release the one-shot OAuth state.
             useAppStore.setState({ pendingOAuthBaseUrl: undefined, pendingOAuthLoginMethod: undefined })
@@ -236,9 +256,12 @@ export function useDeepLinksAndShare({
       }
     }
     const subscription = Linking.addEventListener('url', event => handleOAuthUrl(event.url))
-    void Linking.getInitialURL().then(url => { if (url !== null) handleOAuthUrl(url) })
-    return () => subscription.remove()
-  }, [reset])
+    void Linking.getInitialURL().then(url => { if (!cancelled && url !== null) handleOAuthUrl(url) })
+    return () => {
+      cancelled = true
+      subscription.remove()
+    }
+  }, [])
 
   return {
     autoRestored,

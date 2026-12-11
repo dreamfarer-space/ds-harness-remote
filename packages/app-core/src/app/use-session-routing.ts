@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState, type MutableRefObject } from 'react'
+import { useCallback, useRef, useState, type RefObject } from 'react'
 import type { AttentionItem, AttentionMode } from '@dsh-remote/protocol'
 import type { AppRoute } from '../lib/navigation'
 import { sessionBackendFromId } from '../lib/session-backend'
@@ -24,7 +24,7 @@ export interface UseSessionRoutingParams {
   push: (next: AppRoute) => void
   reset: (next: AppRoute) => void
   goHomeChat: () => void
-  routeRef: MutableRefObject<AppRoute>
+  routeRef: RefObject<AppRoute>
   setHostSwitcherOpen: (open: boolean) => void
 }
 

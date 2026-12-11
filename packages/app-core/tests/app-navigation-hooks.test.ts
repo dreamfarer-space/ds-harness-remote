@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { runScenarios } from '../../../scripts/test-scenarios.mjs'
 import type { AppRoute } from '../src/lib/navigation'
+import { strings as zhCN } from '../src/locales/i18n'
 import type { RemoteDevice, RemoteSession } from '../src/types'
 
 interface Deferred<T> {
@@ -541,7 +542,11 @@ describe('useHardwareBack', () => {
       scenarios.map(scenario => ({
         name: scenario.name,
         run: () => {
-          vi.clearAllMocks()
+          mocks.attentionState.setInboxOpen.mockClear()
+          cancelInboundShareDevicePick.mockClear()
+          setHostSwitcherOpen.mockClear()
+          setHomeMenuOpen.mockClear()
+          pop.mockClear()
           hookHarness.flush(() =>
             useHardwareBack({
               ...scenario.state,
@@ -560,7 +565,10 @@ describe('useHardwareBack', () => {
     )
 
     // BackHandler.addEventListener was called once on initial mount, never re-subscribed.
+    expect(mocks.backAddEventListener).toHaveBeenCalledTimes(1)
+    expect(mocks.backRemove).toHaveBeenCalledTimes(0)
     hookHarness.reset()
+    expect(mocks.backAddEventListener).toHaveBeenCalledTimes(1)
     expect(mocks.backRemove).toHaveBeenCalledTimes(1)
   })
 })
@@ -719,5 +727,60 @@ describe('useSessionRouting', () => {
     await routing.openAttentionTarget({ token: 'tok-123' })
     expect(mocks.attentionState.ackUnread).toHaveBeenCalledWith(['att-item-1'])
     expect(mocks.appState.openSession).toHaveBeenCalledWith(targetSession)
+  })
+
+  it('handles missing sessions fail-closed, bot-to-agent mode switches, and connecting open failures', async () => {
+    const push = vi.fn()
+    const reset = vi.fn()
+    const goHomeChat = vi.fn()
+    const setHostSwitcherOpen = vi.fn()
+    const routeRef = { current: { name: 'connecting', deviceId: 'host-1' } as AppRoute }
+    const device = makeDevice({ deviceId: 'host-1' })
+    const scope = 'https://relay.example.com::host-1'
+    mocks.appState.selectedDevice = device
+    mocks.appState.connection = { phase: 'connected' }
+
+    const routing = hookHarness.flush(() =>
+      useSessionRouting({ push, reset, goHomeChat, routeRef, setHostSwitcherOpen }),
+    )
+
+    // 1. Missing session after refresh fails closed with conversationMissing without fallback.
+    mocks.appState.sessions = [makeSession('other-sess', 10)]
+    await routing.openKnownSession('missing-sess', 'agent')
+    expect(mocks.appState.refreshWorkspaces).toHaveBeenCalledTimes(1)
+    expect(setHostSwitcherOpen).toHaveBeenCalledWith(false)
+    expect(goHomeChat).toHaveBeenCalledTimes(1)
+    expect(mocks.appState.error).toBe(zhCN.comfort.conversationMissing)
+    expect(mocks.appState.openSession).not.toHaveBeenCalled()
+    expect(reset).not.toHaveBeenCalled()
+
+    // 2. Same selectedSession while in Bot mode is not alreadyVisible -> switches to Agent mode & bumps revision.
+    vi.clearAllMocks()
+    mocks.appState.error = undefined
+    const existingSession = makeSession('sess-same', 20)
+    mocks.appState.sessions = [existingSession]
+    mocks.appState.selectedSession = existingSession
+    mocks.browseMemoryState.hostModes[scope] = 'bot'
+    mocks.appState.openSession = vi.fn(async () => true)
+    await routing.openKnownSession('sess-same', 'agent')
+    expect(mocks.appState.openSession).toHaveBeenCalledWith(existingSession)
+    expect(mocks.saveHostMode).toHaveBeenCalledWith(scope, 'agent')
+    expect(mocks.attentionState.setInboxOpen).toHaveBeenCalledWith(false)
+    expect(setHostSwitcherOpen).toHaveBeenCalledWith(false)
+    expect(reset).toHaveBeenCalledTimes(1)
+    expect(reset).toHaveBeenCalledWith({ name: 'chat', externalOpenRevision: 2 })
+
+    // 3. openSession failure while on 'connecting' falls back to home chat and closes host switcher.
+    vi.clearAllMocks()
+    mocks.browseMemoryState.hostModes[scope] = 'agent'
+    const failingSession = makeSession('sess-fail', 30)
+    mocks.appState.sessions = [failingSession]
+    mocks.appState.selectedSession = undefined
+    mocks.appState.openSession = vi.fn(async () => false)
+    routeRef.current = { name: 'connecting', deviceId: 'host-1' }
+    await routing.openKnownSession('sess-fail', 'agent')
+    expect(setHostSwitcherOpen).toHaveBeenCalledWith(false)
+    expect(goHomeChat).toHaveBeenCalledTimes(1)
+    expect(reset).not.toHaveBeenCalled()
   })
 })

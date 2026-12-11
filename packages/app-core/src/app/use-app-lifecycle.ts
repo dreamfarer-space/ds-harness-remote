@@ -130,7 +130,7 @@ export function useAppLifecycle({
 
   useEffect(() => {
     if (!membershipLinkHiddenUntil) return
-    let timer: ReturnType<typeof setTimeout>
+    let timer: ReturnType<typeof setTimeout> | undefined
     const checkExpiry = () => {
       clearTimeout(timer)
       if (useAppStore.getState().membershipLinkHiddenUntil !== membershipLinkHiddenUntil) return

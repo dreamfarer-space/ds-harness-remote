@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AppRoute } from '../src/lib/navigation'
+import { strings as zhCN } from '../src/locales/i18n'
 import type { RemoteDevice } from '../src/types'
 
 const hookHarness = vi.hoisted(() => {
@@ -190,7 +191,10 @@ const mocks = vi.hoisted(() => {
   const hydrateBrowseMemory = vi.fn(async () => undefined)
   const startBrowseTracking = vi.fn(() => vi.fn())
   const startShareIntentListener = vi.fn(() => vi.fn())
-  const cancelPendingInboundShare = vi.fn()
+  const cancelPendingInboundShare = vi.fn(() => {
+    sharePickState = { phase: 'idle', revision: sharePickState.revision }
+    sharePickListener?.(sharePickState)
+  })
   const saveHostMode = vi.fn((scope: string, mode: 'agent' | 'bot') => {
     browseMemoryState.hostModes[scope] = mode
   })
@@ -201,6 +205,10 @@ const mocks = vi.hoisted(() => {
   const advanceInboundSharePickToSession = vi.fn(() => {
     sharePickState = { phase: 'pick-session', revision: sharePickState.revision + 1 }
     sharePickListener?.(sharePickState)
+  })
+  const subscribeInboundShare = vi.fn((listener: (payload: unknown) => void) => {
+    shareListener = listener
+    return () => { shareListener = undefined }
   })
 
   return {
@@ -234,6 +242,7 @@ const mocks = vi.hoisted(() => {
     saveHostMode,
     beginInboundSharePick,
     advanceInboundSharePickToSession,
+    subscribeInboundShare,
   }
 })
 
@@ -312,10 +321,7 @@ vi.mock('../src/services/inbound-share', () => ({
   getInboundSharePickState: () => mocks.getSharePickState(),
   beginInboundSharePick: mocks.beginInboundSharePick,
   advanceInboundSharePickToSession: mocks.advanceInboundSharePickToSession,
-  subscribeInboundShare: vi.fn((listener: (payload: unknown) => void) => {
-    mocks.setShareListener(listener)
-    return () => { mocks.setShareListener(undefined) }
-  }),
+  subscribeInboundShare: mocks.subscribeInboundShare,
   subscribeInboundSharePick: vi.fn((listener: (state: { phase: 'idle' | 'pick-device' | 'pick-session'; revision: number }) => void) => {
     mocks.setSharePickListener(listener)
     return () => { mocks.setSharePickListener(undefined) }
@@ -536,11 +542,59 @@ describe('useDeepLinksAndShare', () => {
       sessionId: 'sess-99',
       sessionMode: 'agent',
     })
+    expect(setHostSwitcherOpen).not.toHaveBeenCalled()
+
+    // Unknown host deep link fails closed with unknownHost without auto-connect or host switcher.
+    resetMocks()
+    push.mockClear()
+    selectOfflineTrustedDevice.mockClear()
+    setHostSwitcherOpen.mockClear()
+    mocks.setInitialUrl('dshremote://conversation?host=host-missing&session=sess-1&mode=agent')
+    hookHarness.flush(render)
+    await flushMicrotasks()
+    hookHarness.flush(render)
+    expect(mocks.appState.error).toBe(zhCN.comfort.unknownHost)
+    expect(push).not.toHaveBeenCalled()
+    expect(selectOfflineTrustedDevice).not.toHaveBeenCalled()
+    expect(setHostSwitcherOpen).not.toHaveBeenCalled()
+
+    // Untrusted host deep link also fails closed with unknownHost without auto-connect or host switcher.
+    resetMocks()
+    push.mockClear()
+    selectOfflineTrustedDevice.mockClear()
+    setHostSwitcherOpen.mockClear()
+    const untrustedDevice = makeDevice({ deviceId: 'host-untrusted', online: true, trusted: false })
+    mocks.setInitialUrl('dshremote://conversation?host=host-untrusted&session=sess-2&mode=agent')
+    const renderUntrusted = () => useDeepLinksAndShare({
+      bootPhase: 'ready',
+      bootstrapComplete: true,
+      browseReady: true,
+      didChooseInitialRoute,
+      reauthRequired: false,
+      routeName: 'chat',
+      routeRef,
+      devices: [device, untrustedDevice],
+      push,
+      reset,
+      openKnownSession,
+      openAttentionTarget,
+      selectOfflineTrustedDevice,
+      setHostSwitcherOpen,
+      setHomeMenuOpen,
+    })
+    hookHarness.flush(renderUntrusted)
+    await flushMicrotasks()
+    hookHarness.flush(renderUntrusted)
+    expect(mocks.appState.error).toBe(zhCN.comfort.unknownHost)
+    expect(push).not.toHaveBeenCalled()
+    expect(selectOfflineTrustedDevice).not.toHaveBeenCalled()
+    expect(setHostSwitcherOpen).not.toHaveBeenCalled()
   })
 
-  it('deduplicates Zhihu OAuth URLs delivered by both getInitialURL and Linking events', async () => {
+  it('deduplicates Zhihu OAuth URLs across unstable callbacks and guards against unmount', async () => {
     const push = vi.fn()
-    const reset = vi.fn()
+    const firstReset = vi.fn()
+    const secondReset = vi.fn()
     const openKnownSession = vi.fn(async () => undefined)
     const openAttentionTarget = vi.fn(async () => undefined)
     const selectOfflineTrustedDevice = vi.fn()
@@ -552,7 +606,10 @@ describe('useDeepLinksAndShare', () => {
     const oauthUrl = 'dshremote://oauth?token=0123456789abcdef0123'
     mocks.setInitialUrl(oauthUrl)
 
-    hookHarness.flush(() => useDeepLinksAndShare({
+    let currentReset = firstReset
+    let currentSetHostSwitcherOpen = setHostSwitcherOpen
+    let currentSetHomeMenuOpen = setHomeMenuOpen
+    const render = () => useDeepLinksAndShare({
       bootPhase: 'ready',
       bootstrapComplete: true,
       browseReady: true,
@@ -562,28 +619,45 @@ describe('useDeepLinksAndShare', () => {
       routeRef,
       devices: [],
       push,
-      reset,
+      reset: currentReset,
       openKnownSession,
       openAttentionTarget,
       selectOfflineTrustedDevice,
-      setHostSwitcherOpen,
-      setHomeMenuOpen,
-    }))
+      setHostSwitcherOpen: currentSetHostSwitcherOpen,
+      setHomeMenuOpen: currentSetHomeMenuOpen,
+    })
+
+    hookHarness.flush(render)
+    // Swap callback identities before getInitialURL resolves; effects must not re-subscribe.
+    currentReset = secondReset
+    currentSetHostSwitcherOpen = vi.fn()
+    currentSetHomeMenuOpen = vi.fn()
+    hookHarness.flush(render)
     await flushMicrotasks()
 
     // Deliver the exact same URL again via Linking event listener.
     for (const listener of mocks.linkingListeners) listener({ url: oauthUrl })
     await flushMicrotasks()
 
+    expect(mocks.subscribeInboundShare).toHaveBeenCalledTimes(1)
     expect(mocks.appState.completeOAuth).toHaveBeenCalledTimes(1)
     expect(mocks.appState.completeOAuth).toHaveBeenCalledWith('0123456789abcdef0123')
-    expect(reset).toHaveBeenCalledWith({ name: 'chat' })
+    expect(firstReset).not.toHaveBeenCalled()
+    expect(secondReset).toHaveBeenCalledWith({ name: 'chat' })
     expect(mocks.appState.pendingOAuthBaseUrl).toBeUndefined()
 
     // Short token sets oauthInvalid without invoking completeOAuth again.
     for (const listener of mocks.linkingListeners) listener({ url: 'dshremote://oauth?token=short' })
     expect(mocks.appState.completeOAuth).toHaveBeenCalledTimes(1)
     expect(mocks.appState.error).toBeTruthy()
+
+    // Unmounting before getInitialURL resolves cancels OAuth handling.
+    resetMocks()
+    mocks.setInitialUrl('dshremote://oauth?token=fedcba98765432109876')
+    hookHarness.flush(render)
+    hookHarness.reset()
+    await flushMicrotasks()
+    expect(mocks.appState.completeOAuth).not.toHaveBeenCalled()
   })
 
   it('routes Android inbound share picks for connected and disconnected hosts', () => {
@@ -637,11 +711,14 @@ describe('useDeepLinksAndShare', () => {
     expect(mocks.beginInboundSharePick).toHaveBeenCalledWith('pick-device')
     expect(setHostSwitcherOpen).toHaveBeenCalledWith(true)
 
-    // Cancelling while in pick-device drops the pending share.
+    // Cancelling while in pick-device drops the pending share and returns pickState to idle.
     hook.cancelInboundShareDevicePick()
     expect(mocks.cancelPendingInboundShare).toHaveBeenCalledTimes(1)
+    expect(hook.finishInboundShareDevicePick()).toBe(false)
+    expect(mocks.advanceInboundSharePickToSession).not.toHaveBeenCalled()
 
-    // Finishing while in pick-device advances to pick-session and closes switcher.
+    // Re-entering pick-device and finishing advances to pick-session and closes switcher.
+    mocks.getShareListener()!({ text: 'hello3' })
     expect(hook.finishInboundShareDevicePick()).toBe(true)
     expect(mocks.advanceInboundSharePickToSession).toHaveBeenCalledTimes(1)
     expect(setHostSwitcherOpen).toHaveBeenLastCalledWith(false)
