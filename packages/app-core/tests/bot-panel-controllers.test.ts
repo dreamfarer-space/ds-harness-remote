@@ -25,18 +25,6 @@ type HookInstance<T> = {
   dirty: boolean
 }
 
-type ElementNode = {
-  type: unknown
-  props?: Record<string, unknown>
-}
-
-async function flushMicrotasks(): Promise<void> {
-  await Promise.resolve()
-  await Promise.resolve()
-  await Promise.resolve()
-  await Promise.resolve()
-}
-
 const reactHarness = vi.hoisted(() => {
   const instances: Array<HookInstance<unknown>> = []
   let activeInstance: HookInstance<unknown> | null = null
@@ -279,7 +267,7 @@ vi.mock('../src/ui/components', () => ({
   Button: 'Button',
 }))
 
-import { BotMemoryPanel } from '../src/screens/bot/memory-panel'
+import { useBotMemoryPanel } from '../src/screens/bot/memory-panel'
 import { useBotSchedulesPanel } from '../src/screens/bot/schedules-panel'
 
 function makeBotState(): BotState {
@@ -351,25 +339,6 @@ function makeClient(callImpl: (op: BotOperation, payload?: BotObject) => Promise
   return { client, calls }
 }
 
-function collectElements(node: unknown, out: ElementNode[] = []): ElementNode[] {
-  if (node === null || node === undefined || typeof node !== 'object') return out
-  if (Array.isArray(node)) {
-    for (const item of node) collectElements(item, out)
-    return out
-  }
-  const el = node as ElementNode
-  if (typeof el.type === 'function') {
-    const rendered = (el.type as (props: Record<string, unknown>) => unknown)(el.props ?? {})
-    collectElements(rendered, out)
-    return out
-  }
-  out.push(el)
-  if (el.props && 'children' in el.props) {
-    collectElements(el.props.children, out)
-  }
-  return out
-}
-
 afterEach(() => {
   reactHarness.unmountAll()
   vi.clearAllMocks()
@@ -402,9 +371,10 @@ describe('useBotSchedulesPanel controller behavior', () => {
             const inst = reactHarness.mount(() =>
               useBotSchedulesPanel({ state: makeBotState(), client, onChanged }),
             )
-            await flushMicrotasks()
+            await vi.waitFor(() => {
+              expect(inst.result?.loading).toBe(false)
+            })
 
-            expect(inst.result?.loading).toBe(false)
             expect(inst.result?.available).toBe(true)
             expect(inst.result?.canPause).toBe(true)
             expect(inst.result?.filteredTasks).toHaveLength(1)
@@ -416,7 +386,6 @@ describe('useBotSchedulesPanel controller behavior', () => {
             })
 
             await inst.result?.handleCreate()
-            await flushMicrotasks()
 
             const createCall = calls.find(c => c.op === 'schedule-create')
             expect(createCall?.payload).toMatchObject({
@@ -445,14 +414,15 @@ describe('useBotSchedulesPanel controller behavior', () => {
             const inst = reactHarness.mount(() =>
               useBotSchedulesPanel({ state: makeBotState(), client, onChanged }),
             )
-            await flushMicrotasks()
+            await vi.waitFor(() => {
+              expect(inst.result?.loading).toBe(false)
+            })
 
             reactHarness.act(() => {
               inst.result?.setTitle('Fallback Task')
               inst.result?.setPrompt('Check status')
             })
             await inst.result?.handleCreate()
-            await flushMicrotasks()
 
             expect(storeMock.createScheduleTask).toHaveBeenCalledTimes(1)
             expect(storeMock.createScheduleTask.mock.calls[0]?.[0]).toBe('sess-bot-1')
@@ -474,10 +444,11 @@ describe('useBotSchedulesPanel controller behavior', () => {
             const inst = reactHarness.mount(() =>
               useBotSchedulesPanel({ state: makeBotState(), client, onChanged }),
             )
-            await flushMicrotasks()
+            await vi.waitFor(() => {
+              expect(inst.result?.loading).toBe(false)
+            })
 
             await inst.result?.handleTogglePause(task)
-            await flushMicrotasks()
 
             expect(calls.find(c => c.op === 'schedule-pause')?.payload).toEqual({
               sessionId: 'sess-bot-1',
@@ -501,18 +472,18 @@ describe('useBotSchedulesPanel controller behavior', () => {
             const inst = reactHarness.mount(() =>
               useBotSchedulesPanel({ state: makeBotState(), client, onChanged }),
             )
-            await flushMicrotasks()
+            await vi.waitFor(() => {
+              expect(inst.result?.loading).toBe(false)
+            })
 
             // First click arms confirmation without issuing RPC or store delete
             await inst.result?.handleDelete(task)
-            await flushMicrotasks()
             expect(inst.result?.confirmDeleteKey).toBe('sess-bot-1:sched-3')
             expect(calls.filter(c => c.op === 'schedule-delete')).toHaveLength(0)
             expect(storeMock.deleteScheduleTask).not.toHaveBeenCalled()
 
             // Second click confirms and falls back to store delete
             await inst.result?.handleDelete(task)
-            await flushMicrotasks()
             expect(inst.result?.confirmDeleteKey).toBeNull()
             expect(calls.filter(c => c.op === 'schedule-delete')).toHaveLength(1)
             expect(storeMock.deleteScheduleTask).toHaveBeenCalledWith('sess-bot-1', 'sched-3')
@@ -526,7 +497,7 @@ describe('useBotSchedulesPanel controller behavior', () => {
   })
 })
 
-describe('BotMemoryPanel fetch stability and mutation behavior', () => {
+describe('useBotMemoryPanel controller behavior', () => {
   it('fetches memory-view once per owner/client identity and handles ask and forget mutations without fetch loops', async () => {
     const resetMocks = () => {
       reactHarness.unmountAll()
@@ -546,23 +517,29 @@ describe('BotMemoryPanel fetch stability and mutation behavior', () => {
             let ownerId = 'bot-1'
             let isGroup = false
             const inst = reactHarness.mount(() =>
-              BotMemoryPanel({ ownerId, ownerName: 'Chief', isGroup, client }),
+              useBotMemoryPanel({ ownerId, isGroup, client }),
             )
-            await flushMicrotasks()
+            await vi.waitFor(() => {
+              expect(inst.result?.loading).toBe(false)
+            })
 
             expect(calls).toEqual([{ op: 'memory-view', payload: { botId: 'bot-1' } }])
+            expect(inst.result?.summaryText).toBe('Concise style')
+            expect(inst.result?.entries).toHaveLength(1)
 
             // Trigger multiple re-renders with identical primitive props: must NOT re-fetch
             reactHarness.triggerRender(inst)
             reactHarness.triggerRender(inst)
-            await flushMicrotasks()
             expect(calls).toHaveLength(1)
 
             // Changing ownerId/isGroup triggers a single new fetch with roomId payload
             ownerId = 'room-1'
             isGroup = true
             reactHarness.triggerRender(inst)
-            await flushMicrotasks()
+            await vi.waitFor(() => {
+              expect(calls).toHaveLength(2)
+              expect(inst.result?.loading).toBe(false)
+            })
             expect(calls).toEqual([
               { op: 'memory-view', payload: { botId: 'bot-1' } },
               { op: 'memory-view', payload: { roomId: 'room-1' } },
@@ -572,18 +549,23 @@ describe('BotMemoryPanel fetch stability and mutation behavior', () => {
         {
           name: 'memory-ask uses returned view without redundant reload and memory-forget reloads when view is absent',
           run: async () => {
-            const initialEntries: BotObject[] = [
-              { text: 'Fact A', scope: 'own', topic: 'general' },
-            ]
+            const factA: BotObject = { text: 'Fact A', scope: 'own', topic: 'general' }
+            const factB: BotObject = { text: 'Fact B', scope: 'own', topic: 'general' }
+            let memoryViewCount = 0
             const { client, calls } = makeClient(async op => {
               if (op === 'memory-view') {
-                return { entries: initialEntries, summary: { text: 'Summary A' } }
+                memoryViewCount += 1
+                if (memoryViewCount === 1) {
+                  return { entries: [factA], summary: { text: 'Summary A' } }
+                }
+                return { entries: [factB], summary: { text: 'Summary B' } }
               }
               if (op === 'memory-ask') {
                 return {
                   reply: 'Remembered Fact B',
                   view: {
-                    entries: [...initialEntries, { text: 'Fact B', scope: 'own', topic: 'general' }],
+                    entries: [factA, factB],
+                    summary: { text: 'Summary A+B' },
                   },
                 }
               }
@@ -594,25 +576,20 @@ describe('BotMemoryPanel fetch stability and mutation behavior', () => {
             })
 
             const inst = reactHarness.mount(() =>
-              BotMemoryPanel({ ownerId: 'bot-1', ownerName: 'Chief', isGroup: false, client }),
+              useBotMemoryPanel({ ownerId: 'bot-1', isGroup: false, client }),
             )
-            await flushMicrotasks()
-            expect(calls.filter(c => c.op === 'memory-view')).toHaveLength(1)
-
-            // Type into ask input and submit
-            const elements1 = collectElements(inst.result)
-            const input = elements1.find(el => el.type === 'TextInput')
-            expect(input).toBeDefined()
-            reactHarness.act(() => {
-              const onChangeText = input?.props?.onChangeText as ((v: string) => void) | undefined
-              onChangeText?.('Remember Fact B')
+            await vi.waitFor(() => {
+              expect(inst.result?.loading).toBe(false)
             })
+            expect(calls.filter(c => c.op === 'memory-view')).toHaveLength(1)
+            expect(inst.result?.entries).toEqual([factA])
+            expect(inst.result?.summaryText).toBe('Summary A')
 
-            const elements2 = collectElements(inst.result)
-            const askInputAfterDraft = elements2.find(el => el.type === 'TextInput')
-            const onSubmitEditing = askInputAfterDraft?.props?.onSubmitEditing as (() => void) | undefined
-            onSubmitEditing?.()
-            await flushMicrotasks()
+            // Set ask draft and invoke submitAsk directly on the controller
+            reactHarness.act(() => {
+              inst.result?.setAskDraft('Remember Fact B')
+            })
+            await inst.result?.submitAsk()
 
             expect(calls.find(c => c.op === 'memory-ask')?.payload).toEqual({
               botId: 'bot-1',
@@ -620,21 +597,19 @@ describe('BotMemoryPanel fetch stability and mutation behavior', () => {
             })
             // Because memory-ask returned `view`, no extra memory-view reload is triggered
             expect(calls.filter(c => c.op === 'memory-view')).toHaveLength(1)
+            expect(inst.result?.asking).toBe(false)
+            expect(inst.result?.askDraft).toBe('')
+            expect(inst.result?.replyText).toBe('Remembered Fact B')
+            expect(inst.result?.entries).toEqual([factA, factB])
+            expect(inst.result?.summaryText).toBe('Summary A+B')
 
-            // Switch to entries tab (second tab pressable) and trigger forget on first entry
-            const elements3 = collectElements(inst.result)
-            const pressables3 = elements3.filter(el => el.type === 'Pressable')
+            // Switch tab and invoke removeEntry directly on the controller
             reactHarness.act(() => {
-              const entriesTabOnPress = pressables3[1]?.props?.onPress as (() => void) | undefined
-              entriesTabOnPress?.()
+              inst.result?.setTab('entries')
             })
+            expect(inst.result?.tab).toBe('entries')
 
-            const elements4 = collectElements(inst.result)
-            const removeBtn = elements4.find(el => el.type === 'Pressable' && el.props?.hitSlop === 8)
-            expect(removeBtn).toBeDefined()
-            const onRemove = removeBtn?.props?.onPress as (() => void) | undefined
-            onRemove?.()
-            await flushMicrotasks()
+            await inst.result?.removeEntry(factA)
 
             expect(calls.find(c => c.op === 'memory-forget')?.payload).toEqual({
               botId: 'bot-1',
@@ -642,8 +617,11 @@ describe('BotMemoryPanel fetch stability and mutation behavior', () => {
               topic: 'general',
               text: 'Fact A',
             })
-            // Because memory-forget did not return view/entries, it triggers exactly one reload
+            // Because memory-forget did not return view/entries, it awaits a single memory-view reload
             expect(calls.filter(c => c.op === 'memory-view')).toHaveLength(2)
+            expect(inst.result?.loading).toBe(false)
+            expect(inst.result?.entries).toEqual([factB])
+            expect(inst.result?.summaryText).toBe('Summary B')
           },
         },
       ],

@@ -294,6 +294,7 @@ export function BotBrowserPane({
   }, [client, bot.id, refreshTick])
 
   const handleManualRefresh = () => {
+    if (!client) return
     setRefreshing(true)
     setRefreshTick(t => t + 1)
   }

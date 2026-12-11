@@ -90,22 +90,17 @@ function MemoryAskBar({
   )
 }
 
-/**
- * Memory management view modeled on DS-Bot's `memory-panel.js`.
- */
-export function BotMemoryPanel({
-  ownerId,
-  ownerName,
-  isGroup,
-  client,
-}: {
+export interface UseBotMemoryPanelOptions {
   ownerId: string
-  ownerName: string
   isGroup?: boolean
   client?: BotRemoteClient
-}) {
-  const { colors } = useTheme()
-  const styles = useThemedStyles(createSharedPanelStyles)
+}
+
+export function useBotMemoryPanel({
+  ownerId,
+  isGroup,
+  client,
+}: UseBotMemoryPanelOptions) {
   const [view, setView] = useState<BotObject | null>(null)
   const [loading, setLoading] = useState(true)
   const [tab, setTab] = useState<'summary' | 'entries'>('summary')
@@ -142,7 +137,7 @@ export function BotMemoryPanel({
   const summaryObj = object(view?.summary)
   const summaryText = text(summaryObj.text)
 
-  const submitAsk = async () => {
+  const submitAsk = useCallback(async () => {
     if (!client || !askDraft.trim() || asking) return
     setAsking(true)
     setReplyText(null)
@@ -159,9 +154,9 @@ export function BotMemoryPanel({
     } finally {
       setAsking(false)
     }
-  }
+  }, [askDraft, asking, client, loadMemory, ownerPayload])
 
-  const removeEntry = async (entry: BotObject) => {
+  const removeEntry = useCallback(async (entry: BotObject) => {
     if (!client) return
     try {
       const res = await client.call('memory-forget', {
@@ -177,7 +172,54 @@ export function BotMemoryPanel({
     } catch {
       // ignore
     }
+  }, [client, isGroup, loadMemory, ownerPayload])
+
+  return {
+    view,
+    entries,
+    summaryText,
+    loading,
+    tab,
+    setTab,
+    askDraft,
+    setAskDraft,
+    asking,
+    replyText,
+    loadMemory,
+    submitAsk,
+    removeEntry,
   }
+}
+
+/**
+ * Memory management view modeled on DS-Bot's `memory-panel.js`.
+ */
+export function BotMemoryPanel({
+  ownerId,
+  ownerName,
+  isGroup,
+  client,
+}: {
+  ownerId: string
+  ownerName: string
+  isGroup?: boolean
+  client?: BotRemoteClient
+}) {
+  const { colors } = useTheme()
+  const styles = useThemedStyles(createSharedPanelStyles)
+  const {
+    entries,
+    summaryText,
+    loading,
+    tab,
+    setTab,
+    askDraft,
+    setAskDraft,
+    asking,
+    replyText,
+    submitAsk,
+    removeEntry,
+  } = useBotMemoryPanel({ ownerId, isGroup, client })
 
   const tabOptions: ReadonlyArray<readonly ['summary' | 'entries', string]> = [
     ['summary', s.bots.memorySummary],
