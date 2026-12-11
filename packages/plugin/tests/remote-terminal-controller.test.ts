@@ -426,5 +426,135 @@ describe('snapshot sizing, caching, and follower queue backpressure', () => {
     await expect(frame(slow)).rejects.toMatchObject({ code: 'TERMINAL_BUFFER_EXCEEDED' })
     expect(f.terminate).not.toHaveBeenCalled()
   })
+
+  it('preserves full scrollback after carriage-return progress bars and TUI in-place redraws', async () => {
+    const f = fixture()
+    await f.call('create', { request: { id: 'term', cols: 80, rows: 24 } })
+    const terminal = f.state.terminals.get('session/term')!
+
+    // Emit ~14 KiB of in-place \r colored progress bar updates on a single line,
+    // plus a CSI cursor-home / erase-line TUI redraw chunk.
+    const progressUpdates: string[] = []
+    for (let pct = 0; pct < 200; pct++) {
+      progressUpdates.push(`\x1b[32mBuilding [${'#'.repeat(pct % 30).padEnd(30, '.')}] ${pct}%\x1b[0m\r`)
+    }
+    f.outputs[0]!.write(`${progressUpdates.join('')}\r\n`)
+    f.outputs[0]!.write('\x1b[H\x1b[2K\x1b[36mStatus: compiling modules...\x1b[0m\x1b[H\x1b[2K\x1b[36mStatus: done\x1b[0m\r\n')
+
+    // Follow with 120 plain build log lines (well within the 256 KiB snapshot limit).
+    const logLines: string[] = []
+    for (let i = 0; i < 120; i++) logLines.push(`BUILD-LOG-${String(i).padStart(3, '0')} ok`)
+    f.outputs[0]!.write(`${logLines.join('\r\n')}\r\n`)
+
+    await vi.waitFor(() => {
+      const buffer = terminal.screen.buffer.active
+      const tail = buffer.getLine(Math.max(0, buffer.baseY + buffer.cursorY - 1))?.translateToString(true)
+      expect(tail).toContain('BUILD-LOG-119')
+    }, { timeout: 5000 })
+
+    const stream = await f.open('progress-attach')
+    const snapshot = await frame(stream)
+    expect(snapshot.type).toBe('snapshot')
+    expect(Buffer.byteLength(snapshot.screen, 'utf8')).toBeLessThan(256 * 1024)
+
+    // Verify full scrollback is preserved (neither over-truncated nor cached truncated).
+    const restored = new headless.Terminal({ cols: 80, rows: 24, scrollback: 1000, allowProposedApi: true })
+    try {
+      await new Promise<void>(resolve => restored.write(snapshot.screen, resolve))
+      const buf = restored.buffer.active
+      const lines: string[] = []
+      for (let y = 0; y < buf.length; y++) lines.push(buf.getLine(y)?.translateToString(true) ?? '')
+      const joined = lines.join('\n')
+      expect(joined).toContain('BUILD-LOG-000')
+      expect(joined).toContain('BUILD-LOG-060')
+      expect(joined).toContain('BUILD-LOG-119')
+    } finally { restored.dispose() }
+
+    // Second attach hits cache and also receives the complete scrollback.
+    const secondController = f.controller()
+    const secondStream = await f.open('progress-attach-2', secondController)
+    const secondSnapshot = await frame(secondStream)
+    expect(secondSnapshot.screen).toBe(snapshot.screen)
+  })
+
+  it('rebounds from stale high bytesPerRow when dense ANSI is followed by plain text', async () => {
+    const f = fixture()
+    await f.call('create', { request: { id: 'term', cols: 240, rows: 40 } })
+    const terminal = f.state.terminals.get('session/term')!
+
+    // Emit 50 dense truecolor ANSI rows (~125 KiB total, ~2.5 KiB/row) preceded by a marker.
+    const denseRows: string[] = ['DENSE-START-MARKER']
+    for (let i = 0; i < 50; i++) denseRows.push(denseAnsiLine(i, 240))
+    f.outputs[0]!.write(`${denseRows.join('\r\n')}\r\n`)
+
+    // Follow with 250 plain lines emitted in small chunks so EWMA bytesPerRow stays elevated
+    // while total actual serialized bytes (~135 KiB) remain well below 256 KiB.
+    for (let batch = 0; batch < 50; batch++) {
+      const chunk: string[] = []
+      for (let j = 0; j < 5; j++) {
+        const index = batch * 5 + j
+        chunk.push(`PLAIN-LINE-${String(index).padStart(3, '0')}`)
+      }
+      f.outputs[0]!.write(`${chunk.join('\r\n')}\r\n`)
+    }
+
+    await vi.waitFor(() => {
+      const buffer = terminal.screen.buffer.active
+      const tail = buffer.getLine(Math.max(0, buffer.baseY + buffer.cursorY - 1))?.translateToString(true)
+      expect(tail).toContain('PLAIN-LINE-249')
+    }, { timeout: 5000 })
+
+    const stream = await f.open('dense-to-plain-attach')
+    const snapshot = await frame(stream)
+    expect(snapshot.type).toBe('snapshot')
+    expect(Buffer.byteLength(snapshot.screen, 'utf8')).toBeLessThanOrEqual(256 * 1024)
+
+    const restored = new headless.Terminal({ cols: 240, rows: 40, scrollback: 1000, allowProposedApi: true })
+    try {
+      await new Promise<void>(resolve => restored.write(snapshot.screen, resolve))
+      const buf = restored.buffer.active
+      const lines: string[] = []
+      for (let y = 0; y < buf.length; y++) lines.push(buf.getLine(y)?.translateToString(true) ?? '')
+      const joined = lines.join('\n')
+      expect(joined).toContain('DENSE-START-MARKER')
+      expect(joined).toContain('PLAIN-LINE-000')
+      expect(joined).toContain('PLAIN-LINE-249')
+    } finally { restored.dispose() }
+  })
+
+  it('accounts for JSON escape expansion when enforcing the 1 MiB slow-follower limit', async () => {
+    const f = fixture()
+    await f.create()
+    const terminal = f.state.terminals.get('session/term')!
+
+    const slowController = f.controller()
+    const slow = await f.open('slow-esc', slowController)
+    expect((await frame(slow)).type).toBe('snapshot')
+
+    const fastController = f.controller()
+    const fast = await f.open('fast-esc', fastController)
+    expect((await frame(fast)).type).toBe('snapshot')
+
+    // Each chunk is 4,000 raw UTF-8 bytes of ESC (\x1b), which expands to 24,000 bytes in JSON
+    // (\u001b = 6 bytes each). At 42 chunks (~1.01 MiB JSON), slow is still under 1 MiB;
+    // by 45 chunks (~1.08 MiB JSON, only 180 KiB raw UTF-8), slow must fail with TERMINAL_BUFFER_EXCEEDED.
+    const escChunk = '\x1b'.repeat(4000)
+    for (let i = 0; i < 42; i++) {
+      f.outputs[0]!.write(escChunk)
+      const received = await frame(fast)
+      expect(received).toMatchObject({ type: 'output', sequence: i + 1, data: escChunk })
+    }
+    expect(terminal.followers.size).toBe(2)
+
+    for (let i = 42; i < 45; i++) {
+      f.outputs[0]!.write(escChunk)
+      const received = await frame(fast)
+      expect(received).toMatchObject({ type: 'output', sequence: i + 1, data: escChunk })
+    }
+    expect(terminal.followers.size).toBe(1)
+
+    await expect(frame(slow)).rejects.toMatchObject({ code: 'TERMINAL_BUFFER_EXCEEDED' })
+    expect(f.terminate).not.toHaveBeenCalled()
+  })
 })
 

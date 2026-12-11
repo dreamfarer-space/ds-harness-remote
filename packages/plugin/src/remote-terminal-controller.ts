@@ -14,7 +14,7 @@ const SCROLLBACK = 1000
 const MAX_SNAPSHOT_BYTES = 256 * 1024
 const MAX_FOLLOWER_BYTES = 1024 * 1024
 const OUTPUT_FRAME_OVERHEAD = 48
-const SNAPSHOT_FRAME_OVERHEAD = 256
+const SNAPSHOT_FRAME_OVERHEAD = 60
 const FOLLOWER_COMPACT_HEAD = 64
 const IDLE_TIMEOUT_MS = 2 * 60 * 60 * 1000
 const POLL_MS = 30_000
@@ -22,20 +22,72 @@ const POLL_MS = 30_000
 type Frame = Record<string, unknown>
 type ScopeError = (code: string, message: string) => RpcError
 
+function jsonStringExtraBytes(text: string): number {
+  let extra = 0
+  for (let index = 0; index < text.length; index++) {
+    const code = text.charCodeAt(index)
+    if (code < 0x20) {
+      extra += (code === 0x08 || code === 0x09 || code === 0x0a || code === 0x0c || code === 0x0d) ? 1 : 5
+    } else if (code === 0x22 || code === 0x5c) {
+      extra += 1
+    } else if (code >= 0xd800 && code <= 0xdfff) {
+      if (code <= 0xdbff && index + 1 < text.length) {
+        const next = text.charCodeAt(index + 1)
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          index++
+          continue
+        }
+      }
+      extra += 3
+    }
+  }
+  return extra
+}
+
 function frameByteLength(value: Frame): number {
   if (value.type === 'output' && typeof value.data === 'string') {
-    return Buffer.byteLength(value.data) + OUTPUT_FRAME_OVERHEAD
+    return Buffer.byteLength(value.data) + jsonStringExtraBytes(value.data) + OUTPUT_FRAME_OVERHEAD
   }
   if (value.type === 'snapshot' && typeof value.screen === 'string') {
-    return Buffer.byteLength(value.screen) + SNAPSHOT_FRAME_OVERHEAD
+    const infoBytes = value.info === undefined ? 0 : Buffer.byteLength(JSON.stringify(value.info))
+    return Buffer.byteLength(value.screen) + jsonStringExtraBytes(value.screen) + infoBytes + SNAPSHOT_FRAME_OVERHEAD
   }
   return Buffer.byteLength(JSON.stringify(value))
 }
 
-function countNewlines(text: string): number {
-  let count = 0
-  for (let index = text.indexOf('\n'); index !== -1; index = text.indexOf('\n', index + 1)) count++
-  return count
+function analyzeOutputChunk(text: string): { newlines: number; hasInPlaceOverwrite: boolean } {
+  let newlines = 0
+  let hasInPlaceOverwrite = false
+  for (let index = 0; index < text.length; index++) {
+    const code = text.charCodeAt(index)
+    if (code === 0x0a) {
+      newlines++
+    } else if (code === 0x0d) {
+      if (index + 1 >= text.length || text.charCodeAt(index + 1) !== 0x0a) {
+        hasInPlaceOverwrite = true
+      }
+    } else if (!hasInPlaceOverwrite && code === 0x1b && index + 1 < text.length && text.charCodeAt(index + 1) === 0x5b) {
+      let cursor = index + 2
+      while (cursor < text.length) {
+        const param = text.charCodeAt(cursor)
+        if (param >= 0x30 && param <= 0x3f) cursor++
+        else break
+      }
+      while (cursor < text.length) {
+        const intermediate = text.charCodeAt(cursor)
+        if (intermediate >= 0x20 && intermediate <= 0x2f) cursor++
+        else break
+      }
+      if (cursor < text.length) {
+        const final = text.charCodeAt(cursor)
+        // CSI cursor movement (A-H, f) and erase (J, K) overwrite existing lines in place.
+        if ((final >= 0x41 && final <= 0x48) || final === 0x4a || final === 0x4b || final === 0x66) {
+          hasInPlaceOverwrite = true
+        }
+      }
+    }
+  }
+  return { newlines, hasInPlaceOverwrite }
 }
 
 /** Slow followers fail; detaching never keeps an unbounded output journal. */
@@ -136,7 +188,7 @@ class OwnedTerminal {
   private idle?: { since: number; revision: number; observedAt: number }
   private activityEpoch = 0
   private bytesPerRow = 0
-  private cachedSnapshot?: { sequence: number; cols: number; rows: number; screen: string; bytes: number }
+  private cachedSnapshot?: { sequence: number; cols: number; rows: number; screen: string; bytes: number; jsonBytes?: number }
 
   constructor(readonly sessionId: string, readonly id: string, readonly cwd: string,
     public cols: number, public rows: number, private readonly removed: () => void,
@@ -211,10 +263,16 @@ class OwnedTerminal {
             const writtenBytes = Buffer.byteLength(data)
             const nextBaseY = this.screen.buffer.active.baseY
             const nextCursorY = this.screen.buffer.active.cursorY
-            const rowsProduced = Math.max((nextBaseY - prevBaseY) + (nextCursorY - prevCursorY), countNewlines(data))
-            this.recordObservedDensity(writtenBytes, rowsProduced)
+            const { newlines, hasInPlaceOverwrite } = analyzeOutputChunk(data)
+            if (!hasInPlaceOverwrite) {
+              const rowsProduced = Math.max((nextBaseY - prevBaseY) + (nextCursorY - prevCursorY), newlines)
+              this.recordObservedDensity(writtenBytes, rowsProduced)
+            }
             this.sequence++
-            this.emit({ type: 'output', sequence: this.sequence, data }, writtenBytes + OUTPUT_FRAME_OVERHEAD)
+            this.emit(
+              { type: 'output', sequence: this.sequence, data },
+              this.followers.size > 0 ? writtenBytes + jsonStringExtraBytes(data) + OUTPUT_FRAME_OVERHEAD : 0,
+            )
           })
         }
       }
@@ -258,10 +316,28 @@ class OwnedTerminal {
         lines = Math.max(0, Math.min(availableScrollback, targetRows - this.rows))
       }
     }
+    const preTruncated = lines < availableScrollback
 
     let screen = this.serializer.serialize({ scrollback: lines })
     let bytes = Buffer.byteLength(screen)
     this.recordSerializedDensity(bytes, lines)
+
+    if (preTruncated && bytes < MAX_SNAPSHOT_BYTES) {
+      const actualBytesPerRow = bytes / Math.max(1, lines + this.rows)
+      let expandedLines = lines
+      if ((availableScrollback + this.rows) * actualBytesPerRow <= MAX_SNAPSHOT_BYTES) {
+        expandedLines = availableScrollback
+      } else if (bytes < MAX_SNAPSHOT_BYTES * 0.8) {
+        const targetRows = Math.floor((MAX_SNAPSHOT_BYTES * 0.9) / Math.max(1, actualBytesPerRow))
+        expandedLines = Math.min(availableScrollback, Math.max(lines, targetRows - this.rows))
+      }
+      if (expandedLines > lines) {
+        lines = expandedLines
+        screen = this.serializer.serialize({ scrollback: lines })
+        bytes = Buffer.byteLength(screen)
+        this.recordSerializedDensity(bytes, lines)
+      }
+    }
 
     let usedProportional = false
     while (bytes > MAX_SNAPSHOT_BYTES && lines > 0) {
@@ -280,11 +356,17 @@ class OwnedTerminal {
     return screen
   }
 
-  snapshotFrameBytes(screen: string): number {
-    const screenBytes = this.cachedSnapshot?.screen === screen
-      ? this.cachedSnapshot.bytes
-      : Buffer.byteLength(screen)
-    return screenBytes + SNAPSHOT_FRAME_OVERHEAD
+  snapshotFrameBytes(screen: string, info: Frame): number {
+    let screenJsonBytes: number
+    if (this.cachedSnapshot?.screen === screen) {
+      if (this.cachedSnapshot.jsonBytes === undefined) {
+        this.cachedSnapshot.jsonBytes = this.cachedSnapshot.bytes + jsonStringExtraBytes(screen)
+      }
+      screenJsonBytes = this.cachedSnapshot.jsonBytes
+    } else {
+      screenJsonBytes = Buffer.byteLength(screen) + jsonStringExtraBytes(screen)
+    }
+    return screenJsonBytes + Buffer.byteLength(JSON.stringify(info)) + SNAPSHOT_FRAME_OVERHEAD
   }
 
   monitor(): void {
@@ -431,10 +513,11 @@ export class RemoteTerminalController {
           if (terminal.closing) throw this.scopeError('TERMINAL_NOT_FOUND', 'The terminal is closing.')
           const screen = terminal.snapshot()
           terminal.invalidate(); terminal.controller = follower; terminal.controllerId = attachmentId
-          terminal.emit({ type: 'state', info: terminal.info() })
+          const info = terminal.info()
+          terminal.emit({ type: 'state', info })
           follower.push(
-            { type: 'snapshot', sequence: terminal.sequence, screen, info: terminal.info() },
-            terminal.snapshotFrameBytes(screen),
+            { type: 'snapshot', sequence: terminal.sequence, screen, info },
+            terminal.snapshotFrameBytes(screen, info),
           )
           terminal.followers.add(follower)
           if (terminal.state !== 'running') follower.finish()

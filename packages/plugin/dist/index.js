@@ -115895,23 +115895,73 @@ var SCROLLBACK = 1e3;
 var MAX_SNAPSHOT_BYTES = 256 * 1024;
 var MAX_FOLLOWER_BYTES = 1024 * 1024;
 var OUTPUT_FRAME_OVERHEAD = 48;
-var SNAPSHOT_FRAME_OVERHEAD = 256;
+var SNAPSHOT_FRAME_OVERHEAD = 60;
 var FOLLOWER_COMPACT_HEAD = 64;
 var IDLE_TIMEOUT_MS = 2 * 60 * 60 * 1e3;
 var POLL_MS = 3e4;
+function jsonStringExtraBytes(text) {
+  let extra2 = 0;
+  for (let index = 0; index < text.length; index++) {
+    const code = text.charCodeAt(index);
+    if (code < 32) {
+      extra2 += code === 8 || code === 9 || code === 10 || code === 12 || code === 13 ? 1 : 5;
+    } else if (code === 34 || code === 92) {
+      extra2 += 1;
+    } else if (code >= 55296 && code <= 57343) {
+      if (code <= 56319 && index + 1 < text.length) {
+        const next = text.charCodeAt(index + 1);
+        if (next >= 56320 && next <= 57343) {
+          index++;
+          continue;
+        }
+      }
+      extra2 += 3;
+    }
+  }
+  return extra2;
+}
 function frameByteLength(value) {
   if (value.type === "output" && typeof value.data === "string") {
-    return Buffer.byteLength(value.data) + OUTPUT_FRAME_OVERHEAD;
+    return Buffer.byteLength(value.data) + jsonStringExtraBytes(value.data) + OUTPUT_FRAME_OVERHEAD;
   }
   if (value.type === "snapshot" && typeof value.screen === "string") {
-    return Buffer.byteLength(value.screen) + SNAPSHOT_FRAME_OVERHEAD;
+    const infoBytes = value.info === void 0 ? 0 : Buffer.byteLength(JSON.stringify(value.info));
+    return Buffer.byteLength(value.screen) + jsonStringExtraBytes(value.screen) + infoBytes + SNAPSHOT_FRAME_OVERHEAD;
   }
   return Buffer.byteLength(JSON.stringify(value));
 }
-function countNewlines(text) {
-  let count = 0;
-  for (let index = text.indexOf("\n"); index !== -1; index = text.indexOf("\n", index + 1)) count++;
-  return count;
+function analyzeOutputChunk(text) {
+  let newlines = 0;
+  let hasInPlaceOverwrite = false;
+  for (let index = 0; index < text.length; index++) {
+    const code = text.charCodeAt(index);
+    if (code === 10) {
+      newlines++;
+    } else if (code === 13) {
+      if (index + 1 >= text.length || text.charCodeAt(index + 1) !== 10) {
+        hasInPlaceOverwrite = true;
+      }
+    } else if (!hasInPlaceOverwrite && code === 27 && index + 1 < text.length && text.charCodeAt(index + 1) === 91) {
+      let cursor3 = index + 2;
+      while (cursor3 < text.length) {
+        const param = text.charCodeAt(cursor3);
+        if (param >= 48 && param <= 63) cursor3++;
+        else break;
+      }
+      while (cursor3 < text.length) {
+        const intermediate = text.charCodeAt(cursor3);
+        if (intermediate >= 32 && intermediate <= 47) cursor3++;
+        else break;
+      }
+      if (cursor3 < text.length) {
+        const final = text.charCodeAt(cursor3);
+        if (final >= 65 && final <= 72 || final === 74 || final === 75 || final === 102) {
+          hasInPlaceOverwrite = true;
+        }
+      }
+    }
+  }
+  return { newlines, hasInPlaceOverwrite };
 }
 var TerminalFollower = class {
   constructor(detach) {
@@ -116098,10 +116148,16 @@ var OwnedTerminal = class {
             const writtenBytes = Buffer.byteLength(data2);
             const nextBaseY = this.screen.buffer.active.baseY;
             const nextCursorY = this.screen.buffer.active.cursorY;
-            const rowsProduced = Math.max(nextBaseY - prevBaseY + (nextCursorY - prevCursorY), countNewlines(data2));
-            this.recordObservedDensity(writtenBytes, rowsProduced);
+            const { newlines, hasInPlaceOverwrite } = analyzeOutputChunk(data2);
+            if (!hasInPlaceOverwrite) {
+              const rowsProduced = Math.max(nextBaseY - prevBaseY + (nextCursorY - prevCursorY), newlines);
+              this.recordObservedDensity(writtenBytes, rowsProduced);
+            }
             this.sequence++;
-            this.emit({ type: "output", sequence: this.sequence, data: data2 }, writtenBytes + OUTPUT_FRAME_OVERHEAD);
+            this.emit(
+              { type: "output", sequence: this.sequence, data: data2 },
+              this.followers.size > 0 ? writtenBytes + jsonStringExtraBytes(data2) + OUTPUT_FRAME_OVERHEAD : 0
+            );
           });
         }
       }
@@ -116143,9 +116199,26 @@ var OwnedTerminal = class {
         lines = Math.max(0, Math.min(availableScrollback, targetRows - this.rows));
       }
     }
+    const preTruncated = lines < availableScrollback;
     let screen = this.serializer.serialize({ scrollback: lines });
     let bytes = Buffer.byteLength(screen);
     this.recordSerializedDensity(bytes, lines);
+    if (preTruncated && bytes < MAX_SNAPSHOT_BYTES) {
+      const actualBytesPerRow = bytes / Math.max(1, lines + this.rows);
+      let expandedLines = lines;
+      if ((availableScrollback + this.rows) * actualBytesPerRow <= MAX_SNAPSHOT_BYTES) {
+        expandedLines = availableScrollback;
+      } else if (bytes < MAX_SNAPSHOT_BYTES * 0.8) {
+        const targetRows = Math.floor(MAX_SNAPSHOT_BYTES * 0.9 / Math.max(1, actualBytesPerRow));
+        expandedLines = Math.min(availableScrollback, Math.max(lines, targetRows - this.rows));
+      }
+      if (expandedLines > lines) {
+        lines = expandedLines;
+        screen = this.serializer.serialize({ scrollback: lines });
+        bytes = Buffer.byteLength(screen);
+        this.recordSerializedDensity(bytes, lines);
+      }
+    }
     let usedProportional = false;
     while (bytes > MAX_SNAPSHOT_BYTES && lines > 0) {
       if (!usedProportional) {
@@ -116162,9 +116235,17 @@ var OwnedTerminal = class {
     this.cachedSnapshot = { sequence: this.sequence, cols: this.cols, rows: this.rows, screen, bytes };
     return screen;
   }
-  snapshotFrameBytes(screen) {
-    const screenBytes = this.cachedSnapshot?.screen === screen ? this.cachedSnapshot.bytes : Buffer.byteLength(screen);
-    return screenBytes + SNAPSHOT_FRAME_OVERHEAD;
+  snapshotFrameBytes(screen, info) {
+    let screenJsonBytes;
+    if (this.cachedSnapshot?.screen === screen) {
+      if (this.cachedSnapshot.jsonBytes === void 0) {
+        this.cachedSnapshot.jsonBytes = this.cachedSnapshot.bytes + jsonStringExtraBytes(screen);
+      }
+      screenJsonBytes = this.cachedSnapshot.jsonBytes;
+    } else {
+      screenJsonBytes = Buffer.byteLength(screen) + jsonStringExtraBytes(screen);
+    }
+    return screenJsonBytes + Buffer.byteLength(JSON.stringify(info)) + SNAPSHOT_FRAME_OVERHEAD;
   }
   monitor() {
     if (this.timer || this.disposed || !this.closing && !this.process?.inspectActivity) return;
@@ -116331,10 +116412,11 @@ var RemoteTerminalController = class {
           terminal.invalidate();
           terminal.controller = follower;
           terminal.controllerId = attachmentId;
-          terminal.emit({ type: "state", info: terminal.info() });
+          const info = terminal.info();
+          terminal.emit({ type: "state", info });
           follower.push(
-            { type: "snapshot", sequence: terminal.sequence, screen, info: terminal.info() },
-            terminal.snapshotFrameBytes(screen)
+            { type: "snapshot", sequence: terminal.sequence, screen, info },
+            terminal.snapshotFrameBytes(screen, info)
           );
           terminal.followers.add(follower);
           if (terminal.state !== "running") follower.finish();
