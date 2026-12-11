@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { access } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { userInfo } from 'node:os'
@@ -114,36 +114,82 @@ function terminalEnv(env: Record<string, string>, filteredKeys = false): Record<
   return env
 }
 
+function destroyChildStreams(child: ChildProcessWithoutNullStreams): void {
+  child.stdin.destroy()
+  child.stdout.destroy()
+  child.stderr.destroy()
+}
+
+function terminateChildTree(child: ChildProcessWithoutNullStreams, force: boolean): void {
+  const pid = child.pid
+  if (process.platform === 'win32') {
+    if (force && pid !== undefined) {
+      execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, error => {
+        if (error) {
+          try { child.kill() } catch { /* ignore */ }
+        }
+      })
+    } else {
+      try { child.kill() } catch { /* ignore */ }
+    }
+  } else {
+    const signal = force ? 'SIGKILL' : 'SIGTERM'
+    if (pid !== undefined) {
+      try {
+        process.kill(-pid, signal)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') {
+          try { child.kill(signal) } catch { /* ignore */ }
+        }
+      }
+    } else {
+      try { child.kill(signal) } catch { /* ignore */ }
+    }
+  }
+  if (force) destroyChildStreams(child)
+}
+
 /** Compatibility fallback only: pipes cannot provide PTY resize or job control. */
 export function pipeTerminalSpawner(): RemoteTerminalSpawner {
   return Object.assign(async (spec: RemoteTerminalSpec): Promise<RemoteTerminalProcess> => {
     spec.signal.throwIfAborted()
     const child = spawn(spec.argv[0]!, spec.argv.slice(1), {
       cwd: spec.cwd, stdio: 'pipe', windowsHide: true,
+      detached: process.platform !== 'win32',
       env: { ...process.env, ...terminalEnv(spec.env), TERM: spec.terminalType },
     })
+    const ignoreStreamError = () => undefined
+    child.stdin.on('error', ignoreStreamError)
+    child.stdout.on('error', ignoreStreamError)
+    child.stderr.on('error', ignoreStreamError)
     const output = new PassThrough()
     output.setEncoding('utf8')
     child.stdout.pipe(output, { end: false })
     child.stderr.pipe(output, { end: false })
+    let closed = false
     const completed = new Promise<{ exitCode: number | null }>((resolve, reject) => {
-      child.once('error', error => { output.destroy(); reject(error) })
-      child.once('close', exitCode => { output.end(); resolve({ exitCode }) })
+      child.once('error', error => { closed = true; output.destroy(); reject(error) })
+      child.once('close', exitCode => { closed = true; output.end(); resolve({ exitCode }) })
     })
     void completed.catch(() => undefined)
-    const abort = () => { child.kill() }
+    const abort = () => { if (!closed) terminateChildTree(child, false) }
     spec.signal.addEventListener('abort', abort, { once: true })
     try {
       await new Promise<void>((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject) })
       spec.signal.throwIfAborted()
-    } catch (error) { child.kill(); throw error }
+    } catch (error) { if (!closed) terminateChildTree(child, true); throw error }
     finally { spec.signal.removeEventListener('abort', abort) }
     return {
       output: output as unknown as AsyncIterable<string>,
-      write: data => { child.stdin.write(data) }, resize: () => undefined,
+      write: data => {
+        if (child.exitCode !== null || child.signalCode !== null || child.stdin.destroyed || child.stdin.writableEnded) return
+        child.stdin.write(data, ignoreStreamError)
+      },
+      resize: () => undefined,
       terminate: async () => {
-        child.kill()
-        const timer = setTimeout(() => { child.kill('SIGKILL') }, 1000)
+        if (closed) { await completed; return }
+        terminateChildTree(child, false)
+        const timer = setTimeout(() => { if (!closed) terminateChildTree(child, true) }, 1000)
         timer.unref()
         try { await completed } finally { clearTimeout(timer) }
       },
