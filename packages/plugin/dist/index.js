@@ -74497,6 +74497,16 @@ var ServerCredentialStore = class {
   async requireGeneration(expected) {
     if (await this.authorizationGeneration() !== expected) throw new AuthorizationChangedError();
   }
+  /** Enrollment precondition; caller holds the refresh lock. Reject any existing file, including invalid credentials. */
+  async requireNoCredentials() {
+    try {
+      await lstat(this.path);
+    } catch (error62) {
+      if (error62.code === "ENOENT") return;
+      throw error62;
+    }
+    throw new AuthorizationChangedError();
+  }
   async requireIdentity(deviceId) {
     const path = join(dirname(this.path), "device.json");
     if (!await exists(path)) return;
@@ -76232,7 +76242,7 @@ var HostServerApi = class {
       authorization: { method: "account", account: account.account, isAdmin: account.isAdmin }
     };
   }
-  async authorizeHostWithCode(identity3, code) {
+  async authorizeHostWithCode(identity3, code, options) {
     if (this.role !== "host") {
       throw new ServerApiError("METHOD_NOT_ALLOWED", "Host registration codes can only authorize a Host device.", false);
     }
@@ -76242,7 +76252,12 @@ var HostServerApi = class {
     }
     this.bindIdentity(identity3);
     const epoch = this.credentialsEpoch;
-    const generation = await this.store.authorizationGeneration();
+    const generation = options?.requireMissingCredentials ? await this.withRefreshLock(async () => {
+      this.assertCredentialsEpoch(epoch);
+      await this.store.requireIdentity(identity3.deviceId);
+      await this.store.requireNoCredentials();
+      return this.store.authorizationGeneration();
+    }) : await this.store.authorizationGeneration();
     const tokens = await this.publicRequest("/api/v1/devices/register-with-code", {
       method: "POST",
       body: JSON.stringify({ v: 1, code: registrationCode, device: this.deviceDescriptor(identity3) })
@@ -77716,6 +77731,7 @@ var RtcDataChannelTransport = class {
   localCandidateTelemetry = emptyCandidateTelemetry();
   remoteCandidateTelemetry = emptyCandidateTelemetry();
   candidatePairTelemetry = emptyCandidatePairTelemetry();
+  candidatePairsCollected = false;
   filteredLocalCandidateTelemetry = emptyCandidateTelemetry();
   filteredCandidatePairTelemetry = emptyCandidateTelemetry();
   lastBufferedAmount = 0;
@@ -77827,6 +77843,7 @@ var RtcDataChannelTransport = class {
       connectionState: this.pc.connectionState,
       iceConnectionState: this.pc.iceConnectionState,
       iceGatheringState: this.pc.iceGatheringState,
+      candidatePairsCollected: this.candidatePairsCollected,
       localCandidates: cloneCandidateTelemetry(this.localCandidateTelemetry),
       remoteCandidates: cloneCandidateTelemetry(this.remoteCandidateTelemetry),
       candidatePairs: cloneCandidatePairTelemetry(this.candidatePairTelemetry),
@@ -78160,6 +78177,7 @@ var RtcDataChannelTransport = class {
     if (this.closed)
       return {};
     this.candidatePairTelemetry = inspectCandidatePairs(stats);
+    this.candidatePairsCollected = true;
     return inspectSelectedPath(stats, onGlobalIpv6Pair);
   }
   handlePeerDiagnostic(event2) {
@@ -111232,12 +111250,16 @@ var MAX_MYERS_PATHOLOGICAL_LINES = 8192;
 var MAX_MYERS_PATHOLOGICAL_D = 2048;
 async function raceTurnStarting(observer, sessionId, nativeTurnId, timeoutMs = DEFAULT_TURN_STARTING_TIMEOUT_MS) {
   if (observer === void 0) return;
+  const controller = new AbortController();
   let timer2;
   try {
     await Promise.race([
-      Promise.resolve(observer.onTurnStarting(sessionId, nativeTurnId)).catch(() => void 0),
+      Promise.resolve(observer.onTurnStarting(sessionId, nativeTurnId, controller.signal)).catch(() => void 0),
       new Promise((resolve13) => {
-        timer2 = setTimeout(resolve13, timeoutMs);
+        timer2 = setTimeout(() => {
+          controller.abort();
+          resolve13();
+        }, timeoutMs);
         timer2.unref?.();
       })
     ]);
@@ -111349,9 +111371,9 @@ var WorkspaceTurnDiffStore = class {
   now;
   totalBytes = 0;
   closed = false;
-  onTurnStarting(sessionId, nativeTurnId) {
+  onTurnStarting(sessionId, nativeTurnId, signal) {
     if (this.closed || sessionId.length === 0) return Promise.resolve();
-    return this.enqueue(sessionId, () => this.handleTurnStart(sessionId, normalizeNativeTurnId(nativeTurnId)));
+    return this.enqueue(sessionId, () => this.handleTurnStart(sessionId, normalizeNativeTurnId(nativeTurnId), signal));
   }
   onTurnStarted(sessionId, nativeTurnId) {
     if (this.closed || sessionId.length === 0) return;
@@ -111408,7 +111430,7 @@ var WorkspaceTurnDiffStore = class {
       turnId: turn.turnId,
       files: scopedFiles,
       totalFiles: scope3 === "all" ? turn.totalFiles : scopedFiles.length,
-      truncated: scope3 === "all" ? turn.truncated : false,
+      truncated: turn.baselineIncomplete === true || scope3 === "all" && turn.truncated,
       totalAdditions,
       totalDeletions
     };
@@ -111419,6 +111441,9 @@ var WorkspaceTurnDiffStore = class {
     this.assertLive();
     const turn = this.findAndTouchTurn(sessionId, turnId);
     const scopedFiles = turn.files.filter((file2) => matchesScope(file2.entry, scope3));
+    if (turn.baselineIncomplete) {
+      return { ...emptyTurnDiffResult(scope3, turn.turnId, path), truncated: true };
+    }
     if (path !== void 0) {
       const target3 = scopedFiles.find((file2) => file2.entry.path === path);
       if (target3 === void 0) {
@@ -111639,7 +111664,7 @@ var WorkspaceTurnDiffStore = class {
     }
     return turn;
   }
-  async handleTurnStart(sessionId, nativeTurnId) {
+  async handleTurnStart(sessionId, nativeTurnId, dispatchSignal) {
     const session2 = this.getOrCreateSession(sessionId);
     if (session2.activeTurn !== void 0) {
       if (nativeTurnId !== void 0) {
@@ -111648,15 +111673,27 @@ var WorkspaceTurnDiffStore = class {
       return;
     }
     const startedAt = this.now();
-    const signal = AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(this.operationTimeoutMs)]);
+    const signal = AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(this.operationTimeoutMs), ...dispatchSignal ? [dispatchSignal] : []]);
+    session2.activeTurn = {
+      startedAt,
+      ...nativeTurnId === void 0 ? {} : { nativeTurnId },
+      baselineIncomplete: true,
+      preDirtyFiles: /* @__PURE__ */ new Map(),
+      omittedPreDirtyPaths: /* @__PURE__ */ new Set()
+    };
+    if (signal.aborted) return;
     let repo;
     try {
       repo = await this.resolveRepo(sessionId, signal);
     } catch {
+      if (signal.aborted) return;
+      session2.activeTurn = void 0;
       this.pruneSessionIfEmpty(sessionId);
       return;
     }
+    if (signal.aborted) return;
     if (this.closed || repo === void 0 || !repo.isGitRepo) {
+      session2.activeTurn = void 0;
       this.pruneSessionIfEmpty(sessionId);
       return;
     }
@@ -111667,12 +111704,12 @@ var WorkspaceTurnDiffStore = class {
     const omittedPreDirtyPaths = /* @__PURE__ */ new Set();
     let preBytes = 0;
     for (const relPath of status2.entries.keys()) {
-      if (this.closed) return;
+      if (signal.aborted) return;
       if (preDirtyFiles.size >= MAX_PRE_DIRTY_FILES) {
         omittedPreDirtyPaths.add(relPath);
         continue;
       }
-      const snapshot2 = await this.readDiskSnapshot(repo.canonicalRoot, relPath, cachedSnapshots?.get(relPath));
+      const snapshot2 = await this.readDiskSnapshot(repo.canonicalRoot, relPath, cachedSnapshots?.get(relPath), signal);
       if (snapshot2.kind === "text") {
         const textBytes = Buffer.byteLength(snapshot2.text, "utf8");
         if (preBytes + textBytes > MAX_PRE_DIRTY_BYTES) {
@@ -111689,7 +111726,7 @@ var WorkspaceTurnDiffStore = class {
       }
       preDirtyFiles.set(relPath, snapshot2);
     }
-    if (this.closed) return;
+    if (signal.aborted) return;
     session2.activeTurn = {
       startedAt,
       ...nativeTurnId === void 0 ? {} : { nativeTurnId },
@@ -111715,6 +111752,28 @@ var WorkspaceTurnDiffStore = class {
     }
     if (this.closed || repo === void 0 || !repo.isGitRepo) {
       this.pruneSessionIfEmpty(sessionId);
+      return;
+    }
+    if (activeTurn.baselineIncomplete) {
+      session2.lastEndSnapshots = void 0;
+      this.insertTurnRecord(sessionId, session2, {
+        turnId: randomUUID17(),
+        baselineIncomplete: true,
+        ...resolvedNativeTurnId === void 0 ? {} : { nativeTurnId: resolvedNativeTurnId },
+        turnIndex: session2.nextTurnIndex++,
+        startedAt: activeTurn.startedAt,
+        endedAt,
+        outcome,
+        ...repo.branch === void 0 ? {} : { branch: repo.branch },
+        ...repo.headShortSha === void 0 ? {} : { headShortSha: repo.headShortSha },
+        hasHead: repo.hasHead,
+        files: [],
+        totalFiles: 0,
+        truncated: true,
+        totalAdditions: 0,
+        totalDeletions: 0,
+        storedBytes: 0
+      });
       return;
     }
     const postHeadSha = repo.hasHead ? await this.readFullHeadSha(repo) : void 0;
@@ -112037,7 +112096,7 @@ var WorkspaceTurnDiffStore = class {
       return { kind: "missing" };
     }
   }
-  async readDiskSnapshot(canonicalRoot, relPath, cached2) {
+  async readDiskSnapshot(canonicalRoot, relPath, cached2, signal) {
     let check2;
     try {
       check2 = await validateTargetPath(canonicalRoot, relPath);
@@ -112069,6 +112128,8 @@ var WorkspaceTurnDiffStore = class {
       let binary = false;
       let sniffed = 0;
       while (true) {
+        signal?.throwIfAborted();
+        this.lifetime.signal.throwIfAborted();
         const { bytesRead } = await handle.read(buf, 0, chunkSize, totalBytes);
         if (bytesRead === 0) break;
         const slice = buf.subarray(0, bytesRead);
@@ -115712,6 +115773,21 @@ async function discoverTerminalShells(provider, signal = new AbortController().s
   }
   return [...shells.values()];
 }
+function terminalEnv(env, filteredKeys = false) {
+  const inherited = { ...process.env, ...env };
+  const rawCount = inherited.GIT_CONFIG_COUNT;
+  if (rawCount === void 0 || !/^\+?\d+$/.test(rawCount)) return env;
+  const count = Number(rawCount);
+  if (!Number.isSafeInteger(count) || count <= 0) return env;
+  const keys = filteredKeys ? env : inherited;
+  if (count > Object.keys(keys).length) return { ...env, GIT_CONFIG_COUNT: "0" };
+  for (let index = 0; index < count; index++) {
+    if (keys[`GIT_CONFIG_KEY_${index}`] === void 0 || inherited[`GIT_CONFIG_VALUE_${index}`] === void 0) {
+      return { ...env, GIT_CONFIG_COUNT: "0" };
+    }
+  }
+  return env;
+}
 function pipeTerminalSpawner() {
   return Object.assign(async (spec) => {
     spec.signal.throwIfAborted();
@@ -115719,7 +115795,7 @@ function pipeTerminalSpawner() {
       cwd: spec.cwd,
       stdio: "pipe",
       windowsHide: true,
-      env: { ...process.env, ...spec.env, TERM: spec.terminalType }
+      env: { ...process.env, ...terminalEnv(spec.env), TERM: spec.terminalType }
     });
     const output2 = new PassThrough();
     output2.setEncoding("utf8");
@@ -115782,7 +115858,14 @@ function subprocessTerminalSpawner(subprocess) {
     spec.signal.addEventListener("abort", abort, { once: true });
     let handle;
     try {
-      handle = await subprocess.spawnTerminal({ ...spec, signal: allocation.signal, argv: [...spec.argv], shellActivity: true, graceMs: 1e3 });
+      handle = await subprocess.spawnTerminal({
+        ...spec,
+        env: terminalEnv(spec.env, true),
+        signal: allocation.signal,
+        argv: [...spec.argv],
+        shellActivity: true,
+        graceMs: 1e3
+      });
     } finally {
       spec.signal.removeEventListener("abort", abort);
     }
@@ -128719,6 +128802,7 @@ var HostServerConnection = class {
       this.logger.warn("webrtc offer ignored: forceRelay is enabled", { connectionId: shortId3(tunnel.connectionId) });
       return;
     }
+    tunnel.rtcOfferCount = (tunnel.rtcOfferCount ?? 0) + 1;
     if (this.rtcFactory === void 0 && this.rtcFactoryProvider !== void 0) {
       this.rtcFactory = await this.rtcFactoryProvider().catch(() => void 0);
     }
@@ -128758,7 +128842,7 @@ var HostServerConnection = class {
     tunnel.rtc = rtc;
     rtc.onMessage((data2) => tunnel.channel?.receive(void 0, data2));
     rtc.onClose(() => {
-      void this.handleRtcFailed(tunnel, rtc, new Error("WebRTC data channel closed."));
+      void this.handleRtcFailed(tunnel, rtc, new RtcConnectError("RTC_CLOSED", "WebRTC data channel closed."));
     });
     void rtc.connect().then(() => {
       this.handleRtcOpened(tunnel, rtc.selectedTransport() ?? "p2p");
@@ -128809,6 +128893,13 @@ var HostServerConnection = class {
     }
     if (payload.transport === "relay") {
       const rtc = tunnel.rtc;
+      if (tunnel.transport !== "relay" && (rtc !== void 0 || (tunnel.rtcOfferCount ?? 0) > 0)) {
+        this.logger.warn("client selected relay during webrtc negotiation", {
+          connectionId: shortId3(tunnel.connectionId),
+          rtcOfferCountThisTunnel: tunnel.rtcOfferCount ?? 0,
+          ...webrtcSummaryLogFields(rtc === void 0 ? void 0 : rtcDiagnostics(rtc))
+        });
+      }
       tunnel.rtc = void 0;
       tunnel.transport = "relay";
       tunnel.transportMode = void 0;
@@ -128911,7 +129002,8 @@ var HostServerConnection = class {
     if (tunnel.transport === "lan" || tunnel.transport === "p2p" || tunnel.transport === "turn") {
       this.logger.warn("webrtc data channel failed; disconnecting peer", {
         connectionId: shortId3(tunnel.connectionId),
-        reason: diagnosticReason3(error62)
+        reasonCode: rtcFailureCode(error62),
+        ...webrtcSummaryLogFields(diagnostics)
       });
       if (diagnostics !== void 0) {
         this.logger.debug("webrtc data channel failure diagnostics", {
@@ -128927,7 +129019,9 @@ var HostServerConnection = class {
     await rtc.close();
     this.logger.warn("webrtc negotiation failed; falling back to relay", {
       connectionId: shortId3(tunnel.connectionId),
-      reason: diagnosticReason3(error62)
+      reasonCode: rtcFailureCode(error62),
+      rtcOfferCountThisTunnel: tunnel.rtcOfferCount ?? 0,
+      ...webrtcSummaryLogFields(diagnostics)
     });
     if (diagnostics !== void 0) {
       this.logger.debug("webrtc negotiation failure diagnostics", {
@@ -129540,18 +129634,75 @@ function diagnosticReason3(error62) {
   const message = asError2(error62).message.replace(/[\r\n]+/g, " ").slice(0, 160);
   return message || "Unknown Server connection error.";
 }
+function rtcFailureCode(error62) {
+  const code = error62.code;
+  return typeof code === "string" && /^RTC_(?:FAILED|CLOSED|ABORTED|INVALID_STATE|CONNECT_TIMEOUT|SEND_TIMEOUT)$/.test(code) ? code : "RTC_FAILED";
+}
+function safeRtcState(state2) {
+  return /^(?:new|connecting|connected|disconnected|failed|closed|checking|completed|gathering|complete)$/.test(state2) ? state2 : "unknown";
+}
+function candidateTypeCounts(types22) {
+  const counts = {};
+  for (const type of ["host", "srflx", "prflx", "relay"]) {
+    const count = types22[type];
+    if (typeof count === "number" && Number.isSafeInteger(count) && count >= 0) counts[type] = count;
+  }
+  return counts;
+}
+function webrtcSummaryLogFields(diagnostics) {
+  if (diagnostics === void 0) return {};
+  const selected = diagnostics.selectedPath;
+  return {
+    rtcConnectionState: safeRtcState(diagnostics.connectionState),
+    rtcIceConnectionState: safeRtcState(diagnostics.iceConnectionState),
+    rtcIceGatheringState: safeRtcState(diagnostics.iceGatheringState),
+    rtcCandidateStatsCollected: diagnostics.candidatePairsCollected,
+    ...diagnostics.candidatePairsCollected ? {
+      rtcCandidatePairCount: diagnostics.candidatePairs.total,
+      rtcCandidatePairLocalTypes: candidateTypeCounts(diagnostics.candidatePairs.byLocalType),
+      rtcCandidatePairRemoteTypes: candidateTypeCounts(diagnostics.candidatePairs.byRemoteType)
+    } : {},
+    rtcLocalCandidateTypes: candidateTypeCounts(diagnostics.localCandidates.byType),
+    rtcRemoteCandidateTypes: candidateTypeCounts(diagnostics.remoteCandidates.byType),
+    ...selected === void 0 ? {} : {
+      rtcSelectedCandidateTypes: {
+        local: selected.localCandidateType && /^(?:host|srflx|prflx|relay)$/.test(selected.localCandidateType) ? selected.localCandidateType : "unknown",
+        remote: selected.remoteCandidateType && /^(?:host|srflx|prflx|relay)$/.test(selected.remoteCandidateType) ? selected.remoteCandidateType : "unknown"
+      }
+    }
+  };
+}
+function safeRtcSelectedPath(path) {
+  const safeType = (value) => value !== void 0 && /^(?:host|srflx|prflx|relay)$/.test(value) ? value : void 0;
+  const safeScope = (value) => value !== void 0 && /^(?:private|public|loopback|link-local|cgnat|reserved|unknown)$/.test(value) ? value : void 0;
+  const safeProtocol = (value) => value !== void 0 && /^(?:udp|tcp|tls)$/.test(value.toLowerCase()) ? value.toLowerCase() : void 0;
+  const safeNumber = (value) => value !== void 0 && Number.isFinite(value) && value >= 0 ? value : void 0;
+  return {
+    ...path.transport === "lan" || path.transport === "p2p" || path.transport === "turn" ? { transport: path.transport } : {},
+    ...path.mode === "LAN" || path.mode === "P2P" || path.mode === "TURN" ? { mode: path.mode } : {},
+    ...safeType(path.localCandidateType) === void 0 ? {} : { localCandidateType: safeType(path.localCandidateType) },
+    ...safeType(path.remoteCandidateType) === void 0 ? {} : { remoteCandidateType: safeType(path.remoteCandidateType) },
+    ...safeScope(path.localAddressScope) === void 0 ? {} : { localAddressScope: safeScope(path.localAddressScope) },
+    ...safeScope(path.remoteAddressScope) === void 0 ? {} : { remoteAddressScope: safeScope(path.remoteAddressScope) },
+    ...safeProtocol(path.protocol) === void 0 ? {} : { protocol: safeProtocol(path.protocol) },
+    ...safeProtocol(path.relayProtocol) === void 0 ? {} : { relayProtocol: safeProtocol(path.relayProtocol) },
+    ...safeNumber(path.currentRoundTripTimeMs) === void 0 ? {} : { currentRoundTripTimeMs: safeNumber(path.currentRoundTripTimeMs) },
+    ...safeNumber(path.availableOutgoingBitrate) === void 0 ? {} : { availableOutgoingBitrate: safeNumber(path.availableOutgoingBitrate) }
+  };
+}
 function webrtcDiagnosticsLogFields2(diagnostics) {
   if (diagnostics === void 0) return {};
   return {
-    rtcConnectionState: diagnostics.connectionState,
-    rtcIceConnectionState: diagnostics.iceConnectionState,
-    rtcIceGatheringState: diagnostics.iceGatheringState,
+    rtcConnectionState: safeRtcState(diagnostics.connectionState),
+    rtcIceConnectionState: safeRtcState(diagnostics.iceConnectionState),
+    rtcIceGatheringState: safeRtcState(diagnostics.iceGatheringState),
     rtcLocalCandidates: diagnostics.localCandidates,
     rtcRemoteCandidates: diagnostics.remoteCandidates,
     rtcCandidatePairs: diagnostics.candidatePairs,
     rtcFilteredLocalCandidates: diagnostics.filteredLocalCandidates,
     rtcFilteredCandidatePairs: diagnostics.filteredCandidatePairs,
-    ...diagnostics.selectedPath === void 0 ? {} : { rtcSelectedPath: diagnostics.selectedPath }
+    rtcCandidateStatsCollected: diagnostics.candidatePairsCollected,
+    ...diagnostics.selectedPath === void 0 ? {} : { rtcSelectedPath: safeRtcSelectedPath(diagnostics.selectedPath) }
   };
 }
 function rtcDiagnostics(rtc) {
@@ -131763,7 +131914,7 @@ function needsDirectoryFallback(result) {
 }
 function filterRemotePluginInventory(endpoint, result) {
   if (!result.ok) return result;
-  const isRemote = (value) => typeof value === "string" && /^(?:ds-harness-remote|dsh-remote)(?:\/|$)/.test(value);
+  const isRemote = (value) => typeof value === "string" && /^(?:ds-harness-remote|dsh-remote|ds-remote)(?:\/|$)/.test(value);
   const filterEntries = (entries) => entries.filter((entry) => !isRecord32(entry) || !isRemote(entry.moduleName));
   if (endpoint === "pluginManager/listPlugins" && Array.isArray(result.value)) {
     return { ...result, value: filterEntries(result.value) };
@@ -131824,7 +131975,7 @@ function isCompactSnapshot(value) {
   return value !== null && typeof value === "object" && value.type === "snapshot";
 }
 function remoteOwnedBundleRow(row, plugin) {
-  const remoteModule = (value) => typeof value === "string" && /^(?:ds-harness-remote|dsh-remote)(?:\/|$)/.test(value);
+  const remoteModule = (value) => typeof value === "string" && /^(?:ds-harness-remote|dsh-remote|ds-remote)(?:\/|$)/.test(value);
   if (remoteModule(plugin ? row.moduleName : row.name)) return true;
   return !plugin && (!Array.isArray(row.rows) || row.rows.some((value) => !isRecord32(value) || remoteModule(value.moduleName)) || Array.isArray(row.overrides) && row.overrides.some((value) => remoteModule(value)));
 }
