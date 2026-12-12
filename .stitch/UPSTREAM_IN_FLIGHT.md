@@ -21,15 +21,17 @@
 | `apps/server/src` | #856 |
 | `fixtures/pbt-traceability.json` | #862 |
 | `packages/app-core/src/lib` | #858 |
-| `packages/app-core/src/locales` | #794 |
-| `packages/app-core/src/screens` | #858, #794, #747 |
-| `packages/app-core/src/services` | #858, #856, #794, #747 |
+| `packages/app-core/src/screens` | #912, #858, #747 |
+| `packages/app-core/src/services` | #858, #856, #747 |
 | `packages/app-core/src/state` | #858, #747 |
-| `packages/client-core/src` | #861, #856, #770, #747 |
+| `packages/client-core/src` | #911, #861, #856, #770, #747 |
 | `packages/crypto/src` | #857 |
-| `packages/plugin/src` | #905, #901, #899, #898, #861, #859, #856, #778, #776, #770, #747, #682 |
-| `packages/plugin/src/acp` | #900, #859, #747 |
-| `packages/plugin/src/client` | #905, #861, #778 |
+| `packages/plugin/src` | #918, #915, #913, #909, #901, #899, #861, #859, #856, #778, #776, #770, #747, #682 |
+| `packages/plugin/src/acp` | #859, #747 |
+| `packages/plugin/src/client` | #861, #778 |
+| `packages/plugin/src/codex` | #914 |
+| `packages/plugin/src/hostc` | #910 |
+| `packages/plugin/src/rpc-router` | #918 |
 | `packages/protocol/src` | #857, #747 |
 | `packages/webrtc/src` | #857, #856, #770 |
 | `scripts/check-pbt-traceability.mjs` | #862 |
@@ -41,27 +43,47 @@
 | `scripts/pbt.mjs` | #862 |
 | `scripts/verify-install-migration.sh` | #772 |
 
-## Active Upstream Open PRs (20)
+## Active Upstream Open PRs (24)
 
-### #905: feat(plugin): show borrowed model connection details
-- Author: `@liguobao` | Branch: `codex/model-sharing-network-details`
-- Touched files: `docs/model-sharing.md`, `packages/plugin/src/client-locale.ts`, `packages/plugin/src/client-runtime.ts`, `packages/plugin/src/client.ts`, `packages/plugin/src/client/connection-details.ts`, `packages/plugin/src/client/header.ts`, `packages/plugin/src/client/model-sharing.ts`, `packages/plugin/src/client/settings.ts`, `packages/plugin/src/client/shell.ts`, `packages/plugin/src/control-runtime.ts`, `packages/plugin/tests/model-share-control.test.ts`, `packages/plugin/tests/peer-slot-ownership.test.ts`
+### #918: fix(plugin): 支持官方推荐卡决定并补齐 Core 0.3 远程会话接口
+- Author: `@KouzakiUmi` | Draft: yes | Branch: `codex/core03-remote-actions`
+- Touched files: `docs/protocol.md`, `packages/plugin/src/harness-remote-bridge.ts`, `packages/plugin/src/rpc-router/transport-describe.ts`, `packages/plugin/tests/harness-remote-bridge.test.ts`, `packages/plugin/tests/multi-client-runtime.test.ts`
+
+### #915: fix(plugin): harden pipe terminal lifecycle and reap exited terminals
+- Author: `@dreamfarer-space` | Branch: `upstream/fix-pipe-terminal-lifecycle-reaping`
+- Touched files: `packages/plugin/src/remote-terminal-controller.ts`, `packages/plugin/src/remote-terminal-provider.ts`, `packages/plugin/tests/remote-terminal-controller.test.ts`
+
+### #914: fix(plugin): enforce workspace-path-guard across Codex workspace authority
+- Author: `@dreamfarer-space` | Branch: `upstream/fix-codex-workspace-path-guard`
+- Touched files: `packages/plugin/src/codex/rpc-handlers.ts`, `packages/plugin/src/codex/workspace-authority.ts`, `packages/plugin/tests/codex-domain.test.ts`, `packages/plugin/tests/codex-subsystems.test.ts`
+
+### #913: perf(plugin): density-guided terminal snapshot sizing and O(1) follower queue
+- Author: `@dreamfarer-space` | Branch: `upstream/perf-terminal-snapshot-follower-queue`
+- Touched files: `packages/plugin/src/remote-terminal-controller.ts`, `packages/plugin/tests/remote-terminal-controller.test.ts`
+
+### #912: refactor(app-core): split host-sessions-drawer into feature folder behind stable facade
+- Author: `@dreamfarer-space` | Branch: `upstream/split-host-sessions-drawer`
+- Touched files: `packages/app-core/src/screens/host-sessions-drawer.tsx`, `packages/app-core/src/screens/host-sessions-drawer/drawer-chrome.tsx`, `packages/app-core/src/screens/host-sessions-drawer/drawer-modals.tsx`, `packages/app-core/src/screens/host-sessions-drawer/drawer-sections.ts`, `packages/app-core/src/screens/host-sessions-drawer/harness-picker-modal.tsx`, `packages/app-core/src/screens/host-sessions-drawer/host-sessions-drawer-body.tsx`, `packages/app-core/src/screens/host-sessions-drawer/rename-session-modal.tsx`, `packages/app-core/src/screens/host-sessions-drawer/session-list-row.tsx`, `packages/app-core/src/screens/host-sessions-drawer/styles.ts`, `packages/app-core/src/screens/host-sessions-drawer/types.ts`, `packages/app-core/src/screens/host-sessions-drawer/use-drawer-drag-reorder.ts`, `packages/app-core/src/screens/host-sessions-drawer/use-drawer-overlay-motion.ts`, `packages/app-core/src/screens/host-sessions-drawer/use-drawer-overlays.ts`, `packages/app-core/src/screens/host-sessions-drawer/use-drawer-preferences.ts`, `packages/app-core/src/screens/host-sessions-drawer/use-drawer-store.ts`, _(+3 more)_
+
+### #911: fix(client-core): guard WebRTC leg liveness before outbound switchover
+- Author: `@dreamfarer-space` | Branch: `upstream/guard-webrtc-leg-liveness-before-switchover`
+- Touched files: `packages/client-core/src/transport-upgrader.ts`, `packages/client-core/tests/transport-upgrader.test.ts`
+
+### #910: fix(plugin): enforce hostc HTTP stream flow control and framing
+- Author: `@dreamfarer-space` | Branch: `upstream/fix-hostc-stream-flow-control`
+- Touched files: `packages/plugin/src/hostc/connection.ts`, `packages/plugin/src/hostc/streams.ts`, `packages/plugin/tests/dsh-web-host.test.ts`
+
+### #909: fix(plugin): re-verify peer trust after disconnect and serialize revoke in ConnectionController
+- Author: `@dreamfarer-space` | Branch: `upstream/fix-connection-controller-revoke-race`
+- Touched files: `packages/plugin/src/connection-controller.ts`, `packages/plugin/tests/connection-controller.test.ts`
 
 ### #901: fix(compat): 兼容 Harness 1.x 的 workspace 初始化请求
 - Author: `@Aa728848` | Branch: `fix/harness-1x-workspace-init`
 - Touched files: `packages/plugin/src/harness-remote-bridge.ts`, `packages/plugin/tests/harness-remote-bridge.test.ts`
 
-### #900: fix: : ACP 与 AGY (Antigravity) 在移动端 App 使用体验现状问题梳理
-- Author: `@sailtrack410` | Branch: `fix/issue-873`
-- Touched files: `packages/plugin/src/acp/image-content.ts`
-
 ### #899: fix(plugin): sanitize client WebRTC diagnostics
 - Author: `@luojiyin1987` | Branch: `fix/client-webrtc-diagnostics`
 - Touched files: `packages/plugin/src/client-connection.ts`, `packages/plugin/src/client-runtime-contract.ts`, `packages/plugin/tests/client-webrtc-log.test.ts`
-
-### #898: fix: Host 中继 commands/execute 硬编码 60s 超时，远程 /compact（长上下文）必被掐断
-- Author: `@sailtrack410` | Branch: `fix/issue-897`
-- Touched files: `packages/plugin/src/harness-remote-bridge.ts`
 
 ### #862: test: 增加 PBT 家族与形式化状态机验证
 - Author: `@Aa728848` | Branch: `test/pbt-formal-infra`
@@ -95,10 +117,6 @@
 - Author: `@chengxuyuanXie` | Branch: `fix/harmony-inline-images-notifications`
 - Touched files: `apps/harmony/entry/src/main/ets/entryability/EntryAbility.ets`, `apps/harmony/entry/src/main/ets/net/HarnessClient.ets`, `apps/harmony/entry/src/main/ets/pages/Index.ets`, `apps/harmony/entry/src/main/ets/services/AppRuntime.ets`, `apps/harmony/entry/src/main/ets/services/I18n.ets`
 
-### #794: fix: App 端 UI 适配 DS-Bot 0.4.5+/0.4.6：busy 排队/插话、委派状态与等待时间戳
-- Author: `@sailtrack410` | Branch: `fix/issue-791`
-- Touched files: `packages/app-core/src/locales/de-DE.ts`, `packages/app-core/src/locales/en-US.ts`, `packages/app-core/src/locales/es-ES.ts`, `packages/app-core/src/locales/fr-FR.ts`, `packages/app-core/src/locales/ja-JP.ts`, `packages/app-core/src/locales/ru-RU.ts`, `packages/app-core/src/locales/uk-UA.ts`, `packages/app-core/src/locales/zh-CN.ts`, `packages/app-core/src/locales/zh-TW.ts`, `packages/app-core/src/screens/bot/conversation.tsx`, `packages/app-core/src/screens/bot/styles.ts`, `packages/app-core/src/screens/chat/messages.tsx`, `packages/app-core/src/services/bot-catalog.ts`, `packages/app-core/tests/bot-catalog.test.ts`
-
 ### #778: fix(plugin): fall back to the RPC carrier when the control route is rejected
 - Author: `@sailtrack410` | Branch: `fix/issue-481`
 - Touched files: `packages/plugin/src/client.ts`, `packages/plugin/src/client/control-channel.ts`, `packages/plugin/src/control-route.ts`, `packages/plugin/src/index.ts`, `packages/plugin/tests/client-control-fallback.test.ts`, `packages/plugin/tests/control-channel.test.ts`, `packages/plugin/tests/control-runtime.test.ts`, `packages/plugin/tests/plugin-lifecycle.test.ts`
@@ -123,7 +141,7 @@
 - Author: `@vccddd` | Branch: `agent/issue-594-bug-musl-aarch64-wrtc-peerconnection`
 - Touched files: `README.ja.md`, `README.md`, `README.zh.md`, `docs/network.md`, `packages/plugin/src/native-rtc-helper.ts`, `packages/plugin/src/server-connection.ts`, `packages/plugin/src/werift-rtc.ts`, `packages/plugin/tests/native-rtc-node-probe.test.ts`, `packages/plugin/tests/server-connection.test.ts`, `packages/plugin/tests/werift-rtc.test.ts`
 
-## Hot-Zone Source Files (108)
+## Hot-Zone Source Files (114)
 
 - `.github/workflows/ci.yml` (#772)
 - `apps/harmony/entry/src/main/ets/entryability/EntryAbility.ets` (#810)
@@ -136,21 +154,25 @@
 - `apps/server/src/store.ts` (#856)
 - `fixtures/pbt-traceability.json` (#862)
 - `packages/app-core/src/lib/workspace-tree.ts` (#858)
-- `packages/app-core/src/locales/de-DE.ts` (#794)
-- `packages/app-core/src/locales/en-US.ts` (#794)
-- `packages/app-core/src/locales/es-ES.ts` (#794)
-- `packages/app-core/src/locales/fr-FR.ts` (#794)
-- `packages/app-core/src/locales/ja-JP.ts` (#794)
-- `packages/app-core/src/locales/ru-RU.ts` (#794)
-- `packages/app-core/src/locales/uk-UA.ts` (#794)
-- `packages/app-core/src/locales/zh-CN.ts` (#794)
-- `packages/app-core/src/locales/zh-TW.ts` (#794)
-- `packages/app-core/src/screens/bot/conversation.tsx` (#794)
-- `packages/app-core/src/screens/bot/styles.ts` (#794)
 - `packages/app-core/src/screens/chat/chat-search.ts` (#858)
-- `packages/app-core/src/screens/chat/messages.tsx` (#794)
 - `packages/app-core/src/screens/chat/use-chat-scroll.ts` (#747)
-- `packages/app-core/src/services/bot-catalog.ts` (#794)
+- `packages/app-core/src/screens/host-sessions-drawer.tsx` (#912)
+- `packages/app-core/src/screens/host-sessions-drawer/drawer-chrome.tsx` (#912)
+- `packages/app-core/src/screens/host-sessions-drawer/drawer-modals.tsx` (#912)
+- `packages/app-core/src/screens/host-sessions-drawer/drawer-sections.ts` (#912)
+- `packages/app-core/src/screens/host-sessions-drawer/harness-picker-modal.tsx` (#912)
+- `packages/app-core/src/screens/host-sessions-drawer/host-sessions-drawer-body.tsx` (#912)
+- `packages/app-core/src/screens/host-sessions-drawer/rename-session-modal.tsx` (#912)
+- `packages/app-core/src/screens/host-sessions-drawer/session-list-row.tsx` (#912)
+- `packages/app-core/src/screens/host-sessions-drawer/styles.ts` (#912)
+- `packages/app-core/src/screens/host-sessions-drawer/types.ts` (#912)
+- `packages/app-core/src/screens/host-sessions-drawer/use-drawer-drag-reorder.ts` (#912)
+- `packages/app-core/src/screens/host-sessions-drawer/use-drawer-overlay-motion.ts` (#912)
+- `packages/app-core/src/screens/host-sessions-drawer/use-drawer-overlays.ts` (#912)
+- `packages/app-core/src/screens/host-sessions-drawer/use-drawer-preferences.ts` (#912)
+- `packages/app-core/src/screens/host-sessions-drawer/use-drawer-store.ts` (#912)
+- `packages/app-core/src/screens/host-sessions-drawer/view-config-popover.tsx` (#912)
+- `packages/app-core/src/screens/host-sessions-drawer/workspace-section-chrome.tsx` (#912)
 - `packages/app-core/src/services/cursor.ts` (#858, #747)
 - `packages/app-core/src/services/native-chacha-poly.ts` (#856)
 - `packages/app-core/src/state/acp-backend-helpers.ts` (#747)
@@ -164,6 +186,7 @@
 - `packages/client-core/src/chunked-transfer.ts` (#861)
 - `packages/client-core/src/codex-client.ts` (#861)
 - `packages/client-core/src/harness-alpha-client.ts` (#856, #770)
+- `packages/client-core/src/transport-upgrader.ts` (#911)
 - `packages/crypto/src/index.ts` (#857)
 - `packages/crypto/src/node-chacha-poly.ts` (#857)
 - `packages/crypto/src/noise.ts` (#857)
@@ -176,35 +199,36 @@
 - `packages/plugin/src/acp/adapters/stdio-jsonrpc.ts` (#859)
 - `packages/plugin/src/acp/gateway.ts` (#747)
 - `packages/plugin/src/acp/history-events.ts` (#747)
-- `packages/plugin/src/acp/image-content.ts` (#900)
 - `packages/plugin/src/acp/peer-bridge.ts` (#747)
 - `packages/plugin/src/acp/virtual-contract.ts` (#747)
 - `packages/plugin/src/acp/virtual-live.ts` (#747)
 - `packages/plugin/src/client-capabilities.ts` (#747)
 - `packages/plugin/src/client-connection.ts` (#899)
-- `packages/plugin/src/client-locale.ts` (#905)
 - `packages/plugin/src/client-runtime-contract.ts` (#899, #747)
-- `packages/plugin/src/client-runtime.ts` (#905, #747)
-- `packages/plugin/src/client.ts` (#905, #778)
-- `packages/plugin/src/client/connection-details.ts` (#905)
+- `packages/plugin/src/client-runtime.ts` (#747)
+- `packages/plugin/src/client.ts` (#778)
 - `packages/plugin/src/client/control-channel.ts` (#778)
-- `packages/plugin/src/client/header.ts` (#905)
-- `packages/plugin/src/client/model-sharing.ts` (#905)
 - `packages/plugin/src/client/oauth-qr.ts` (#861)
-- `packages/plugin/src/client/settings.ts` (#905, #861)
-- `packages/plugin/src/client/shell.ts` (#905)
+- `packages/plugin/src/client/settings.ts` (#861)
 - `packages/plugin/src/client/workspaces.ts` (#861)
+- `packages/plugin/src/codex/rpc-handlers.ts` (#914)
+- `packages/plugin/src/codex/workspace-authority.ts` (#914)
+- `packages/plugin/src/connection-controller.ts` (#909)
 - `packages/plugin/src/control-route.ts` (#856, #778)
-- `packages/plugin/src/control-runtime.ts` (#905)
-- `packages/plugin/src/harness-remote-bridge.ts` (#901, #898, #856, #770)
+- `packages/plugin/src/harness-remote-bridge.ts` (#918, #901, #856, #770)
 - `packages/plugin/src/host-pairing.ts` (#856)
+- `packages/plugin/src/hostc/connection.ts` (#910)
+- `packages/plugin/src/hostc/streams.ts` (#910)
 - `packages/plugin/src/index.ts` (#778)
 - `packages/plugin/src/loopback-host.ts` (#856)
 - `packages/plugin/src/native-rtc-helper.ts` (#682)
 - `packages/plugin/src/remote-directory-browser.ts` (#856)
 - `packages/plugin/src/remote-file-download.ts` (#856)
 - `packages/plugin/src/remote-session-tools.ts` (#776)
+- `packages/plugin/src/remote-terminal-controller.ts` (#915, #913)
+- `packages/plugin/src/remote-terminal-provider.ts` (#915)
 - `packages/plugin/src/remote-tools.ts` (#776)
+- `packages/plugin/src/rpc-router/transport-describe.ts` (#918)
 - `packages/plugin/src/server-connection.ts` (#856, #770, #682)
 - `packages/plugin/src/server-credentials.ts` (#856)
 - `packages/plugin/src/service.ts` (#770, #747)
@@ -236,7 +260,8 @@
 
 ## Recent Open Upstream Issues (Top 30)
 
-- #897: [Bug][v0.6.9] Host 中继 commands/execute 硬编码 60s 超时，远程 /compact（长上下文）必被掐断 [area: connection, area: host, bug, compatibility]
+- #917: [Bug] Harness Remote 能读取官方插件推荐卡，但无法提交决定，Core 0.3 的几组会话接口也未转发 [area: host, area: plugins, bug, compatibility]
+- #916: bug(app): 未操作分叉却出现 session/fork，桌面端会话被整段复制 [area: host, compatibility, question, status: upstream]
 - #873: [Bug]: ACP 与 AGY (Antigravity) 在移动端 App 使用体验现状问题梳理 [area: host, area: plugins, area: ui, bug, platform: android, platform: ios]
 - #872: [Bug] PeerConnection 关闭后 WebRTC 线程不释放：Linux 下线程数随重连单调增长，需定期重启 Host [area: connection, area: host, bug, compatibility, performance, status: upstream]
 - #871: [Bug]: HarmonyOS PC (HMFS)：凭据锁硬链接被 EPERM 拒绝、私钥 0600 校验无法满足，Remote 无法初始化 [area: host, bug, compatibility]
@@ -252,13 +277,12 @@
 - #827: [Bug]: [Android][0.6.9] 拍照返回后提示重新连接，刚拍的照片从输入框丢失（主机侧观测到 7 次 CONNECTION_REPLACED） [area: connection, area: ui, bug, compatibility, platform: android]
 - #826: [Bug][v0.6.9] Host↔Server 控制连接心跳精确 3×25s 超时（silentMs 75014~75019），credential_refresh 重试把恢复拖到 196 秒 [area: connection, area: host, bug, performance]
 - #812: [Bug]: Windows 局域网(LAN)传输断开后不会自动重连，必须手动点击 [area: connection, area: host, bug, compatibility, status: upstream]
-- #791: App 端 UI 适配 DS-Bot 0.4.5+/0.4.6：busy 排队/插话、委派状态与等待时间戳 [area: plugins, area: ui, compatibility, enhancement, platform: android, platform: ios]
 - #789: [Proposal] 评估将 Pi 后端指向 @openma/pi-acp（进程内 SDK、fork/delegation、完整历史回放）——邀请讨论 [area: host, area: plugins, compatibility, enhancement]
 - #783: [Feature]: Web 端可配置 Enter 发送 / Shift+Enter 换行，并增加 Enter 换行、Ctrl+Enter 换行等选项 [area: ui, enhancement, platform: web]
 - #782: [Feature]: Web 端应显示当前会话运行模式（PTC / 标准等），避免 MCP 上下文占用失控 [area: ui, enhancement, platform: web]
 - #781: [Feature]: 是否考虑引入跨端模型借出 / 借用功能（已在我自己的fork上实现） [area: connection, area: host, area: plugins, enhancement]
-- #758: composer inline/stacked 闸门在 #744 之后仍遗留的问题 [area: ui, bug, platform: android, platform: ios]
-- #752: [Bug]: 测试治理：清理无效与重复测试，补齐 CI 测试入口 [area: ui, bug, enhancement, platform: android, platform: ios]
+- #769: [Feature]: 远程通信与 Relay 传输系统性优化建议（会话分页增量、优先级队列、二进制压缩协议与多网卡直连治理） [area: connection, area: host, area: server, compatibility, enhancement, performance, platform: android, platform: ios, platform: web]
+- #766: [Bug]: 会话数较多（~1290条）时，Relay 建连并发 4 次全量 session/list 触发背压/断流，导致 Relay 始终无法发送消息（LAN 正常） [area: connection, area: host, area: server, bug, compatibility, performance, platform: android]
 - #739: [Bug]: 事件序列模型失效 [area: connection, area: host, area: ui, bug, compatibility, platform: android]
 - #736: [Bug][Android] 回复中的段落/列表项无法跨块选择，只能一段一段复制（RN 选区绑定单个 Text；电脑端正常） [area: ui, bug, enhancement, platform: android, platform: ios]
 - #698: [Bug][Android] 切后台/息屏即断：WebRTC 数据通道被系统冻结，主机侧确认为对端主动关闭（821 次全为 WebRTC data channel closed.） [area: connection, bug, platform: android, status: needs-info]
