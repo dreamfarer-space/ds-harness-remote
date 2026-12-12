@@ -202,3 +202,122 @@ export function shouldCommitEdgeSwipeBack(
   }
   return dx > Math.max(72, screenWidth * 0.28) || (dx > 24 && vx > 0.55)
 }
+
+export type ToolLifecycleState = 'running' | 'finished' | 'failed'
+
+/**
+ * Tactile tool-call motion tokens shared by ChatActivityGroup, ToolRow, and
+ * ReasoningDisclosure. Kept pure so reduced-motion fallbacks stay testable in Node.
+ */
+export const toolMotionTokens = {
+  disclosure: {
+    duration: 210,
+    translateY: -4,
+    spring: { bounciness: 2, speed: 18 },
+  },
+  press: {
+    pressedScale: 0.985,
+    pressedOpacity: 0.92,
+    reducedPressedOpacity: 0.82,
+    spring: { bounciness: 0, speed: 24 },
+  },
+  shimmer: {
+    duration: 1650,
+    pauseMs: 450,
+  },
+  beacon: {
+    duration: 1400,
+    maxScale: 2.05,
+  },
+  statusMorph: {
+    fromScale: 0.72,
+    fromOpacity: 0.35,
+    spring: { bounciness: 5, speed: 18 },
+  },
+} as const
+
+export interface ToolDisclosureMotionConfig {
+  animated: boolean
+  duration: number
+  translateY: number
+  spring: { readonly bounciness: number; readonly speed: number }
+}
+
+export function resolveToolDisclosureMotion(reduceMotion: boolean): ToolDisclosureMotionConfig {
+  if (reduceMotion) {
+    return {
+      animated: false,
+      duration: 0,
+      translateY: 0,
+      spring: toolMotionTokens.disclosure.spring,
+    }
+  }
+  return {
+    animated: true,
+    duration: toolMotionTokens.disclosure.duration,
+    translateY: toolMotionTokens.disclosure.translateY,
+    spring: toolMotionTokens.disclosure.spring,
+  }
+}
+
+export interface ToolPressMotionConfig {
+  animated: boolean
+  pressedScale: number
+  pressedOpacity: number
+  spring: { readonly bounciness: number; readonly speed: number }
+}
+
+export function resolveToolPressMotion(reduceMotion: boolean): ToolPressMotionConfig {
+  if (reduceMotion) {
+    return {
+      animated: false,
+      pressedScale: 1,
+      pressedOpacity: toolMotionTokens.press.reducedPressedOpacity,
+      spring: toolMotionTokens.press.spring,
+    }
+  }
+  return {
+    animated: true,
+    pressedScale: toolMotionTokens.press.pressedScale,
+    pressedOpacity: toolMotionTokens.press.pressedOpacity,
+    spring: toolMotionTokens.press.spring,
+  }
+}
+
+export interface ToolLiveEffectConfig {
+  shimmer: boolean
+  beaconPulse: boolean
+  morphOnSettle: boolean
+}
+
+/**
+ * Continuous active indicators (luminous shimmer sweep and breathing beacon)
+ * run only while `state === 'running'` and reduced motion is off.
+ */
+export function resolveToolLiveEffect(
+  state: ToolLifecycleState,
+  reduceMotion: boolean,
+): ToolLiveEffectConfig {
+  if (reduceMotion) {
+    return { shimmer: false, beaconPulse: false, morphOnSettle: false }
+  }
+  if (state === 'running') {
+    return { shimmer: true, beaconPulse: true, morphOnSettle: false }
+  }
+  return { shimmer: false, beaconPulse: false, morphOnSettle: true }
+}
+
+/**
+ * Only animate a status-glyph morph when a live tool call settles from
+ * `running` into `finished` or `failed`, avoiding pop-in noise on initial mount
+ * or historical transcript renders.
+ */
+export function shouldAnimateStatusTransition(
+  prevState: ToolLifecycleState | undefined,
+  nextState: ToolLifecycleState,
+  reduceMotion: boolean,
+): boolean {
+  if (reduceMotion) return false
+  return prevState === 'running' && (nextState === 'finished' || nextState === 'failed')
+}
+

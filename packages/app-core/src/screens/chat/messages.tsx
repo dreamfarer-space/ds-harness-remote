@@ -19,7 +19,17 @@ import {
 } from 'react-native'
 import { Alert } from '../../ui/alert'
 import * as Clipboard from 'expo-clipboard'
-import { triggerLightHaptic } from '../../ui/haptics'
+import { triggerLightHaptic, triggerSelectionHaptic } from '../../ui/haptics'
+import { useReduceMotion } from '../../ui/use-reduce-motion'
+import {
+  ToolDisclosureBody,
+  ToolDisclosureChevron,
+  ToolInteractivePressable,
+  ToolLiveBeacon,
+  ToolLiveLabel,
+  ToolLiveShimmer,
+  ToolStatusGlyph,
+} from './tool-call-effects'
 import { tabularNumsStyle } from '../../ui/platform-style'
 import Svg, { Path } from 'react-native-svg'
 import { parseHandoffMessage, type ParsedHandoffMessage } from '../../lib/handoff-context'
@@ -582,6 +592,7 @@ export const ChatActivityGroup = memo(function ChatActivityGroup({ items, closed
 }) {
   const { colors } = useTheme()
   const styles = useThemedStyles(createStyles)
+  const reduceMotion = useReduceMotion()
   const { height } = useWindowDimensions()
   const [open, setOpen] = useState(false)
   const body = useRef<ScrollView>(null)
@@ -615,23 +626,51 @@ export const ChatActivityGroup = memo(function ChatActivityGroup({ items, closed
         : primary === 'plan' ? ListTree : tools.length > 0 ? Wrench : Sparkles
   const detail = latestTool !== undefined ? processDetail(latestTool)
     : runningReasoning && runningReasoning.kind === 'message' ? compactActivityText(runningReasoning.reasoning)?.slice(-160) : undefined
+  const latestStatus: 'running' | 'finished' | 'failed' = latestTool === undefined || (!closed && latestTool.state === 'running')
+    ? 'running'
+    : latestTool.state === 'failed'
+      ? 'failed'
+      : 'finished'
   return <View style={styles.activityGroup}>
-    <Pressable accessibilityRole="button" accessibilityLabel={detail === undefined ? label : `${label} · ${detail}`}
-      accessibilityState={{ expanded, disabled: pending }} disabled={pending}
-      onPress={() => setOpen(value => !value)}
+    <ToolInteractivePressable
+      accessibilityRole="button"
+      accessibilityLabel={detail === undefined ? label : `${label} · ${detail}`}
+      accessibilityState={{ expanded, disabled: pending }}
+      disabled={pending}
+      reduceMotion={reduceMotion}
+      onPress={() => {
+        triggerSelectionHaptic()
+        setOpen(value => !value)
+      }}
       hitSlop={{ top: 7, bottom: 7 }}
-      style={({ pressed }) => [styles.processHeader, dense && { minHeight: 32 }, pressed && styles.reasoningHeaderPressed]}>
-      <View style={styles.processIcon}><ActivityIcon size={15} color={running ? colors.ink : colors.muted} /></View>
-      <Text style={styles.processLabel} numberOfLines={1} ellipsizeMode="clip">{label}</Text>
-      {!pending && (expanded ? <ChevronUp size={16} color={colors.muted} /> : <ChevronDown size={16} color={colors.muted} />)}
-    </Pressable>
+      style={[
+        styles.processHeader,
+        dense && { minHeight: 32 },
+        running && styles.processHeaderActive,
+        expanded && !running && styles.processHeaderExpanded,
+      ]}
+      pressedStyle={styles.reasoningHeaderPressed}
+    >
+      <ToolLiveShimmer active={running} reduceMotion={reduceMotion} colors={colors} />
+      <View style={[styles.processIcon, running && styles.processIconActive]}>
+        <ActivityIcon size={14} color={running ? colors.primary : completedSummary ? colors.success : colors.muted} />
+      </View>
+      <ToolLiveLabel active={running} reduceMotion={reduceMotion} style={styles.processLabelWrap}>
+        <Text style={[styles.processLabel, running && styles.processLabelActive]} numberOfLines={1} ellipsizeMode="clip">{label}</Text>
+      </ToolLiveLabel>
+      {running && <ToolLiveBeacon color={colors.primary} reduceMotion={reduceMotion} size={14} />}
+      {!pending && <ToolDisclosureChevron expanded={expanded} reduceMotion={reduceMotion} color={colors.muted} variant="down" />}
+    </ToolInteractivePressable>
     {(latestTool !== undefined || running) && !expanded && <View style={styles.processCurrent} accessibilityLiveRegion="polite">
-      {latestTool === undefined || (!closed && latestTool.state === 'running')
-        ? <ReplyStatusDots />
-        : latestTool.state === 'failed' ? <X size={13} color={colors.danger} /> : <CircleCheck size={13} color={colors.muted} />}
-      <Text style={styles.processCurrentText} numberOfLines={2}>{latestTool ? toolDisplayName(latestTool) : labels.thinking.running}{detail ? ` · ${detail}` : ''}</Text>
+      <View style={[styles.processCurrentRail, latestStatus === 'running' && styles.processCurrentRailActive]} />
+      <ToolStatusGlyph state={latestStatus} colors={colors} reduceMotion={reduceMotion} size={15} mutedFinished />
+      <ToolLiveLabel active={latestStatus === 'running'} reduceMotion={reduceMotion} style={styles.processLabelWrap}>
+        <Text style={[styles.processCurrentText, latestStatus === 'running' && styles.processCurrentTextActive]} numberOfLines={2}>
+          {latestTool ? toolDisplayName(latestTool) : labels.thinking.running}{detail ? ` · ${detail}` : ''}
+        </Text>
+      </ToolLiveLabel>
     </View>}
-    {expanded && <View style={[styles.processScroll, running && styles.processScrollActive]}>
+    {expanded && <ToolDisclosureBody reduceMotion={reduceMotion} style={[styles.processScroll, running && styles.processScrollActive]}>
       {scrollItems.length > 0 && <ScrollView ref={body} style={{ maxHeight: Math.min(400, height / 2) }} nestedScrollEnabled
         keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
         onLayout={() => { if (running || pending) body.current?.scrollToEnd({ animated: false }) }}
@@ -645,7 +684,7 @@ export const ChatActivityGroup = memo(function ChatActivityGroup({ items, closed
           for the user keeps its full height and never puts its submit button on
           a scroll edge. */}
       {waiting.map(item => <ChatItemView key={item.id} item={item} compact={false} busyAction={busyAction} onApproval={onApproval} onQuestion={onQuestion} />)}
-    </View>}
+    </ToolDisclosureBody>}
   </View>
 })
 
@@ -1096,6 +1135,7 @@ function MessageBubble({ item, compact, showActions = true, turnUsage, artifacts
 function ReasoningDisclosure({ item }: { item: ChatMessage }) {
   const { colors } = useTheme()
   const styles = useThemedStyles(createStyles)
+  const reduceMotion = useReduceMotion()
   const [expanded, setExpanded] = useState(false)
   const active = item.streamingPhase === 'reasoning'
   const label = active ? zhCN.chat.reasoningActive : zhCN.chat.reasoning
@@ -1103,25 +1143,40 @@ function ReasoningDisclosure({ item }: { item: ChatMessage }) {
   const actionLabel = expanded ? zhCN.chat.reasoningCollapse : zhCN.chat.reasoningExpand
   return (
     <View style={styles.reasoningCard}>
-      <Pressable
+      <ToolInteractivePressable
         accessibilityRole="button"
         accessibilityLabel={`${actionLabel}。${preview}`}
         accessibilityState={{ expanded }}
         hitSlop={{ top: 7, bottom: 7 }}
-        onPress={() => setExpanded(value => !value)}
-        style={({ pressed }) => [styles.reasoningHeader, pressed && styles.reasoningHeaderPressed]}
+        reduceMotion={reduceMotion}
+        onPress={() => {
+          triggerSelectionHaptic()
+          setExpanded(value => !value)
+        }}
+        style={[
+          styles.reasoningHeader,
+          active && styles.reasoningHeaderActive,
+          expanded && !active && styles.reasoningHeaderExpanded,
+        ]}
+        pressedStyle={styles.reasoningHeaderPressed}
       >
-        <View style={styles.processIcon}>
-          <Sparkles size={15} color={active ? colors.ink : colors.muted} />
+        <ToolLiveShimmer active={active} reduceMotion={reduceMotion} colors={colors} />
+        <View style={[styles.processIcon, active && styles.processIconActive]}>
+          <Sparkles size={14} color={active ? colors.primary : colors.muted} />
         </View>
-        <Text style={[styles.reasoningLabel, active && styles.reasoningLabelActive]}>{label}</Text>
+        <ToolLiveLabel active={active} reduceMotion={reduceMotion}>
+          <Text style={[styles.reasoningLabel, active && styles.reasoningLabelActive]}>{label}</Text>
+        </ToolLiveLabel>
         <Text style={styles.activitySeparator}>·</Text>
         <Text style={styles.reasoningPreview} numberOfLines={1}>{preview}</Text>
-        {expanded
-          ? <ChevronDown size={16} color={colors.muted} />
-          : <ChevronRight size={16} color={colors.muted} />}
-      </Pressable>
-      {expanded && <View style={styles.reasoningBody}><NativeMarkdown text={item.reasoning ?? ''} /></View>}
+        {active && <ToolLiveBeacon color={colors.primary} reduceMotion={reduceMotion} size={14} />}
+        <ToolDisclosureChevron expanded={expanded} reduceMotion={reduceMotion} color={colors.muted} variant="right" />
+      </ToolInteractivePressable>
+      {expanded && (
+        <ToolDisclosureBody reduceMotion={reduceMotion} style={styles.reasoningBody}>
+          <NativeMarkdown text={item.reasoning ?? ''} />
+        </ToolDisclosureBody>
+      )}
     </View>
   )
 }
@@ -1148,46 +1203,67 @@ function ToolRow({ item: original, compact }: { item: ToolActivity; compact: boo
   }
   const { colors } = useTheme()
   const styles = useThemedStyles(createStyles)
+  const reduceMotion = useReduceMotion()
   const [expanded, setExpanded] = useState(false)
-  const stateText = item.state === 'running' ? zhCN.status.running : item.state === 'failed' ? zhCN.chat.failed : zhCN.chat.completed
+  const running = item.state === 'running'
+  const stateText = running ? zhCN.status.running : item.state === 'failed' ? zhCN.chat.failed : zhCN.chat.completed
   const detail = processDetail(item)
   const name = toolDisplayName(item)
   const hasDetail = (item.callDetail !== undefined || item.resultDetail !== undefined || item.remoteDetail !== undefined)
+  const iconColor = running ? colors.primary : colors.muted
   return (
-    <View style={[styles.toolCard, expanded && styles.toolCardExpanded]}>
-      <Pressable
+    <View style={[styles.toolCard, running && styles.toolCardRunning, expanded && styles.toolCardExpanded]}>
+      <ToolInteractivePressable
         accessibilityRole={hasDetail ? 'button' : undefined}
         accessibilityLabel={hasDetail ? (expanded ? zhCN.chat.toolCollapse(name) : zhCN.chat.toolExpand(name)) : undefined}
         accessibilityState={hasDetail ? { expanded } : undefined}
         disabled={!hasDetail}
-        onPress={() => {if (!expanded) void loadDetail(); setExpanded(value => !value)}}
-        style={({ pressed }) => [styles.toolRow, pressed && hasDetail && styles.toolRowPressed]}
+        reduceMotion={reduceMotion}
+        onPress={() => {
+          triggerSelectionHaptic()
+          if (!expanded) void loadDetail()
+          setExpanded(value => !value)
+        }}
+        style={styles.toolRow}
+        pressedStyle={hasDetail ? styles.toolRowPressed : undefined}
       >
-        <View style={styles.toolIcon}>
+        <ToolLiveShimmer active={running} reduceMotion={reduceMotion} colors={colors} />
+        <View style={[styles.toolIcon, running && styles.toolIconRunning]}>
           {item.toolName === 'todo_write' || (item.toolKey ?? '').endsWith('todo_write') ? (
-            <IconChecklistOutline size={15} color={colors.muted} />
+            <IconChecklistOutline size={14} color={iconColor} />
           ) : /command|bash|shell|命令|终端/i.test(item.toolName) ? (
-            <Terminal size={15} color={colors.muted} />
+            <Terminal size={14} color={iconColor} />
           ) : (
-            <Code2 size={15} color={colors.muted} />
+            <Code2 size={14} color={iconColor} />
           )}
         </View>
-        <View style={styles.toolCopy}>
+        <ToolLiveLabel active={running} reduceMotion={reduceMotion} style={styles.toolCopy}>
           <Text style={styles.toolName} numberOfLines={1}>{name}</Text>
           {detail !== undefined && <Text style={styles.activitySeparator}>·</Text>}
           {detail !== undefined && <Text style={styles.toolSummary} numberOfLines={1}>{detail}</Text>}
+        </ToolLiveLabel>
+        <View style={styles.toolStateGroup}>
+          {item.state === 'failed' ? (
+            <View style={styles.toolFailedPill}>
+              <Text style={styles.toolFailed}>{stateText}</Text>
+            </View>
+          ) : (
+            <ToolStatusGlyph
+              state={item.state}
+              colors={colors}
+              reduceMotion={reduceMotion}
+              size={15}
+              mutedFinished={compact}
+            />
+          )}
+          {hasDetail && (
+            <ToolDisclosureChevron expanded={expanded} reduceMotion={reduceMotion} color={colors.muted} variant="right" />
+          )}
         </View>
-        {item.state === 'running' && (
-          <ActivityIndicator size="small" color={colors.muted} style={{ transform: [{ scale: 0.7 }] }} />
-        )}
-        {item.state === 'failed' && <Text style={styles.toolFailed}>{stateText}</Text>}
-        {hasDetail && (expanded
-          ? <ChevronDown size={16} color={colors.muted} />
-          : <ChevronRight size={16} color={colors.muted} />)}
-      </Pressable>
+      </ToolInteractivePressable>
       {item.images !== undefined && item.images.length > 0 && <ChatImages images={item.images} tool />}
       {expanded && hasDetail && (
-        <View style={styles.toolDetails}>
+        <ToolDisclosureBody reduceMotion={reduceMotion} style={styles.toolDetails}>
           {loadingDetail && <Text style={styles.toolDetailLabel}>{zhCN.comfort.toolLoading}</Text>}
           {detailError !== undefined && (
             <Pressable accessibilityRole="button" style={styles.toolDetailRetry} onPress={() => void loadDetail()}>
@@ -1198,7 +1274,7 @@ function ToolRow({ item: original, compact }: { item: ToolActivity; compact: boo
           )}
           {item.callDetail !== undefined && <ToolDetailView label={zhCN.chat.toolCall} detail={item.callDetail} />}
           {item.resultDetail !== undefined && <ToolDetailView label={zhCN.chat.toolResult} detail={item.resultDetail} />}
-        </View>
+        </ToolDisclosureBody>
       )}
     </View>
   )
