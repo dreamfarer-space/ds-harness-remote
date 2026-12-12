@@ -22,13 +22,12 @@ import * as Clipboard from 'expo-clipboard'
 import { triggerLightHaptic, triggerSelectionHaptic } from '../../ui/haptics'
 import { useReduceMotion } from '../../ui/use-reduce-motion'
 import {
+  ReasoningPulseIcon,
   ToolDisclosureBody,
   ToolDisclosureChevron,
   ToolInteractivePressable,
-  ToolLiveBeacon,
+  ToolLeadingGlyph,
   ToolLiveLabel,
-  ToolLiveShimmer,
-  ToolStatusGlyph,
 } from './tool-call-effects'
 import { tabularNumsStyle } from '../../ui/platform-style'
 import Svg, { Path } from 'react-native-svg'
@@ -646,24 +645,30 @@ export const ChatActivityGroup = memo(function ChatActivityGroup({ items, closed
       style={[
         styles.processHeader,
         dense && { minHeight: 32 },
-        running && styles.processHeaderActive,
-        expanded && !running && styles.processHeaderExpanded,
       ]}
       pressedStyle={styles.reasoningHeaderPressed}
     >
-      <ToolLiveShimmer active={running} reduceMotion={reduceMotion} colors={colors} />
-      <View style={[styles.processIcon, running && styles.processIconActive]}>
-        <ActivityIcon size={14} color={running ? colors.primary : completedSummary ? colors.success : colors.muted} />
-      </View>
+      <ToolLeadingGlyph
+        state={running ? 'running' : 'finished'}
+        colors={colors}
+        reduceMotion={reduceMotion}
+        size={16}
+        settledIcon={<ActivityIcon size={14.5} color={colors.muted} strokeWidth={1.8} />}
+      />
       <ToolLiveLabel active={running} reduceMotion={reduceMotion} style={styles.processLabelWrap}>
         <Text style={[styles.processLabel, running && styles.processLabelActive]} numberOfLines={1} ellipsizeMode="clip">{label}</Text>
       </ToolLiveLabel>
-      {running && <ToolLiveBeacon color={colors.primary} reduceMotion={reduceMotion} size={14} />}
-      {!pending && <ToolDisclosureChevron expanded={expanded} reduceMotion={reduceMotion} color={colors.muted} variant="down" />}
+      {!pending && <ToolDisclosureChevron expanded={expanded} reduceMotion={reduceMotion} color={colors.subtle} size={14} variant="down" />}
     </ToolInteractivePressable>
     {(latestTool !== undefined || running) && !expanded && <View style={styles.processCurrent} accessibilityLiveRegion="polite">
       <View style={[styles.processCurrentRail, latestStatus === 'running' && styles.processCurrentRailActive]} />
-      <ToolStatusGlyph state={latestStatus} colors={colors} reduceMotion={reduceMotion} size={15} mutedFinished />
+      <ToolLeadingGlyph
+        state={latestStatus}
+        colors={colors}
+        reduceMotion={reduceMotion}
+        size={14}
+        settledIcon={<Check size={13} color={colors.muted} strokeWidth={2} />}
+      />
       <ToolLiveLabel active={latestStatus === 'running'} reduceMotion={reduceMotion} style={styles.processLabelWrap}>
         <Text style={[styles.processCurrentText, latestStatus === 'running' && styles.processCurrentTextActive]} numberOfLines={2}>
           {latestTool ? toolDisplayName(latestTool) : labels.thinking.running}{detail ? ` · ${detail}` : ''}
@@ -1153,24 +1158,16 @@ function ReasoningDisclosure({ item }: { item: ChatMessage }) {
           triggerSelectionHaptic()
           setExpanded(value => !value)
         }}
-        style={[
-          styles.reasoningHeader,
-          active && styles.reasoningHeaderActive,
-          expanded && !active && styles.reasoningHeaderExpanded,
-        ]}
+        style={styles.reasoningHeader}
         pressedStyle={styles.reasoningHeaderPressed}
       >
-        <ToolLiveShimmer active={active} reduceMotion={reduceMotion} colors={colors} />
-        <View style={[styles.processIcon, active && styles.processIconActive]}>
-          <Sparkles size={14} color={active ? colors.primary : colors.muted} />
-        </View>
+        <ReasoningPulseIcon active={active} colors={colors} reduceMotion={reduceMotion} size={14.5} />
         <ToolLiveLabel active={active} reduceMotion={reduceMotion}>
           <Text style={[styles.reasoningLabel, active && styles.reasoningLabelActive]}>{label}</Text>
         </ToolLiveLabel>
         <Text style={styles.activitySeparator}>·</Text>
         <Text style={styles.reasoningPreview} numberOfLines={1}>{preview}</Text>
-        {active && <ToolLiveBeacon color={colors.primary} reduceMotion={reduceMotion} size={14} />}
-        <ToolDisclosureChevron expanded={expanded} reduceMotion={reduceMotion} color={colors.muted} variant="right" />
+        <ToolDisclosureChevron expanded={expanded} reduceMotion={reduceMotion} color={colors.subtle} size={14} variant="right" />
       </ToolInteractivePressable>
       {expanded && (
         <ToolDisclosureBody reduceMotion={reduceMotion} style={styles.reasoningBody}>
@@ -1181,7 +1178,7 @@ function ReasoningDisclosure({ item }: { item: ChatMessage }) {
   )
 }
 
-function ToolRow({ item: original, compact }: { item: ToolActivity; compact: boolean }) {
+function ToolRow({ item: original }: { item: ToolActivity; compact: boolean }) {
   const [loaded, setLoaded] = useState<ToolActivity>()
   const [loadingDetail, setLoadingDetail] = useState(false)
   const [detailError, setDetailError] = useState<string>()
@@ -1210,9 +1207,22 @@ function ToolRow({ item: original, compact }: { item: ToolActivity; compact: boo
   const detail = processDetail(item)
   const name = toolDisplayName(item)
   const hasDetail = (item.callDetail !== undefined || item.resultDetail !== undefined || item.remoteDetail !== undefined)
-  const iconColor = running ? colors.primary : colors.muted
+  const activity = toolActivity(item)
+  const settledIcon = item.toolName === 'todo_write' || (item.toolKey ?? '').endsWith('todo_write') ? (
+    <IconChecklistOutline size={14} color={colors.muted} />
+  ) : activity === 'commands' || activity === 'code' || /command|bash|shell|命令|终端/i.test(item.toolName) ? (
+    <Terminal size={14} color={colors.muted} strokeWidth={1.8} />
+  ) : activity === 'read' || activity === 'search' || activity === 'readImage' ? (
+    <FileSearch size={14} color={colors.muted} strokeWidth={1.8} />
+  ) : activity === 'edit' || activity === 'write' ? (
+    <FilePenLine size={14} color={colors.muted} strokeWidth={1.8} />
+  ) : activity === 'plan' ? (
+    <ListTree size={14} color={colors.muted} strokeWidth={1.8} />
+  ) : (
+    <Code2 size={14} color={colors.muted} strokeWidth={1.8} />
+  )
   return (
-    <View style={[styles.toolCard, running && styles.toolCardRunning, expanded && styles.toolCardExpanded]}>
+    <View style={[styles.toolCard, expanded && styles.toolCardExpanded]}>
       <ToolInteractivePressable
         accessibilityRole={hasDetail ? 'button' : undefined}
         accessibilityLabel={hasDetail ? (expanded ? zhCN.chat.toolCollapse(name) : zhCN.chat.toolExpand(name)) : undefined}
@@ -1227,37 +1237,22 @@ function ToolRow({ item: original, compact }: { item: ToolActivity; compact: boo
         style={styles.toolRow}
         pressedStyle={hasDetail ? styles.toolRowPressed : undefined}
       >
-        <ToolLiveShimmer active={running} reduceMotion={reduceMotion} colors={colors} />
-        <View style={[styles.toolIcon, running && styles.toolIconRunning]}>
-          {item.toolName === 'todo_write' || (item.toolKey ?? '').endsWith('todo_write') ? (
-            <IconChecklistOutline size={14} color={iconColor} />
-          ) : /command|bash|shell|命令|终端/i.test(item.toolName) ? (
-            <Terminal size={14} color={iconColor} />
-          ) : (
-            <Code2 size={14} color={iconColor} />
-          )}
-        </View>
+        <ToolLeadingGlyph
+          state={item.state}
+          colors={colors}
+          reduceMotion={reduceMotion}
+          size={15}
+          settledIcon={settledIcon}
+        />
         <ToolLiveLabel active={running} reduceMotion={reduceMotion} style={styles.toolCopy}>
           <Text style={styles.toolName} numberOfLines={1}>{name}</Text>
           {detail !== undefined && <Text style={styles.activitySeparator}>·</Text>}
           {detail !== undefined && <Text style={styles.toolSummary} numberOfLines={1}>{detail}</Text>}
         </ToolLiveLabel>
         <View style={styles.toolStateGroup}>
-          {item.state === 'failed' ? (
-            <View style={styles.toolFailedPill}>
-              <Text style={styles.toolFailed}>{stateText}</Text>
-            </View>
-          ) : (
-            <ToolStatusGlyph
-              state={item.state}
-              colors={colors}
-              reduceMotion={reduceMotion}
-              size={15}
-              mutedFinished={compact}
-            />
-          )}
+          {item.state === 'failed' && <Text style={styles.toolFailed}>{stateText}</Text>}
           {hasDetail && (
-            <ToolDisclosureChevron expanded={expanded} reduceMotion={reduceMotion} color={colors.muted} variant="right" />
+            <ToolDisclosureChevron expanded={expanded} reduceMotion={reduceMotion} color={colors.subtle} size={14} variant="right" />
           )}
         </View>
       </ToolInteractivePressable>

@@ -211,28 +211,27 @@ export type ToolLifecycleState = 'running' | 'finished' | 'failed'
  */
 export const toolMotionTokens = {
   disclosure: {
-    duration: 210,
-    translateY: -4,
-    spring: { bounciness: 2, speed: 18 },
+    duration: 180,
+    translateY: -3,
+    spring: { bounciness: 0, speed: 20 },
   },
   press: {
-    pressedScale: 0.985,
-    pressedOpacity: 0.92,
-    reducedPressedOpacity: 0.82,
-    spring: { bounciness: 0, speed: 24 },
+    pressedScale: 0.992,
+    pressedOpacity: 0.86,
+    reducedPressedOpacity: 0.78,
+    spring: { bounciness: 0, speed: 28 },
   },
-  shimmer: {
-    duration: 1650,
-    pauseMs: 450,
+  orbital: {
+    duration: 850,
   },
-  beacon: {
-    duration: 1400,
-    maxScale: 2.05,
+  labelPulse: {
+    duration: 900,
+    minOpacity: 0.56,
   },
   statusMorph: {
-    fromScale: 0.72,
-    fromOpacity: 0.35,
-    spring: { bounciness: 5, speed: 18 },
+    fromScale: 0.78,
+    fromOpacity: 0.3,
+    spring: { bounciness: 3, speed: 22 },
   },
 } as const
 
@@ -285,26 +284,26 @@ export function resolveToolPressMotion(reduceMotion: boolean): ToolPressMotionCo
 }
 
 export interface ToolLiveEffectConfig {
-  shimmer: boolean
-  beaconPulse: boolean
+  spinIcon: boolean
+  labelPulse: boolean
   morphOnSettle: boolean
 }
 
 /**
- * Continuous active indicators (luminous shimmer sweep and breathing beacon)
- * run only while `state === 'running'` and reduced motion is off.
+ * Continuous active indicators (leading orbital icon rotation and subtle label
+ * breathing) run only while `state === 'running'` and reduced motion is off.
  */
 export function resolveToolLiveEffect(
   state: ToolLifecycleState,
   reduceMotion: boolean,
 ): ToolLiveEffectConfig {
   if (reduceMotion) {
-    return { shimmer: false, beaconPulse: false, morphOnSettle: false }
+    return { spinIcon: false, labelPulse: false, morphOnSettle: false }
   }
   if (state === 'running') {
-    return { shimmer: true, beaconPulse: true, morphOnSettle: false }
+    return { spinIcon: true, labelPulse: true, morphOnSettle: false }
   }
-  return { shimmer: false, beaconPulse: false, morphOnSettle: true }
+  return { spinIcon: false, labelPulse: false, morphOnSettle: true }
 }
 
 /**

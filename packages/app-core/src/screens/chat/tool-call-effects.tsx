@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useRef, type ReactNode } from 'react'
 import {
   Animated,
   Easing,
@@ -8,12 +8,11 @@ import {
   type AccessibilityRole,
   type AccessibilityState,
   type Insets,
-  type LayoutChangeEvent,
   type StyleProp,
   type ViewStyle,
 } from 'react-native'
-import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg'
-import { ChevronDown, ChevronRight, CircleCheck, X } from 'lucide-react-native'
+import Svg, { Circle, Path } from 'react-native-svg'
+import { ChevronDown, ChevronRight, Sparkles, X } from 'lucide-react-native'
 import {
   easingCurve,
   resolveToolDisclosureMotion,
@@ -26,8 +25,8 @@ import {
 import { hexToRgba, isDarkHex, type ThemeColors } from '../../ui/theme'
 
 /**
- * Spring-damped pressable for interactive tool-call headers and disclosure pills.
- * Preserves layout geometry and degrades to a crisp opacity press under reduced motion.
+ * Critically damped Apple-style pressable for tool-call and reasoning rows.
+ * Preserves layout geometry and degrades to clean opacity press under reduced motion.
  */
 export const ToolInteractivePressable = memo(function ToolInteractivePressable({
   children,
@@ -77,7 +76,7 @@ export const ToolInteractivePressable = memo(function ToolInteractivePressable({
       }),
       Animated.timing(opacity, {
         toValue: pressMotion.pressedOpacity,
-        duration: 70,
+        duration: 60,
         easing: Easing.out(Easing.quad),
         useNativeDriver: true,
         isInteraction: false,
@@ -97,7 +96,7 @@ export const ToolInteractivePressable = memo(function ToolInteractivePressable({
       }),
       Animated.timing(opacity, {
         toValue: 1,
-        duration: 120,
+        duration: 110,
         easing: Easing.out(Easing.quad),
         useNativeDriver: true,
         isInteraction: false,
@@ -130,14 +129,13 @@ export const ToolInteractivePressable = memo(function ToolInteractivePressable({
 })
 
 /**
- * Spring-rotated chevron indicator for accordion disclosures.
- * Uses a single icon with native-driver rotation instead of abrupt icon swaps.
+ * Critically damped spring-rotated chevron for accordion disclosures.
  */
 export const ToolDisclosureChevron = memo(function ToolDisclosureChevron({
   expanded,
   reduceMotion,
   color,
-  size = 16,
+  size = 14,
   variant = 'right',
 }: {
   expanded: boolean
@@ -178,15 +176,14 @@ export const ToolDisclosureChevron = memo(function ToolDisclosureChevron({
       importantForAccessibility="no-hide-descendants"
     >
       {variant === 'down'
-        ? <ChevronDown size={size} color={color} />
-        : <ChevronRight size={size} color={color} />}
+        ? <ChevronDown size={size} color={color} strokeWidth={1.9} />
+        : <ChevronRight size={size} color={color} strokeWidth={1.9} />}
     </Animated.View>
   )
 })
 
 /**
- * Smooth reveal wrapper for expanded tool-call timelines and detail panes.
- * Uses native-driver opacity + gentle vertical slide so it never disrupts chat scrolling.
+ * Crisp fade + subtle vertical settle for expanded tool-call timelines and detail panes.
  */
 export const ToolDisclosureBody = memo(function ToolDisclosureBody({
   children,
@@ -237,200 +234,99 @@ export const ToolDisclosureBody = memo(function ToolDisclosureBody({
 })
 
 /**
- * Subtle luminous shimmer sheen sweeping across active tool-call headers/pills.
- * Automatically disabled when idle or when reduced motion is enabled.
+ * Linear / Apple-style precision orbital spinner shown before every active tool use.
+ * Uses a hairline neutral track ring and a crisp rotating rounded arc (monochrome ink),
+ * degrading to a calm static ring + center dot under reduced motion.
  */
-export const ToolLiveShimmer = memo(function ToolLiveShimmer({
-  active,
-  reduceMotion,
-  colors,
-}: {
-  active: boolean
-  reduceMotion: boolean
-  colors: ThemeColors
-}) {
-  const effect = resolveToolLiveEffect(active ? 'running' : 'finished', reduceMotion)
-  const [width, setWidth] = useState(240)
-  const progress = useRef(new Animated.Value(0)).current
-  const rawId = useId()
-  const gradientId = `toolShimmer${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`
-
-  useEffect(() => {
-    if (!effect.shimmer) {
-      progress.setValue(0)
-      return
-    }
-    progress.setValue(0)
-    const anim = Animated.loop(
-      Animated.sequence([
-        Animated.timing(progress, {
-          toValue: 1,
-          duration: toolMotionTokens.shimmer.duration,
-          easing: Easing.inOut(Easing.quad),
-          useNativeDriver: true,
-          isInteraction: false,
-        }),
-        Animated.delay(toolMotionTokens.shimmer.pauseMs),
-      ]),
-    )
-    anim.start()
-    return () => anim.stop()
-  }, [effect.shimmer, progress])
-
-  const handleLayout = useCallback((event: LayoutChangeEvent) => {
-    const nextWidth = Math.round(event.nativeEvent.layout.width)
-    if (nextWidth > 0 && Math.abs(nextWidth - width) > 8) {
-      setWidth(nextWidth)
-    }
-  }, [width])
-
-  if (!effect.shimmer) return null
-
-  const dark = isDarkHex(colors.background)
-  const bandWidth = Math.max(96, Math.round(width * 0.46))
-  const translateX = progress.interpolate({
-    inputRange: [0, 1],
-    outputRange: [-bandWidth, width + 12],
-  })
-  const peakColor = dark ? colors.primary : colors.primary
-  const peakOpacity = dark ? 0.16 : 0.11
-  const midOpacity = dark ? 0.06 : 0.04
-
-  return (
-    <View
-      pointerEvents="none"
-      onLayout={handleLayout}
-      style={localStyles.shimmerClip}
-      importantForAccessibility="no-hide-descendants"
-    >
-      <Animated.View
-        style={[
-          localStyles.shimmerBand,
-          { width: bandWidth, transform: [{ translateX }] },
-        ]}
-      >
-        <Svg width="100%" height="100%" preserveAspectRatio="none">
-          <Defs>
-            <LinearGradient id={gradientId} x1="0%" y1="0%" x2="100%" y2="0%">
-              <Stop offset="0%" stopColor={peakColor} stopOpacity={0} />
-              <Stop offset="32%" stopColor={peakColor} stopOpacity={midOpacity} />
-              <Stop offset="50%" stopColor={peakColor} stopOpacity={peakOpacity} />
-              <Stop offset="68%" stopColor={peakColor} stopOpacity={midOpacity} />
-              <Stop offset="100%" stopColor={peakColor} stopOpacity={0} />
-            </LinearGradient>
-          </Defs>
-          <Rect x="0" y="0" width="100%" height="100%" fill={`url(#${gradientId})`} />
-        </Svg>
-      </Animated.View>
-    </View>
-  )
-})
-
-/**
- * Gentle breathing live status beacon (expanding translucent halo + solid core dot).
- * Renders a calm static beacon when reduced motion is enabled.
- */
-export const ToolLiveBeacon = memo(function ToolLiveBeacon({
+export const ToolOrbitalSpinner = memo(function ToolOrbitalSpinner({
   color,
+  dark,
   reduceMotion,
-  size = 14,
+  size = 15,
 }: {
   color: string
+  dark: boolean
   reduceMotion: boolean
   size?: number
 }) {
-  const pulse = useRef(new Animated.Value(0)).current
+  const rotation = useRef(new Animated.Value(0)).current
   const effect = resolveToolLiveEffect('running', reduceMotion)
 
   useEffect(() => {
-    if (!effect.beaconPulse) {
-      pulse.setValue(0)
+    if (!effect.spinIcon) {
+      rotation.setValue(0)
       return
     }
-    pulse.setValue(0)
+    rotation.setValue(0)
     const anim = Animated.loop(
-      Animated.timing(pulse, {
+      Animated.timing(rotation, {
         toValue: 1,
-        duration: toolMotionTokens.beacon.duration,
-        easing: Easing.out(Easing.quad),
+        duration: toolMotionTokens.orbital.duration,
+        easing: Easing.linear,
         useNativeDriver: true,
         isInteraction: false,
       }),
     )
     anim.start()
     return () => anim.stop()
-  }, [effect.beaconPulse, pulse])
+  }, [effect.spinIcon, rotation])
 
-  const coreSize = Math.max(6, Math.round(size * 0.44))
-  const haloScale = pulse.interpolate({
+  const rotate = rotation.interpolate({
     inputRange: [0, 1],
-    outputRange: [1, toolMotionTokens.beacon.maxScale],
+    outputRange: ['0deg', '360deg'],
   })
-  const haloOpacity = pulse.interpolate({
-    inputRange: [0, 0.35, 1],
-    outputRange: [0.42, 0.22, 0],
-  })
+  const trackColor = hexToRgba(color, dark ? 0.18 : 0.14)
+
+  if (!effect.spinIcon) {
+    return (
+      <View
+        style={[localStyles.iconBox, { width: size, height: size }]}
+        importantForAccessibility="no-hide-descendants"
+      >
+        <Svg width={size} height={size} viewBox="0 0 16 16">
+          <Circle cx="8" cy="8" r="5.75" stroke={trackColor} strokeWidth="1.5" fill="none" />
+          <Circle cx="8" cy="8" r="2" fill={color} />
+        </Svg>
+      </View>
+    )
+  }
 
   return (
-    <View
-      style={[localStyles.beaconBox, { width: size, height: size }]}
+    <Animated.View
+      style={[localStyles.iconBox, { width: size, height: size, transform: [{ rotate }] }]}
       importantForAccessibility="no-hide-descendants"
     >
-      {effect.beaconPulse ? (
-        <Animated.View
-          style={[
-            localStyles.beaconHalo,
-            {
-              width: coreSize,
-              height: coreSize,
-              borderRadius: coreSize / 2,
-              backgroundColor: color,
-              opacity: haloOpacity,
-              transform: [{ scale: haloScale }],
-            },
-          ]}
+      <Svg width={size} height={size} viewBox="0 0 16 16">
+        <Circle cx="8" cy="8" r="5.75" stroke={trackColor} strokeWidth="1.5" fill="none" />
+        <Path
+          d="M 8 2.25 A 5.75 5.75 0 0 1 13.75 8"
+          stroke={color}
+          strokeWidth="1.75"
+          strokeLinecap="round"
+          fill="none"
         />
-      ) : (
-        <View
-          style={[
-            localStyles.beaconHalo,
-            {
-              width: coreSize + 4,
-              height: coreSize + 4,
-              borderRadius: (coreSize + 4) / 2,
-              backgroundColor: hexToRgba(color, 0.22),
-            },
-          ]}
-        />
-      )}
-      <View
-        style={{
-          width: coreSize,
-          height: coreSize,
-          borderRadius: coreSize / 2,
-          backgroundColor: color,
-        }}
-      />
-    </View>
+      </Svg>
+    </Animated.View>
   )
 })
 
 /**
- * Fixed-size tool status glyph that smoothly morphs with a crisp spring settle
- * when transitioning live from `running` to `finished` or `failed`.
+ * Unified leading icon placed directly before every tool use.
+ * Renders the animated Linear/Apple orbital spinner while running, then smoothly
+ * morphs into the monochrome semantic tool icon (or danger X on failure) when settled.
  */
-export const ToolStatusGlyph = memo(function ToolStatusGlyph({
+export const ToolLeadingGlyph = memo(function ToolLeadingGlyph({
   state,
   colors,
   reduceMotion,
-  size = 16,
-  mutedFinished = false,
+  size = 15,
+  settledIcon,
 }: {
   state: ToolLifecycleState
   colors: ThemeColors
   reduceMotion: boolean
   size?: number
-  mutedFinished?: boolean
+  settledIcon: ReactNode
 }) {
   const prevStateRef = useRef<ToolLifecycleState | undefined>(undefined)
   const scale = useRef(new Animated.Value(1)).current
@@ -456,7 +352,7 @@ export const ToolStatusGlyph = memo(function ToolStatusGlyph({
       }),
       Animated.timing(opacity, {
         toValue: 1,
-        duration: 180,
+        duration: 160,
         easing: Easing.out(Easing.quad),
         useNativeDriver: true,
         isInteraction: false,
@@ -466,29 +362,98 @@ export const ToolStatusGlyph = memo(function ToolStatusGlyph({
     return () => anim.stop()
   }, [opacity, reduceMotion, scale, state])
 
-  const iconSize = Math.max(13, size - 2)
+  const dark = isDarkHex(colors.background)
+  const failedSize = Math.max(13, size - 1)
 
   return (
     <Animated.View
       style={[
-        localStyles.statusGlyphBox,
+        localStyles.iconBox,
         { width: size, height: size, opacity, transform: [{ scale }] },
       ]}
       importantForAccessibility="no-hide-descendants"
     >
       {state === 'running' ? (
-        <ToolLiveBeacon color={colors.primary} reduceMotion={reduceMotion} size={size} />
+        <ToolOrbitalSpinner color={colors.ink} dark={dark} reduceMotion={reduceMotion} size={size} />
       ) : state === 'failed' ? (
-        <X size={iconSize} color={colors.danger} strokeWidth={2.2} />
+        <X size={failedSize} color={colors.danger} strokeWidth={2.1} />
       ) : (
-        <CircleCheck size={iconSize} color={mutedFinished ? colors.muted : colors.success} />
+        settledIcon
       )}
     </Animated.View>
   )
 })
 
 /**
- * Gentle breathing luminance wrapper for active tool-use labels.
+ * Subtle breathing Sparkles icon for active reasoning / thinking rows.
+ * Renders statically in muted ink once reasoning completes or under reduced motion.
+ */
+export const ReasoningPulseIcon = memo(function ReasoningPulseIcon({
+  active,
+  colors,
+  reduceMotion,
+  size = 14.5,
+}: {
+  active: boolean
+  colors: ThemeColors
+  reduceMotion: boolean
+  size?: number
+}) {
+  const pulse = useRef(new Animated.Value(0)).current
+  const effect = resolveToolLiveEffect(active ? 'running' : 'finished', reduceMotion)
+
+  useEffect(() => {
+    if (!effect.labelPulse) {
+      pulse.setValue(0)
+      return
+    }
+    const anim = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulse, {
+          toValue: 1,
+          duration: toolMotionTokens.labelPulse.duration,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: true,
+          isInteraction: false,
+        }),
+        Animated.timing(pulse, {
+          toValue: 0,
+          duration: toolMotionTokens.labelPulse.duration,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: true,
+          isInteraction: false,
+        }),
+      ]),
+    )
+    anim.start()
+    return () => anim.stop()
+  }, [effect.labelPulse, pulse])
+
+  const opacity = pulse.interpolate({
+    inputRange: [0, 1],
+    outputRange: [1, 0.52],
+  })
+  const scale = pulse.interpolate({
+    inputRange: [0, 1],
+    outputRange: [1, 0.92],
+  })
+
+  return (
+    <Animated.View
+      style={[
+        localStyles.iconBox,
+        { width: 16, height: 16 },
+        effect.labelPulse ? { opacity, transform: [{ scale }] } : undefined,
+      ]}
+      importantForAccessibility="no-hide-descendants"
+    >
+      <Sparkles size={size} color={active ? colors.ink : colors.muted} strokeWidth={1.8} />
+    </Animated.View>
+  )
+})
+
+/**
+ * Restrained Apple / Linear luminance breathing for active tool-use and thinking labels.
  * Remains static at full opacity when inactive or when reduced motion is enabled.
  */
 export const ToolLiveLabel = memo(function ToolLiveLabel({
@@ -506,22 +471,22 @@ export const ToolLiveLabel = memo(function ToolLiveLabel({
   const effect = resolveToolLiveEffect(active ? 'running' : 'finished', reduceMotion)
 
   useEffect(() => {
-    if (!effect.shimmer) {
+    if (!effect.labelPulse) {
       opacity.setValue(1)
       return
     }
     const anim = Animated.loop(
       Animated.sequence([
         Animated.timing(opacity, {
-          toValue: 0.68,
-          duration: 820,
+          toValue: toolMotionTokens.labelPulse.minOpacity,
+          duration: toolMotionTokens.labelPulse.duration,
           easing: Easing.inOut(Easing.ease),
           useNativeDriver: true,
           isInteraction: false,
         }),
         Animated.timing(opacity, {
           toValue: 1,
-          duration: 820,
+          duration: toolMotionTokens.labelPulse.duration,
           easing: Easing.inOut(Easing.ease),
           useNativeDriver: true,
           isInteraction: false,
@@ -530,10 +495,10 @@ export const ToolLiveLabel = memo(function ToolLiveLabel({
     )
     anim.start()
     return () => anim.stop()
-  }, [effect.shimmer, opacity])
+  }, [effect.labelPulse, opacity])
 
   return (
-    <Animated.View style={[style, effect.shimmer ? { opacity } : undefined]}>
+    <Animated.View style={[style, effect.labelPulse ? { opacity } : undefined]}>
       {children}
     </Animated.View>
   )
@@ -541,33 +506,12 @@ export const ToolLiveLabel = memo(function ToolLiveLabel({
 
 const localStyles = StyleSheet.create({
   chevronBox: {
-    width: 18,
-    height: 18,
+    width: 16,
+    height: 16,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  shimmerClip: {
-    position: 'absolute',
-    top: 0,
-    right: 0,
-    bottom: 0,
-    left: 0,
-    overflow: 'hidden',
-  },
-  shimmerBand: {
-    position: 'absolute',
-    top: 0,
-    bottom: 0,
-    left: 0,
-  },
-  beaconBox: {
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  beaconHalo: {
-    position: 'absolute',
-  },
-  statusGlyphBox: {
+  iconBox: {
     alignItems: 'center',
     justifyContent: 'center',
   },

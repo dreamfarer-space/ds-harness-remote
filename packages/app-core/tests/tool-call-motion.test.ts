@@ -37,46 +37,46 @@ describe('tool-call motion and reduced-motion contracts', () => {
     expect(reduced.pressedOpacity).toBeLessThan(1)
   })
 
-  it('gates continuous shimmer and beacon effects by lifecycle state and reduced motion', async () => {
+  it('gates continuous leading icon spin and label pulse effects by lifecycle state and reduced motion', async () => {
     await runScenarios([
       {
-        name: 'running state enables shimmer and beacon pulse when motion is enabled',
+        name: 'running state enables leading icon spin and label pulse when motion is enabled',
         run: () => {
           expect(resolveToolLiveEffect('running', false)).toEqual({
-            shimmer: true,
-            beaconPulse: true,
+            spinIcon: true,
+            labelPulse: true,
             morphOnSettle: false,
           })
         },
       },
       {
-        name: 'finished state disables continuous shimmer/beacon and allows settle morph',
+        name: 'finished state disables continuous icon spin/label pulse and allows settle morph',
         run: () => {
           expect(resolveToolLiveEffect('finished', false)).toEqual({
-            shimmer: false,
-            beaconPulse: false,
+            spinIcon: false,
+            labelPulse: false,
             morphOnSettle: true,
           })
         },
       },
       {
-        name: 'failed state disables continuous shimmer/beacon and allows settle morph',
+        name: 'failed state disables continuous icon spin/label pulse and allows settle morph',
         run: () => {
           expect(resolveToolLiveEffect('failed', false)).toEqual({
-            shimmer: false,
-            beaconPulse: false,
+            spinIcon: false,
+            labelPulse: false,
             morphOnSettle: true,
           })
         },
       },
       {
-        name: 'reduced motion disables shimmer, beacon pulse, and settle morph for every state',
+        name: 'reduced motion disables icon spin, label pulse, and settle morph for every state',
         run: () => {
           const states: ToolLifecycleState[] = ['running', 'finished', 'failed']
           for (const state of states) {
             expect(resolveToolLiveEffect(state, true)).toEqual({
-              shimmer: false,
-              beaconPulse: false,
+              spinIcon: false,
+              labelPulse: false,
               morphOnSettle: false,
             })
           }
