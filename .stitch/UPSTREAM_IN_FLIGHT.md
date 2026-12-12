@@ -16,30 +16,13 @@
 
 | Directory / Area | Open Upstream PRs |
 | --- | --- |
-| `.github/scripts` | #682 |
-| `.github/workflows` | #772, #682 |
-| `.oxlintrc.json` | #682 |
-| `apps/android` | #682 |
-| `apps/android/bench` | #682 |
-| `apps/android/plugins` | #682 |
-| `apps/harmony` | #810, #682 |
-| `apps/ios` | #682 |
-| `apps/ios/ios` | #682 |
-| `apps/ios/modules` | #682 |
-| `apps/ios/plugins` | #682 |
-| `apps/server` | #682 |
-| `apps/server/src` | #856, #682 |
-| `dsh-plugin.json` | #682 |
-| `examples/mock-host` | #682 |
+| `.github/workflows` | #772 |
+| `apps/harmony` | #810 |
+| `apps/server/src` | #856 |
 | `fixtures/pbt-traceability.json` | #862 |
-| `fixtures/protocol` | #682 |
-| `package.json` | #682 |
-| `packages/app-core` | #682 |
-| `packages/app-core/src/app` | #682 |
-| `packages/app-core/src/lib` | #858, #682 |
-| `packages/app-core/src/locales` | #682 |
-| `packages/app-core/src/screens` | #858, #747, #682 |
-| `packages/app-core/src/services` | #858, #856, #747, #682 |
+| `packages/app-core/src/lib` | #858 |
+| `packages/app-core/src/screens` | #858, #747 |
+| `packages/app-core/src/services` | #858, #856, #747 |
 | `packages/app-core/src/state` | #858, #747 |
 | `packages/client-core/src` | #861, #856, #770, #747 |
 | `packages/crypto/src` | #857 |
@@ -57,7 +40,7 @@
 | `scripts/pbt.mjs` | #862 |
 | `scripts/verify-install-migration.sh` | #772 |
 
-## Active Upstream Open PRs (16)
+## Active Upstream Open PRs (15)
 
 ### #901: fix(compat): 兼容 Harness 1.x 的 workspace 初始化请求
 - Author: `@Aa728848` | Branch: `fix/harness-1x-workspace-init`
@@ -119,252 +102,23 @@
 - Author: `@vccddd` | Branch: `agent/issue-739-bug`
 - Touched files: `docs/protocol.md`, `packages/app-core/src/screens/chat/use-chat-scroll.ts`, `packages/app-core/src/services/cursor.ts`, `packages/app-core/src/state/acp-backend-helpers.ts`, `packages/app-core/src/state/connection-actions.ts`, `packages/app-core/src/state/session-actions.ts`, `packages/app-core/src/state/session-event-actions.ts`, `packages/app-core/src/state/session-runtime.ts`, `packages/app-core/src/state/store-state.ts`, `packages/app-core/tests/cursor-frame.test.ts`, `packages/app-core/tests/session-recovery.test.ts`, `packages/app-core/tests/use-chat-scroll-tail.test.ts`, `packages/client-core/src/acp-client.ts`, `packages/client-core/tests/acp-client.test.ts`, `packages/plugin/src/acp/gateway.ts`, _(+11 more)_
 
-### #682: fix(plugin): 隔离普通 Node Host 原生 WebRTC 到子进程并在崩溃时回退 werift
-- Author: `@vccddd` | Branch: `agent/issue-594-bug-musl-aarch64-wrtc-peerconnection`
-- Touched files: `.github/release-notes.md`, `.github/scripts/haru_e2e.py`, `.github/workflows/ci.yml`, `.github/workflows/harmony-hap.yml`, `.github/workflows/harmony-runner-window.yml`, `.github/workflows/haru-e2e.yml`, `.github/workflows/release.yml`, `.github/workflows/repository-contracts.yml`, `.oxlintrc.json`, `AGENTS.md`, `CONTRIBUTING.md`, `CONTRIBUTING.zh.md`, `README.ja.md`, `README.md`, `README.zh.md`, _(+270 more)_
+## Hot-Zone Source Files (86)
 
-## Hot-Zone Source Files (311)
-
-- `.github/scripts/haru_e2e.py` (#682)
-- `.github/workflows/ci.yml` (#772, #682)
-- `.github/workflows/harmony-hap.yml` (#682)
-- `.github/workflows/harmony-runner-window.yml` (#682)
-- `.github/workflows/haru-e2e.yml` (#682)
-- `.github/workflows/release.yml` (#682)
-- `.github/workflows/repository-contracts.yml` (#682)
-- `.oxlintrc.json` (#682)
-- `apps/android/app.json` (#682)
-- `apps/android/bench/index.tsx` (#682)
-- `apps/android/package.json` (#682)
-- `apps/android/plugins/remote-foreground-service/RemoteForegroundServicePackage.kt` (#682)
-- `apps/android/plugins/remote-foreground-service/RemoteShareIntentModule.kt` (#682)
-- `apps/android/plugins/remote-notification-strings.cjs` (#682)
-- `apps/android/plugins/with-remote-foreground-service.js` (#682)
-- `apps/harmony/.gitignore` (#682)
-- `apps/harmony/AppScope/app.json5` (#682)
+- `.github/workflows/ci.yml` (#772)
 - `apps/harmony/entry/src/main/ets/entryability/EntryAbility.ets` (#810)
-- `apps/harmony/entry/src/main/ets/net/HarnessClient.ets` (#810, #682)
-- `apps/harmony/entry/src/main/ets/net/RelayTransport.ets` (#682)
-- `apps/harmony/entry/src/main/ets/net/RemoteGateway.ets` (#682)
-- `apps/harmony/entry/src/main/ets/net/ServerApi.ets` (#682)
-- `apps/harmony/entry/src/main/ets/net/TransportPreference.ets` (#682)
-- `apps/harmony/entry/src/main/ets/net/WebRtcFallbackBudget.ets` (#682)
-- `apps/harmony/entry/src/main/ets/pages/Index.ets` (#810, #682)
-- `apps/harmony/entry/src/main/ets/services/AppRuntime.ets` (#810, #682)
-- `apps/harmony/entry/src/main/ets/services/ConnectAttemptGuard.ets` (#682)
-- `apps/harmony/entry/src/main/ets/services/I18n.ets` (#810, #682)
-- `apps/harmony/entry/src/main/ets/services/RtcBridge.ets` (#682)
-- `apps/harmony/entry/src/main/ets/services/SecureStore.ets` (#682)
-- `apps/harmony/entry/src/main/resources/rawfile/webrtc-bridge.html` (#682)
-- `apps/harmony/entry/src/ohosTest/ets/testrunner/OpenHarmonyTestRunner.ets` (#682)
-- `apps/harmony/entry/src/ohosTest/module.json5` (#682)
-- `apps/harmony/scripts/run-ohos-test.sh` (#682)
-- `apps/ios/app.json` (#682)
-- `apps/ios/ios/DSHRemote.xcodeproj/project.pbxproj` (#682)
-- `apps/ios/ios/DSHRemote/Info.plist` (#682)
-- `apps/ios/modules/remote-native/apple/HostAttentionAttributes.swift` (#682)
-- `apps/ios/modules/remote-native/apple/RemoteHeifModule.swift` (#682)
-- `apps/ios/modules/remote-native/apple/RemoteLiveActivityModule.swift` (#682)
-- `apps/ios/modules/remote-native/expo-module.config.json` (#682)
-- `apps/ios/package.json` (#682)
-- `apps/ios/plugins/attention-widget/HostAttentionWidget.swift` (#682)
-- `apps/ios/plugins/with-attention-widget.js` (#682)
-- `apps/server/compose.yaml` (#682)
-- `apps/server/src/config.ts` (#682)
-- `apps/server/src/gateway.ts` (#856, #682)
-- `apps/server/src/main.ts` (#682)
-- `apps/server/src/server.ts` (#856, #682)
-- `apps/server/src/store.ts` (#856, #682)
-- `dsh-plugin.json` (#682)
-- `examples/mock-host/index.ts` (#682)
-- `examples/mock-host/package.json` (#682)
-- `examples/mock-host/smoke-client.ts` (#682)
-- `examples/mock-host/tsconfig.check.json` (#682)
-- `examples/mock-host/tsconfig.json` (#682)
+- `apps/harmony/entry/src/main/ets/net/HarnessClient.ets` (#810)
+- `apps/harmony/entry/src/main/ets/pages/Index.ets` (#810)
+- `apps/harmony/entry/src/main/ets/services/AppRuntime.ets` (#810)
+- `apps/harmony/entry/src/main/ets/services/I18n.ets` (#810)
+- `apps/server/src/gateway.ts` (#856)
+- `apps/server/src/server.ts` (#856)
+- `apps/server/src/store.ts` (#856)
 - `fixtures/pbt-traceability.json` (#862)
-- `fixtures/protocol/v1/control/model-share.json` (#682)
-- `fixtures/protocol/v1/manifest.json` (#682)
-- `fixtures/protocol/v1/negotiation/capabilities.json` (#682)
-- `fixtures/protocol/v1/negotiation/secure-message-limit.json` (#682)
-- `fixtures/protocol/v1/negotiation/transport-upgrade-rpc.json` (#682)
-- `fixtures/protocol/v1/workspace/binary-headers.json` (#682)
-- `fixtures/protocol/v1/workspace/binary-read.json` (#682)
-- `package.json` (#682)
-- `packages/app-core/App.tsx` (#682)
-- `packages/app-core/assets/fonts/jetbrains-mono/OFL.txt` (#682)
-- `packages/app-core/package.json` (#682)
-- `packages/app-core/scripts/build-pdf.mjs` (#682)
-- `packages/app-core/scripts/pdf-viewer.js` (#682)
-- `packages/app-core/scripts/pdf-viewport-math.d.ts` (#682)
-- `packages/app-core/scripts/pdf-viewport-math.js` (#682)
-- `packages/app-core/src/app/root-overlays.tsx` (#682)
-- `packages/app-core/src/app/route-layer.tsx` (#682)
-- `packages/app-core/src/app/route-screen-renderer.tsx` (#682)
-- `packages/app-core/src/app/use-app-lifecycle.ts` (#682)
-- `packages/app-core/src/app/use-deep-links-and-share.ts` (#682)
-- `packages/app-core/src/app/use-hardware-back.ts` (#682)
-- `packages/app-core/src/app/use-navigation-stack.ts` (#682)
-- `packages/app-core/src/app/use-session-routing.ts` (#682)
-- `packages/app-core/src/lib/device-display.ts` (#682)
-- `packages/app-core/src/lib/navigation.ts` (#682)
-- `packages/app-core/src/lib/session-usage.ts` (#682)
-- `packages/app-core/src/lib/unified-diff.ts` (#682)
-- `packages/app-core/src/lib/workspace-key.ts` (#682)
-- `packages/app-core/src/lib/workspace-sessions.ts` (#682)
-- `packages/app-core/src/lib/workspace-tree.ts` (#858, #682)
-- `packages/app-core/src/locales/de-DE.ts` (#682)
-- `packages/app-core/src/locales/en-US.ts` (#682)
-- `packages/app-core/src/locales/es-ES.ts` (#682)
-- `packages/app-core/src/locales/fr-FR.ts` (#682)
-- `packages/app-core/src/locales/ja-JP.ts` (#682)
-- `packages/app-core/src/locales/ru-RU.ts` (#682)
-- `packages/app-core/src/locales/uk-UA.ts` (#682)
-- `packages/app-core/src/locales/zh-CN.ts` (#682)
-- `packages/app-core/src/locales/zh-TW.ts` (#682)
-- `packages/app-core/src/screens/about-screen.tsx` (#682)
-- `packages/app-core/src/screens/attention-inbox-sheet.tsx` (#682)
-- `packages/app-core/src/screens/attention-inbox/attention-host-bridge-card.tsx` (#682)
-- `packages/app-core/src/screens/attention-inbox/attention-inbox-dropdowns.tsx` (#682)
-- `packages/app-core/src/screens/attention-inbox/attention-inbox-pill.tsx` (#682)
-- `packages/app-core/src/screens/attention-inbox/attention-inbox-sections.tsx` (#682)
-- `packages/app-core/src/screens/attention-inbox/model.ts` (#682)
-- `packages/app-core/src/screens/attention-inbox/styles.ts` (#682)
-- `packages/app-core/src/screens/attention-inbox/theme.ts` (#682)
-- `packages/app-core/src/screens/attention-inbox/use-attention-inbox-state.ts` (#682)
-- `packages/app-core/src/screens/automation-tasks-modal.tsx` (#682)
-- `packages/app-core/src/screens/automation/model.ts` (#682)
-- `packages/app-core/src/screens/automation/styles.ts` (#682)
-- `packages/app-core/src/screens/automation/task-detail-view.tsx` (#682)
-- `packages/app-core/src/screens/automation/task-form-view.tsx` (#682)
-- `packages/app-core/src/screens/automation/task-list-view.tsx` (#682)
-- `packages/app-core/src/screens/automation/use-automation-form.ts` (#682)
-- `packages/app-core/src/screens/bot-mode-screen.tsx` (#682)
-- `packages/app-core/src/screens/bot-sidebar-section.tsx` (#682)
-- `packages/app-core/src/screens/bot/browser-grants-section.tsx` (#682)
-- `packages/app-core/src/screens/bot/browser-pane.tsx` (#682)
-- `packages/app-core/src/screens/bot/controls.tsx` (#682)
-- `packages/app-core/src/screens/bot/conversation.tsx` (#682)
-- `packages/app-core/src/screens/bot/ds-bot-settings-screen.tsx` (#682)
-- `packages/app-core/src/screens/bot/ds-bot-settings-styles.ts` (#682)
-- `packages/app-core/src/screens/bot/ds-bot-settings-subpages.tsx` (#682)
-- `packages/app-core/src/screens/bot/editor.tsx` (#682)
-- `packages/app-core/src/screens/bot/folder-picker-modal.tsx` (#682)
-- `packages/app-core/src/screens/bot/interactive-cards.tsx` (#682)
-- `packages/app-core/src/screens/bot/memory-panel.tsx` (#682)
-- `packages/app-core/src/screens/bot/panel-styles.ts` (#682)
-- `packages/app-core/src/screens/bot/panel-utils.ts` (#682)
-- `packages/app-core/src/screens/bot/popover-menu.tsx` (#682)
-- `packages/app-core/src/screens/bot/profile-data.ts` (#682)
-- `packages/app-core/src/screens/bot/profile-page.tsx` (#682)
-- `packages/app-core/src/screens/bot/profile-sections.tsx` (#682)
-- `packages/app-core/src/screens/bot/profile-subpages.tsx` (#682)
-- `packages/app-core/src/screens/bot/reference-chat-modal.tsx` (#682)
-- `packages/app-core/src/screens/bot/reply-view.tsx` (#682)
-- `packages/app-core/src/screens/bot/schedules-panel.tsx` (#682)
-- `packages/app-core/src/screens/bot/shared-panels.tsx` (#682)
-- `packages/app-core/src/screens/bot/side-chat-panel.tsx` (#682)
-- `packages/app-core/src/screens/bot/styles.ts` (#682)
-- `packages/app-core/src/screens/bot/task-bar.tsx` (#682)
-- `packages/app-core/src/screens/bot/use-bot-profile-controller.ts` (#682)
-- `packages/app-core/src/screens/bot/view-card.tsx` (#682)
-- `packages/app-core/src/screens/bot/view-chart.tsx` (#682)
-- `packages/app-core/src/screens/chat-appearance-screen.tsx` (#682)
-- `packages/app-core/src/screens/chat-files.ts` (#682)
-- `packages/app-core/src/screens/chat-process.ts` (#682)
-- `packages/app-core/src/screens/chat-screen.tsx` (#682)
-- `packages/app-core/src/screens/chat-trajectory.tsx` (#682)
-- `packages/app-core/src/screens/chat/activity-card-shared.tsx` (#682)
-- `packages/app-core/src/screens/chat/agents.tsx` (#682)
-- `packages/app-core/src/screens/chat/background-jobs-card.tsx` (#682)
+- `packages/app-core/src/lib/workspace-tree.ts` (#858)
 - `packages/app-core/src/screens/chat/chat-search.ts` (#858)
-- `packages/app-core/src/screens/chat/composer-gate.ts` (#682)
-- `packages/app-core/src/screens/chat/composer.tsx` (#682)
-- `packages/app-core/src/screens/chat/expanded-composer.tsx` (#682)
-- `packages/app-core/src/screens/chat/handoff-badge.tsx` (#682)
-- `packages/app-core/src/screens/chat/handoff-modal.tsx` (#682)
-- `packages/app-core/src/screens/chat/header-menu-popover.tsx` (#682)
-- `packages/app-core/src/screens/chat/messages.tsx` (#682)
-- `packages/app-core/src/screens/chat/pickers.tsx` (#682)
-- `packages/app-core/src/screens/chat/session-activity.tsx` (#682)
-- `packages/app-core/src/screens/chat/session-info.tsx` (#682)
-- `packages/app-core/src/screens/chat/styles.ts` (#682)
-- `packages/app-core/src/screens/chat/task-progress-checklist.tsx` (#682)
-- `packages/app-core/src/screens/chat/use-chat-attachments.ts` (#682)
-- `packages/app-core/src/screens/chat/use-chat-mentions.ts` (#682)
-- `packages/app-core/src/screens/chat/use-chat-scroll.ts` (#747, #682)
-- `packages/app-core/src/screens/connection-hero.tsx` (#682)
-- `packages/app-core/src/screens/device-screens.tsx` (#682)
-- `packages/app-core/src/screens/diagnostics-screen.tsx` (#682)
-- `packages/app-core/src/screens/dsh-web-screen.tsx` (#682)
-- `packages/app-core/src/screens/home-actions-menu.tsx` (#682)
-- `packages/app-core/src/screens/host-sessions-drawer.tsx` (#682)
-- `packages/app-core/src/screens/host-sessions-drawer/drawer-chrome.tsx` (#682)
-- `packages/app-core/src/screens/host-sessions-drawer/drawer-modals.tsx` (#682)
-- `packages/app-core/src/screens/host-sessions-drawer/drawer-sections.ts` (#682)
-- `packages/app-core/src/screens/host-sessions-drawer/harness-picker-modal.tsx` (#682)
-- `packages/app-core/src/screens/host-sessions-drawer/host-sessions-drawer-body.tsx` (#682)
-- `packages/app-core/src/screens/host-sessions-drawer/rename-session-modal.tsx` (#682)
-- `packages/app-core/src/screens/host-sessions-drawer/session-list-row.tsx` (#682)
-- `packages/app-core/src/screens/host-sessions-drawer/styles.ts` (#682)
-- `packages/app-core/src/screens/host-sessions-drawer/types.ts` (#682)
-- `packages/app-core/src/screens/host-sessions-drawer/use-drawer-drag-reorder.ts` (#682)
-- `packages/app-core/src/screens/host-sessions-drawer/use-drawer-overlay-motion.ts` (#682)
-- `packages/app-core/src/screens/host-sessions-drawer/use-drawer-overlays.ts` (#682)
-- `packages/app-core/src/screens/host-sessions-drawer/use-drawer-preferences.ts` (#682)
-- `packages/app-core/src/screens/host-sessions-drawer/use-drawer-store.ts` (#682)
-- `packages/app-core/src/screens/host-sessions-drawer/view-config-popover.tsx` (#682)
-- `packages/app-core/src/screens/host-sessions-drawer/workspace-section-chrome.tsx` (#682)
-- `packages/app-core/src/screens/host-switcher-sheet.tsx` (#682)
-- `packages/app-core/src/screens/intelligent-ui-card.tsx` (#682)
-- `packages/app-core/src/screens/message-actions.tsx` (#682)
-- `packages/app-core/src/screens/pdf-preview.tsx` (#682)
-- `packages/app-core/src/screens/plugins-modal.tsx` (#682)
-- `packages/app-core/src/screens/remote-hosts-screen.tsx` (#682)
-- `packages/app-core/src/screens/session-context-menu-modal.tsx` (#682)
-- `packages/app-core/src/screens/session-tools-error.ts` (#682)
-- `packages/app-core/src/screens/settings-screen.tsx` (#682)
-- `packages/app-core/src/screens/setup-screens.tsx` (#682)
-- `packages/app-core/src/screens/terminal-panel.tsx` (#682)
-- `packages/app-core/src/screens/workspace-changes-panel.tsx` (#682)
-- `packages/app-core/src/screens/workspace-changes/changes-controls-bar.tsx` (#682)
-- `packages/app-core/src/screens/workspace-changes/changes-diff-viewer.tsx` (#682)
-- `packages/app-core/src/screens/workspace-changes/changes-drawer-shell.tsx` (#682)
-- `packages/app-core/src/screens/workspace-changes/changes-drawers.tsx` (#682)
-- `packages/app-core/src/screens/workspace-changes/changes-file-list.tsx` (#682)
-- `packages/app-core/src/screens/workspace-changes/changes-floating-bars.tsx` (#682)
-- `packages/app-core/src/screens/workspace-changes/model.ts` (#682)
-- `packages/app-core/src/screens/workspace-changes/styles.ts` (#682)
-- `packages/app-core/src/screens/workspace-changes/use-changes-review-state.ts` (#682)
-- `packages/app-core/src/screens/workspace-changes/use-workspace-git-data.ts` (#682)
-- `packages/app-core/src/screens/workspace-file-viewer.tsx` (#682)
-- `packages/app-core/src/screens/workspace-files-panel.tsx` (#682)
-- `packages/app-core/src/screens/workspace-modals.tsx` (#682)
-- `packages/app-core/src/services/acp-models.ts` (#682)
-- `packages/app-core/src/services/android-camera-result.ts` (#682)
-- `packages/app-core/src/services/app-update.ts` (#682)
-- `packages/app-core/src/services/attachment-cache.ts` (#682)
-- `packages/app-core/src/services/bot-catalog.ts` (#682)
-- `packages/app-core/src/services/browse-memory.ts` (#682)
-- `packages/app-core/src/services/browse-tracking.ts` (#682)
-- `packages/app-core/src/services/chat-image-loader.ts` (#682)
-- `packages/app-core/src/services/chat-image-save.ts` (#682)
-- `packages/app-core/src/services/codex.ts` (#682)
-- `packages/app-core/src/services/connection-log.ts` (#682)
-- `packages/app-core/src/services/connection.ts` (#682)
-- `packages/app-core/src/services/cursor.ts` (#858, #747, #682)
-- `packages/app-core/src/services/image-preview-metadata.ts` (#682)
-- `packages/app-core/src/services/inbound-share-apply.ts` (#682)
-- `packages/app-core/src/services/inbound-share.ts` (#682)
-- `packages/app-core/src/services/live-surface.ts` (#682)
-- `packages/app-core/src/services/membership.ts` (#682)
-- `packages/app-core/src/services/native-chacha-poly.ts` (#856, #682)
-- `packages/app-core/src/services/native-heif.ios.ts` (#682)
-- `packages/app-core/src/services/native-heif.ts` (#682)
-- `packages/app-core/src/services/remote-runtime.ts` (#682)
-- `packages/app-core/src/services/secure-transport.ts` (#682)
-- `packages/app-core/src/services/share-intent.ts` (#682)
-- `packages/app-core/src/services/storage.ts` (#682)
-- `packages/app-core/src/services/utf8.ts` (#682)
+- `packages/app-core/src/screens/chat/use-chat-scroll.ts` (#747)
+- `packages/app-core/src/services/cursor.ts` (#858, #747)
+- `packages/app-core/src/services/native-chacha-poly.ts` (#856)
 - `packages/app-core/src/state/acp-backend-helpers.ts` (#747)
 - `packages/app-core/src/state/connection-actions.ts` (#747)
 - `packages/app-core/src/state/event-reducer.ts` (#858)
@@ -461,11 +215,11 @@
 - #781: [Feature]: 是否考虑引入跨端模型借出 / 借用功能（已在我自己的fork上实现） [area: connection, area: host, area: plugins, enhancement]
 - #769: [Feature]: 远程通信与 Relay 传输系统性优化建议（会话分页增量、优先级队列、二进制压缩协议与多网卡直连治理） [area: connection, area: host, area: server, compatibility, enhancement, performance, platform: android, platform: ios, platform: web]
 - #766: [Bug]: 会话数较多（~1290条）时，Relay 建连并发 4 次全量 session/list 触发背压/断流，导致 Relay 始终无法发送消息（LAN 正常） [area: connection, area: host, area: server, bug, compatibility, performance, platform: android]
+- #746: Hosted installer fails with user-managed Node and mixed pnpm stores [area: host, area: server, bug, compatibility, documentation]
 - #739: [Bug]: 事件序列模型失效 [area: connection, area: host, area: ui, bug, compatibility, platform: android]
 - #736: [Bug][Android] 回复中的段落/列表项无法跨块选择，只能一段一段复制（RN 选区绑定单个 Text；电脑端正常） [area: ui, bug, enhancement, platform: android, platform: ios]
 - #698: [Bug][Android] 切后台/息屏即断：WebRTC 数据通道被系统冻结，主机侧确认为对端主动关闭（821 次全为 WebRTC data channel closed.） [area: connection, bug, platform: android, status: needs-info]
 - #666: [Bug]: DSH Go移动端扫码授权失败 [area: connection, area: host, bug, compatibility, platform: android, status: needs-info]
-- #594: [Bug] musl/aarch64 上原生 wrtc 建 PeerConnection 段错误，直接把 Host 进程带走（0.6.7） [area: connection, area: host, bug, compatibility, status: upstream]
 - #587: [Bug] Host-side session/message & session/list RPC loses target fields → zod error, while session/read with identical target works [area: host, bug]
 - #119: DS Harness Remote 内测群招募 / Beta Testing Group [announcement]
 - #20: iOS 版本内测招募 / iOS Beta Testing [announcement, platform: ios]
