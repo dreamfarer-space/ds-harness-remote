@@ -58,6 +58,7 @@ import type { BotObject } from '../../services/bot-catalog'
 import type { ProcessActivity, ProcessSegment } from '../chat-process'
 import { aggregateTurnUsage, processSummary, processDetail, processSegments, sameUsage, shouldShowTurnResponseActions, toolActivity, toolDisplayName } from '../chat-process'
 import { MessageActions } from '../message-actions'
+import { SelectableText } from '../../ui/selectable-text'
 import { IntelligentUiCard } from '../intelligent-ui-card'
 import { harnessDisplayName, handoffPresetLabel } from './handoff-modal'
 import { createStyles } from './styles'
@@ -893,9 +894,9 @@ function PagedUserText({
         activeLocalIndex: matchLoc !== undefined && matchLoc.page === page ? matchLoc.pageLocalActiveIndex : null,
       }
   return <View>
-    <Text selectable style={[styles.userMessageInlineText, { color: tint }]}>
+    <SelectableText selectionText={slice} style={[styles.userMessageInlineText, { color: tint }]}>
       {renderPlainSearchRuns(slice, pageHighlight, `paged:${page}`)}
-    </Text>
+    </SelectableText>
     <View style={styles.userTextPagination}>
       <IconButton dense label={zhCN.tools.previous} icon={ChevronLeft} tint={tint} disabled={page === 0} onPress={() => setSelectedPage(page - 1)} />
       <Text style={[styles.userTextPaginationLabel, { color: tint }]}>{page + 1} / {count}</Text>
@@ -1048,9 +1049,9 @@ function MessageBubble({ item, compact, showActions = true, turnUsage, artifacts
               ))}
               {hasVisibleMessageText(displayBody) && (
                 pagedBody ?? (
-                  <Text selectable style={[styles.userMessageInlineText, userBubble && { color: colors.onInverse }, isSolid && { color: solidText }]}>
+                  <SelectableText selectionText={displayBody} style={[styles.userMessageInlineText, userBubble && { color: colors.onInverse }, isSolid && { color: solidText }]}>
                     {renderPlainSearchRuns(displayBody, searchHighlight, `uquotes:${item.id}`)}
-                  </Text>
+                  </SelectableText>
                 )
               )}
             </View>
@@ -1398,7 +1399,12 @@ function QuestionCard({ item, busy, onRespond }: {
 }
 
 /** Compact DSH QueueDock mirror: queued prompts waiting for the next turn. */
-export function QueueDock({ items }: { items: { id?: string; rpcId?: string; preview: string }[] }) {
+export function QueueDock({ items, onSteer, showSteer = true, disabled = false }: {
+  items: { id?: string; rpcId?: string; preview: string }[]
+  onSteer?: (id: string, rpcId?: string) => Promise<void>
+  showSteer?: boolean
+  disabled?: boolean
+}) {
   const { colors } = useTheme()
   const styles = useThemedStyles(createStyles)
   const [pendingById, setPendingById] = useState<Record<string, 'steer' | 'remove'>>({})
@@ -1410,7 +1416,8 @@ export function QueueDock({ items }: { items: { id?: string; rpcId?: string; pre
     triggerLightHaptic()
     setPendingById(current => ({ ...current, [itemId]: action }))
     try {
-      await useAppStore.getState().updateQueueItem(itemId, action, rpcId)
+      if (action === 'steer' && onSteer !== undefined) await onSteer(itemId, rpcId)
+      else await useAppStore.getState().updateQueueItem(itemId, action, rpcId)
     } finally {
       pendingIdsRef.current.delete(itemId)
       setPendingById(current => {
@@ -1431,28 +1438,30 @@ export function QueueDock({ items }: { items: { id?: string; rpcId?: string; pre
       {items.map((item, index) => {
         const itemId = item.id
         const pendingAction = itemId === undefined ? undefined : pendingById[itemId]
-        const actionDisabled = itemId === undefined || pendingAction !== undefined
+        const actionDisabled = disabled || itemId === undefined || pendingAction !== undefined
         return (
           <View key={itemId ?? `local:${index}`} style={styles.queueDockRow}>
             <Text style={styles.queueDockText} numberOfLines={1}>{item.preview.trim().length > 0 ? item.preview.trim() : zhCN.chat.queuePending}</Text>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={zhCN.chat.queueSteer}
-              accessibilityState={{ disabled: actionDisabled, busy: pendingAction === 'steer' }}
-              disabled={actionDisabled}
-              hitSlop={4}
-              onPress={() => { if (itemId !== undefined) void handleQueueAction(itemId, 'steer', item.rpcId) }}
-              style={({ pressed }) => [
-                styles.queueDockSteerButton,
-                pressed && !actionDisabled && styles.queueDockSteerPressed,
-                actionDisabled && styles.queueDockSteerDisabled,
-              ]}
-            >
-              {pendingAction === 'steer'
-                ? <ActivityIndicator size="small" color={colors.muted} style={{ transform: [{ scale: 0.7 }] }} />
-                : <ArrowUp size={13} color={colors.ink} strokeWidth={2.4} />}
-              <Text style={styles.queueDockSteerText}>{zhCN.chat.queueSteer}</Text>
-            </Pressable>
+            {showSteer && (onSteer === undefined || itemId !== undefined) && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={zhCN.chat.queueSteer}
+                accessibilityState={{ disabled: actionDisabled, busy: pendingAction === 'steer' }}
+                disabled={actionDisabled}
+                hitSlop={4}
+                onPress={() => { if (itemId !== undefined) void handleQueueAction(itemId, 'steer', item.rpcId) }}
+                style={({ pressed }) => [
+                  styles.queueDockSteerButton,
+                  pressed && !actionDisabled && styles.queueDockSteerPressed,
+                  actionDisabled && styles.queueDockSteerDisabled,
+                ]}
+              >
+                {pendingAction === 'steer'
+                  ? <ActivityIndicator size="small" color={colors.muted} style={{ transform: [{ scale: 0.7 }] }} />
+                  : <ArrowUp size={13} color={colors.ink} strokeWidth={2.4} />}
+                <Text style={styles.queueDockSteerText}>{zhCN.chat.queueSteer}</Text>
+              </Pressable>
+            )}
             {itemId !== undefined && (
               <IconButton
                 label={zhCN.chat.queueRemove}
