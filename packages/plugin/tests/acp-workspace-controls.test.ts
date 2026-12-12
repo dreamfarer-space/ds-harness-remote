@@ -340,4 +340,109 @@ describe('ACP WorkspaceBridge external read path guard', () => {
       await gateway.close()
     }
   })
+
+  it.skipIf(process.platform === 'win32')('blocks DSH_HOME under /tmp via tmpFileRoot regardless of danger-full-access while allowing ordinary /tmp files', async () => {
+    const cwd = await createWorkspaceFixture('.dsh-acp-tmp-cwd-')
+    const tmpBase = await mkdtemp(join('/tmp', 'dsh-acp-tmp-guard-'))
+    const dshHome = join(tmpBase, 'dsh-home')
+    const dshCanary = join(dshHome, 'identity.json')
+    const dshMissing = join(dshHome, 'missing-key.pem')
+    const ordinaryTmpFile = join(tmpBase, 'ordinary.txt')
+
+    await mkdir(dshHome, { recursive: true })
+    await writeFile(dshCanary, '{"privateKey":"secret"}')
+    await writeFile(ordinaryTmpFile, 'ordinary-tmp-preview')
+
+    vi.stubEnv('DSH_HOME', dshHome)
+    const acp = {
+      start: async () => {},
+      isReady: () => true,
+      call: async () => ({ sessionId: 'native-1' }),
+      respond: async () => {},
+      respondError: async () => {},
+      onInbound: () => () => {},
+      onUnavailable: () => () => {},
+      close: async () => {},
+    }
+    const gateway = new AcpRemoteGateway(
+      { enabled: true, backends: [{ id: 'cursor', enabled: true, command: 'cursor', args: ['acp'] }] },
+      logger,
+      () => acp,
+      undefined,
+      () => true,
+      async () => ({
+        output: (async function* () {})(),
+        write: () => {},
+        resize: () => {},
+        terminate: () => {},
+        completed: new Promise(() => {}),
+      }),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      () => true,
+    )
+
+    const endpoints = ['workspaceFiles/stat', 'workspaceFiles/read', 'workspaceFiles/readBytes', 'workspaceFiles/readAll'] as const
+    try {
+      await gateway.start()
+      const peer = gateway.createPeer({ connectionId: 'peer-1', peerDeviceId: 'device-1' }, async () => {})!
+      await peer.call({ method: 'session/new', params: { backend: 'cursor', cwd } })
+
+      const call = (endpoint: typeof endpoints[number], path: string) => peer.call({
+        method: 'dsh/toolCall',
+        params: {
+          backend: 'cursor',
+          sessionId: 'native-1',
+          endpoint,
+          args: {
+            workspaceFileScopeId: 'cursor:native-1',
+            path,
+            ...(endpoint === 'workspaceFiles/read' ? { range: { offset: 1, limit: 10 } } : {}),
+            ...(endpoint === 'workspaceFiles/readBytes' ? { range: { offset: 0, length: 64 } } : {}),
+          },
+        },
+      })
+
+      const makeScenarios = (modeLabel: string) => [
+        ...([
+          { label: 'existing file in /tmp DSH_HOME', path: dshCanary },
+          { label: 'missing file in /tmp DSH_HOME', path: dshMissing },
+        ] as const).flatMap(({ label, path }) =>
+          endpoints.map(endpoint => ({
+            name: `${modeLabel} rejects ${endpoint} for ${label}`,
+            run: async () => {
+              await expect(call(endpoint, path)).rejects.toMatchObject({
+                code: 'ACP_WORKSPACE_PATH_DENIED',
+                details: { reason: 'dsh-home' },
+              })
+            },
+          })),
+        ),
+        ...endpoints.map(endpoint => ({
+          name: `${modeLabel} allows ${endpoint} for ordinary /tmp file`,
+          run: async () => {
+            const res = await call(endpoint, ordinaryTmpFile)
+            expect(res).toBeTruthy()
+          },
+        })),
+      ]
+
+      await runScenarios(makeScenarios('default preset (canReadOutside=false)'))
+
+      await expect(peer.call({
+        method: 'dsh/selectPermission',
+        params: { backend: 'cursor', sessionId: 'native-1', preset: 'danger-full-access' },
+      })).resolves.toEqual({ preset: 'danger-full-access' })
+
+      await runScenarios(makeScenarios('danger-full-access (canReadOutside=true)'))
+    } finally {
+      vi.unstubAllEnvs()
+      await gateway.close()
+      await rm(tmpBase, { recursive: true, force: true })
+    }
+  })
 })

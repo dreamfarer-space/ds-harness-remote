@@ -261,15 +261,16 @@ export class WorkspaceBridge {
       && (process.platform !== 'win32' || /^[a-z]:[/\\][^:]*$/iu.test(path))
       && isPathOutside(relative(root, path))
       && this.scope.canReadOutside?.(sessionId) === true
-    if (outside) {
-      await this.assertAllowedExternalPath(path, signal)
+    const external = outside || temp !== undefined
+    if (external) {
+      await this.assertAllowedExternalPath(temp?.path ?? path, signal)
     }
     const target = await this.safePath(temp?.root ?? (outside ? parse(path).root : root), temp?.path ?? path, directory)
     signal.throwIfAborted()
     if (outside && this.scope.canReadOutside?.(sessionId) !== true) {
       throw this.scopeError('WORKSPACE_PATH_DENIED', 'The requested workspace path is outside the workspace.', { reason: 'outside-root' })
     }
-    if (outside) {
+    if (external) {
       await this.assertAllowedExternalPath(target, signal)
     }
     try {
