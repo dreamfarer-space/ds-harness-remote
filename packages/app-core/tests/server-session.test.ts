@@ -430,6 +430,210 @@ describe('ServerSessionManager concurrency guards', () => {
       accessToken: 'stale-old-identity-access-token',
     })
   })
+
+  it('waits for an in-flight async registration save before a new authenticate call loads credentials', async () => {
+    const baseUrl = 'https://remote.example.com'
+    const saveStarted = createDeferred<void>()
+    const saveGate = createDeferred<void>()
+    let stored: DeviceCredentials | undefined = storedCredentials()
+    const save = vi.fn(async (credentials: DeviceCredentials) => {
+      saveStarted.resolve()
+      await saveGate.promise
+      stored = credentials
+    })
+    const load = vi.fn(async (serverUrl: string, deviceId: string) =>
+      stored?.serverUrl === serverUrl && stored.deviceId === deviceId ? stored : undefined,
+    )
+    const fetchImplementation = vi.fn<typeof fetch>(async input => {
+      const url = String(input)
+      if (url.endsWith('/api/v1/devices/register')) {
+        return jsonResponse({
+          accessToken: 'newly-registered-access-token',
+          accessTokenExpiresAt: Date.now() + 120_000,
+          refreshToken: 'newly-registered-refresh-token',
+          refreshTokenExpiresAt: Date.now() + 240_000,
+        })
+      }
+      throw new Error(`Unexpected request: ${url}`)
+    })
+    const manager = new ServerSessionManager(
+      { load, save },
+      (url, accessToken) => new RemoteServerApi(url, accessToken, fetchImplementation),
+    )
+
+    const registerPromise = manager.registerWithAccountToken(
+      baseUrl,
+      identity,
+      'account-jwt-token-123456',
+      'fresh@example.com',
+    )
+    await saveStarted.promise
+
+    // While registerWithAccountToken's async save is still pending (storage still has expired creds),
+    // a new authenticate() must wait for the save instead of loading expired creds and refreshing.
+    const authPromise = manager.authenticate(baseUrl, identity)
+    expect(load).not.toHaveBeenCalled()
+
+    saveGate.resolve()
+    const [registered, authResult] = await Promise.all([registerPromise, authPromise])
+
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(load).toHaveBeenCalledTimes(1)
+    expect(fetchImplementation).toHaveBeenCalledTimes(1)
+    expect(stored).toEqual(registered.credentials)
+    expect(authResult.credentials).toEqual(registered.credentials)
+  })
+
+  it('waits for an in-flight async registration save before an in-flight refresh reloads credentials', async () => {
+    const baseUrl = 'https://remote.example.com'
+    const refreshStarted = createDeferred<void>()
+    const refreshTokensGate = createDeferred<Pick<DeviceCredentials, 'accessToken' | 'accessTokenExpiresAt' | 'refreshToken' | 'refreshTokenExpiresAt'>>()
+    const registerSaveStarted = createDeferred<void>()
+    const registerSaveGate = createDeferred<void>()
+    let stored: DeviceCredentials | undefined = storedCredentials()
+    const save = vi.fn(async (credentials: DeviceCredentials) => {
+      registerSaveStarted.resolve()
+      await registerSaveGate.promise
+      stored = credentials
+    })
+    const load = vi.fn(async (serverUrl: string, deviceId: string) =>
+      stored?.serverUrl === serverUrl && stored.deviceId === deviceId ? stored : undefined,
+    )
+    const issuedTokens: Array<string | undefined> = []
+    const fetchImplementation = vi.fn<typeof fetch>(async input => {
+      const url = String(input)
+      if (url.endsWith('/api/v1/devices/register')) {
+        return jsonResponse({
+          accessToken: 'newly-registered-access-token',
+          accessTokenExpiresAt: Date.now() + 120_000,
+          refreshToken: 'newly-registered-refresh-token',
+          refreshTokenExpiresAt: Date.now() + 240_000,
+        })
+      }
+      throw new Error(`Unexpected request: ${url}`)
+    })
+    const manager = new ServerSessionManager(
+      { load, save },
+      (url, accessToken) => {
+        issuedTokens.push(accessToken)
+        const api = new RemoteServerApi(url, accessToken, fetchImplementation)
+        api.refreshToken = () => {
+          refreshStarted.resolve()
+          return refreshTokensGate.promise
+        }
+        return api
+      },
+    )
+
+    const slowRefresh = manager.authenticate(baseUrl, identity)
+    await refreshStarted.promise
+    expect(load).toHaveBeenCalledTimes(1)
+
+    const registerPromise = manager.registerWithAccountToken(
+      baseUrl,
+      identity,
+      'account-jwt-token-123456',
+      'fresh@example.com',
+    )
+    await registerSaveStarted.promise
+
+    // Refresh resolves while registration's async save is still pending (storage still holds expired creds).
+    refreshTokensGate.resolve({
+      accessToken: 'stale-refreshed-access-token',
+      accessTokenExpiresAt: Date.now() + 60_000,
+      refreshToken: 'stale-refreshed-refresh-token',
+      refreshTokenExpiresAt: Date.now() + 120_000,
+    })
+    await refreshTokensGate.promise
+
+    // Reload must wait for the in-flight registration save to finish before reading storage.
+    expect(load).toHaveBeenCalledTimes(1)
+
+    registerSaveGate.resolve()
+    const [registered, refreshResult] = await Promise.all([registerPromise, slowRefresh])
+
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(load).toHaveBeenCalledTimes(2)
+    expect(stored).toEqual(registered.credentials)
+    expect(refreshResult.credentials).toEqual(registered.credentials)
+    expect(issuedTokens.at(-1)).toBe('newly-registered-access-token')
+  })
+
+  it('serializes registration save after an already-started slow async refresh save so new credentials win', async () => {
+    const baseUrl = 'https://remote.example.com'
+    const refreshSaveStarted = createDeferred<void>()
+    const refreshSaveGate = createDeferred<void>()
+    const registerStarted = createDeferred<void>()
+    const registerTokensGate = createDeferred<Pick<DeviceCredentials, 'accessToken' | 'accessTokenExpiresAt' | 'refreshToken' | 'refreshTokenExpiresAt'>>()
+    let stored: DeviceCredentials | undefined = storedCredentials()
+    const savedTokens: string[] = []
+    const save = vi.fn(async (credentials: DeviceCredentials) => {
+      savedTokens.push(credentials.accessToken)
+      if (credentials.accessToken === 'stale-refreshed-access-token') {
+        refreshSaveStarted.resolve()
+        await refreshSaveGate.promise
+      }
+      stored = credentials
+    })
+    const load = vi.fn(async (serverUrl: string, deviceId: string) =>
+      stored?.serverUrl === serverUrl && stored.deviceId === deviceId ? stored : undefined,
+    )
+    const fetchImplementation = vi.fn<typeof fetch>(async input => {
+      const url = String(input)
+      if (url.endsWith('/api/v1/auth/refresh')) {
+        return jsonResponse({
+          accessToken: 'stale-refreshed-access-token',
+          accessTokenExpiresAt: Date.now() + 60_000,
+          refreshToken: 'stale-refreshed-refresh-token',
+          refreshTokenExpiresAt: Date.now() + 120_000,
+        })
+      }
+      throw new Error(`Unexpected request: ${url}`)
+    })
+    const manager = new ServerSessionManager(
+      { load, save },
+      (url, accessToken) => {
+        const api = new RemoteServerApi(url, accessToken, fetchImplementation)
+        api.registerDevice = () => {
+          registerStarted.resolve()
+          return registerTokensGate.promise
+        }
+        return api
+      },
+    )
+
+    const slowRefresh = manager.authenticate(baseUrl, identity)
+    await refreshSaveStarted.promise
+
+    const registerPromise = manager.registerWithAccountToken(
+      baseUrl,
+      identity,
+      'account-jwt-token-123456',
+      'fresh@example.com',
+    )
+    await registerStarted.promise
+
+    registerTokensGate.resolve({
+      accessToken: 'newly-registered-access-token',
+      accessTokenExpiresAt: Date.now() + 120_000,
+      refreshToken: 'newly-registered-refresh-token',
+      refreshTokenExpiresAt: Date.now() + 240_000,
+    })
+    await registerTokensGate.promise
+
+    // Registration save must wait for the in-flight slow refresh save instead of racing out of order.
+    expect(save).toHaveBeenCalledTimes(1)
+
+    refreshSaveGate.resolve()
+    const [refreshResult, registered] = await Promise.all([slowRefresh, registerPromise])
+
+    expect(refreshResult.credentials.accessToken).toBe('stale-refreshed-access-token')
+    expect(savedTokens).toEqual([
+      'stale-refreshed-access-token',
+      'newly-registered-access-token',
+    ])
+    expect(stored).toEqual(registered.credentials)
+  })
 })
 
 function createDeferred<T>(): {
