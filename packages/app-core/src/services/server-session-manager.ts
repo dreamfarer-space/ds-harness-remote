@@ -20,6 +20,8 @@ export type ApiFactory = (baseUrl: string, accessToken?: string) => RemoteServer
 
 export class ServerSessionManager {
   private readonly inFlight = new Map<string, Promise<AuthenticatedServer>>()
+  private readonly loginInFlight = new Map<string, Promise<AuthenticatedServer>>()
+  private readonly credentialEpochs = new Map<string, number>()
 
   constructor(
     private readonly persistence: CredentialPersistence,
@@ -37,14 +39,14 @@ export class ServerSessionManager {
     email: string,
     password: string,
   ): Promise<AuthenticatedServer> {
-    const key = `${baseUrl}\0${identity.deviceId}`
-    const pending = this.inFlight.get(key)
+    const key = this.credentialKey(baseUrl, identity.deviceId)
+    const pending = this.loginInFlight.get(key)
     if (pending !== undefined) return pending
 
     const created = this.authenticateWithAccountOnce(baseUrl, identity, email, password).finally(() => {
-      if (this.inFlight.get(key) === created) this.inFlight.delete(key)
+      if (this.loginInFlight.get(key) === created) this.loginInFlight.delete(key)
     })
-    this.inFlight.set(key, created)
+    this.loginInFlight.set(key, created)
     return created
   }
 
@@ -79,6 +81,14 @@ export class ServerSessionManager {
       account,
       ...tokens,
     }
+    const originalKey = this.credentialKey(baseUrl, identity.deviceId)
+    this.bumpCredentialEpoch(originalKey)
+    this.inFlight.delete(originalKey)
+    if (registeredIdentity.deviceId !== identity.deviceId) {
+      const registeredKey = this.credentialKey(baseUrl, registeredIdentity.deviceId)
+      this.bumpCredentialEpoch(registeredKey)
+      this.inFlight.delete(registeredKey)
+    }
     await this.persistence.save(credentials)
     return {
       api: this.apiFactory(baseUrl, credentials.accessToken),
@@ -102,7 +112,7 @@ export class ServerSessionManager {
   }
 
   authenticate(baseUrl: string, identity: DeviceIdentity): Promise<AuthenticatedServer> {
-    const key = `${baseUrl}\0${identity.deviceId}`
+    const key = this.credentialKey(baseUrl, identity.deviceId)
     const pending = this.inFlight.get(key)
     if (pending !== undefined) return pending
 
@@ -111,6 +121,20 @@ export class ServerSessionManager {
     })
     this.inFlight.set(key, created)
     return created
+  }
+
+  private credentialKey(baseUrl: string, deviceId: string): string {
+    return `${baseUrl}\0${deviceId}`
+  }
+
+  private credentialEpoch(key: string): number {
+    return this.credentialEpochs.get(key) ?? 0
+  }
+
+  private bumpCredentialEpoch(key: string): number {
+    const next = this.credentialEpoch(key) + 1
+    this.credentialEpochs.set(key, next)
+    return next
   }
 
   private async authenticateWithAccountOnce(
@@ -125,6 +149,8 @@ export class ServerSessionManager {
   }
 
   private async authenticateOnce(baseUrl: string, identity: DeviceIdentity): Promise<AuthenticatedServer> {
+    const key = this.credentialKey(baseUrl, identity.deviceId)
+    const epochBeforeRefresh = this.credentialEpoch(key)
     const now = Date.now()
     let credentials = await this.persistence.load(baseUrl, identity.deviceId)
     if (credentials === undefined || credentials.accessTokenExpiresAt <= now + 30_000) {
@@ -140,7 +166,12 @@ export class ServerSessionManager {
         ...credentials,
         ...tokens,
       }
-      await this.persistence.save(credentials)
+      if (this.credentialEpoch(key) !== epochBeforeRefresh) {
+        const fresh = await this.persistence.load(baseUrl, identity.deviceId)
+        if (fresh !== undefined) credentials = fresh
+      } else {
+        await this.persistence.save(credentials)
+      }
     }
     return {
       api: this.apiFactory(baseUrl, credentials.accessToken),
