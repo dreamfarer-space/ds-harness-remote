@@ -16,43 +16,37 @@
 
 | Directory / Area | Open Upstream PRs |
 | --- | --- |
-| `.github/workflows` | #772 |
-| `apps/harmony` | #810 |
 | `apps/server/src` | #856 |
 | `fixtures/pbt-traceability.json` | #862 |
+| `package.json` | #862 |
 | `packages/app-core/src/lib` | #858 |
-| `packages/app-core/src/screens` | #858, #747 |
-| `packages/app-core/src/services` | #858, #856, #747 |
-| `packages/app-core/src/state` | #858, #747 |
-| `packages/client-core/src` | #861, #856, #770, #747 |
+| `packages/app-core/src/screens` | #858 |
+| `packages/app-core/src/services` | #858, #856 |
+| `packages/app-core/src/state` | #858 |
+| `packages/client-core/src` | #861, #856 |
 | `packages/crypto/src` | #857 |
-| `packages/plugin/src` | #901, #899, #861, #859, #856, #778, #776, #770, #747 |
-| `packages/plugin/src/acp` | #859, #747 |
-| `packages/plugin/src/client` | #861, #778 |
-| `packages/protocol/src` | #857, #747 |
-| `packages/webrtc/src` | #857, #856, #770 |
+| `packages/plugin` | #862 |
+| `packages/plugin/src` | #941, #861, #859, #856, #776 |
+| `packages/plugin/src/acp` | #859 |
+| `packages/plugin/src/client` | #861 |
+| `packages/protocol/src` | #857 |
+| `packages/webrtc/src` | #857, #856 |
 | `scripts/check-pbt-traceability.mjs` | #862 |
 | `scripts/check-repository-contracts.d.mts` | #862 |
 | `scripts/e2e` | #854 |
 | `scripts/formal-verify.mjs` | #862 |
-| `scripts/install.sh` | #772 |
 | `scripts/pbt.d.mts` | #862 |
 | `scripts/pbt.mjs` | #862 |
-| `scripts/verify-install-migration.sh` | #772 |
 
-## Active Upstream Open PRs (15)
+## Active Upstream Open PRs (9)
 
-### #901: fix(compat): 兼容 Harness 1.x 的 workspace 初始化请求
-- Author: `@Aa728848` | Branch: `fix/harness-1x-workspace-init`
-- Touched files: `packages/plugin/src/harness-remote-bridge.ts`, `packages/plugin/tests/harness-remote-bridge.test.ts`
-
-### #899: fix(plugin): sanitize client WebRTC diagnostics
-- Author: `@luojiyin1987` | Branch: `fix/client-webrtc-diagnostics`
-- Touched files: `packages/plugin/src/client-connection.ts`, `packages/plugin/src/client-runtime-contract.ts`, `packages/plugin/tests/client-webrtc-log.test.ts`
+### #941: fix(plugin): 为 DSH 0.3 子代理名单保留 session/list 的三个投影
+- Author: `@louqingjie` | Branch: `fix/subagent-roster-projections`
+- Touched files: `packages/plugin/src/session-list-cache.ts`, `packages/plugin/tests/session-list-cache.test.ts`
 
 ### #862: test: 增加 PBT 家族与形式化状态机验证
 - Author: `@Aa728848` | Branch: `test/pbt-formal-infra`
-- Touched files: `apps/browser/tests/browser.pbt.test.ts`, `apps/harmony/tests/harmony.pbt.test.ts`, `apps/server/tests/server.pbt.test.ts`, `fixtures/pbt-traceability.json`, `packages/app-core/tests/app-core.pbt.test.ts`, `packages/client-core/tests/client-core.pbt.test.ts`, `packages/crypto/tests/crypto.pbt.test.ts`, `packages/plugin/tests/plugin.pbt.test.ts`, `packages/protocol/tests/protocol.pbt.test.ts`, `packages/webrtc/tests/webrtc.pbt.test.ts`, `scripts/check-pbt-traceability.mjs`, `scripts/check-repository-contracts.d.mts`, `scripts/formal-verify.mjs`, `scripts/pbt.d.mts`, `scripts/pbt.mjs`, _(+1 more)_
+- Touched files: `README.ja.md`, `README.md`, `README.zh.md`, `apps/browser/tests/browser.pbt.test.ts`, `apps/harmony/tests/harmony.pbt.test.ts`, `apps/server/tests/server.pbt.test.ts`, `docs/CHANGELOG.md`, `docs/TODO.md`, `docs/compatibility.md`, `docs/compatibility.zh.md`, `fixtures/pbt-traceability.json`, `package.json`, `packages/app-core/tests/app-core.pbt.test.ts`, `packages/client-core/tests/client-core.pbt.test.ts`, `packages/crypto/tests/crypto.pbt.test.ts`, _(+14 more)_
 
 ### #861: refactor(client): 复用分块传输循环与客户端 UI 辅助
 - Author: `@Aa728848` | Branch: `refactor/client-transfer-ui`
@@ -78,61 +72,31 @@
 - Author: `@Aa728848` | Branch: `test/compat-e2e-matrix`
 - Touched files: `apps/server/tests/e2e-compat.test.ts`, `docs/compatibility.md`, `docs/compatibility.zh.md`, `scripts/e2e/README.md`, `scripts/e2e/compat-matrix.ts`, `scripts/e2e/compat-peer.ts`
 
-### #810: fix(harmony): inline host-local images, background notifications, in-app file links
-- Author: `@chengxuyuanXie` | Branch: `fix/harmony-inline-images-notifications`
-- Touched files: `apps/harmony/entry/src/main/ets/entryability/EntryAbility.ets`, `apps/harmony/entry/src/main/ets/net/HarnessClient.ets`, `apps/harmony/entry/src/main/ets/pages/Index.ets`, `apps/harmony/entry/src/main/ets/services/AppRuntime.ets`, `apps/harmony/entry/src/main/ets/services/I18n.ets`
-
-### #778: fix(plugin): fall back to the RPC carrier when the control route is rejected
-- Author: `@sailtrack410` | Branch: `fix/issue-481`
-- Touched files: `packages/plugin/src/client.ts`, `packages/plugin/src/client/control-channel.ts`, `packages/plugin/src/control-route.ts`, `packages/plugin/src/index.ts`, `packages/plugin/tests/client-control-fallback.test.ts`, `packages/plugin/tests/control-channel.test.ts`, `packages/plugin/tests/control-runtime.test.ts`, `packages/plugin/tests/plugin-lifecycle.test.ts`
-
 ### #776: fix(plugin): let session/list and session/message run without a workspaceId
 - Author: `@sailtrack410` | Branch: `fix/issue-587`
 - Touched files: `packages/plugin/src/remote-session-tools.ts`, `packages/plugin/src/remote-tools.ts`, `packages/plugin/tests/remote-session-tools.test.ts`
 
-### #772: fix: install the pnpm DSH uses so the profile store matches
-- Author: `@sailtrack410` | Branch: `fix/installer-pnpm-12`
-- Touched files: `.github/workflows/ci.yml`, `docs/installation.md`, `docs/installation.zh.md`, `scripts/install.sh`, `scripts/verify-install-migration.sh`
+## Hot-Zone Source Files (58)
 
-### #770: fix(plugin): 修复多会话下 Relay 建连并发 session/list 触发背压断连
-- Author: `@vccddd` | Branch: `agent/issue-766-bug-1290-relay-4-session-list-relay-`
-- Touched files: `packages/client-core/src/harness-alpha-client.ts`, `packages/client-core/tests/client-core.test.ts`, `packages/plugin/src/harness-remote-bridge.ts`, `packages/plugin/src/server-connection.ts`, `packages/plugin/src/service.ts`, `packages/plugin/src/session-list-cache.ts`, `packages/plugin/tests/harness-remote-bridge.test.ts`, `packages/plugin/tests/server-connection.test.ts`, `packages/plugin/tests/session-list-cache.test.ts`, `packages/webrtc/src/index.ts`, `packages/webrtc/src/serial-send.ts`, `packages/webrtc/src/websocket-backpressure.ts`, `packages/webrtc/tests/serial-send.test.ts`
-
-### #747: fix(acp): 补齐 ACP 事件序列与历史水位线模型，修复长会话重放重复、运行态卡死与滚动下拽
-- Author: `@vccddd` | Branch: `agent/issue-739-bug`
-- Touched files: `docs/protocol.md`, `packages/app-core/src/screens/chat/use-chat-scroll.ts`, `packages/app-core/src/services/cursor.ts`, `packages/app-core/src/state/acp-backend-helpers.ts`, `packages/app-core/src/state/connection-actions.ts`, `packages/app-core/src/state/session-actions.ts`, `packages/app-core/src/state/session-event-actions.ts`, `packages/app-core/src/state/session-runtime.ts`, `packages/app-core/src/state/store-state.ts`, `packages/app-core/tests/cursor-frame.test.ts`, `packages/app-core/tests/session-recovery.test.ts`, `packages/app-core/tests/use-chat-scroll-tail.test.ts`, `packages/client-core/src/acp-client.ts`, `packages/client-core/tests/acp-client.test.ts`, `packages/plugin/src/acp/gateway.ts`, _(+11 more)_
-
-## Hot-Zone Source Files (86)
-
-- `.github/workflows/ci.yml` (#772)
-- `apps/harmony/entry/src/main/ets/entryability/EntryAbility.ets` (#810)
-- `apps/harmony/entry/src/main/ets/net/HarnessClient.ets` (#810)
-- `apps/harmony/entry/src/main/ets/pages/Index.ets` (#810)
-- `apps/harmony/entry/src/main/ets/services/AppRuntime.ets` (#810)
-- `apps/harmony/entry/src/main/ets/services/I18n.ets` (#810)
 - `apps/server/src/gateway.ts` (#856)
 - `apps/server/src/server.ts` (#856)
 - `apps/server/src/store.ts` (#856)
 - `fixtures/pbt-traceability.json` (#862)
+- `package.json` (#862)
 - `packages/app-core/src/lib/workspace-tree.ts` (#858)
 - `packages/app-core/src/screens/chat/chat-search.ts` (#858)
-- `packages/app-core/src/screens/chat/use-chat-scroll.ts` (#747)
-- `packages/app-core/src/services/cursor.ts` (#858, #747)
+- `packages/app-core/src/services/cursor.ts` (#858)
 - `packages/app-core/src/services/native-chacha-poly.ts` (#856)
-- `packages/app-core/src/state/acp-backend-helpers.ts` (#747)
-- `packages/app-core/src/state/connection-actions.ts` (#747)
 - `packages/app-core/src/state/event-reducer.ts` (#858)
-- `packages/app-core/src/state/session-actions.ts` (#747)
-- `packages/app-core/src/state/session-event-actions.ts` (#747)
-- `packages/app-core/src/state/session-runtime.ts` (#858, #747)
-- `packages/app-core/src/state/store-state.ts` (#747)
-- `packages/client-core/src/acp-client.ts` (#861, #747)
+- `packages/app-core/src/state/session-runtime.ts` (#858)
+- `packages/client-core/src/acp-client.ts` (#861)
 - `packages/client-core/src/chunked-transfer.ts` (#861)
 - `packages/client-core/src/codex-client.ts` (#861)
-- `packages/client-core/src/harness-alpha-client.ts` (#856, #770)
+- `packages/client-core/src/harness-alpha-client.ts` (#856)
 - `packages/crypto/src/index.ts` (#857)
 - `packages/crypto/src/node-chacha-poly.ts` (#857)
 - `packages/crypto/src/noise.ts` (#857)
+- `packages/plugin/package.json` (#862)
 - `packages/plugin/src/acp/adapters/antigravity-process.ts` (#859)
 - `packages/plugin/src/acp/adapters/antigravity/transcript-watcher.ts` (#859)
 - `packages/plugin/src/acp/adapters/claude-process.ts` (#859)
@@ -140,66 +104,46 @@
 - `packages/plugin/src/acp/adapters/isolated-process.ts` (#859)
 - `packages/plugin/src/acp/adapters/opencode-process.ts` (#859)
 - `packages/plugin/src/acp/adapters/stdio-jsonrpc.ts` (#859)
-- `packages/plugin/src/acp/gateway.ts` (#747)
-- `packages/plugin/src/acp/history-events.ts` (#747)
-- `packages/plugin/src/acp/peer-bridge.ts` (#747)
-- `packages/plugin/src/acp/virtual-contract.ts` (#747)
-- `packages/plugin/src/acp/virtual-live.ts` (#747)
-- `packages/plugin/src/client-capabilities.ts` (#747)
-- `packages/plugin/src/client-connection.ts` (#899)
-- `packages/plugin/src/client-runtime-contract.ts` (#899, #747)
-- `packages/plugin/src/client-runtime.ts` (#747)
-- `packages/plugin/src/client.ts` (#778)
-- `packages/plugin/src/client/control-channel.ts` (#778)
 - `packages/plugin/src/client/oauth-qr.ts` (#861)
 - `packages/plugin/src/client/settings.ts` (#861)
 - `packages/plugin/src/client/workspaces.ts` (#861)
-- `packages/plugin/src/control-route.ts` (#856, #778)
-- `packages/plugin/src/harness-remote-bridge.ts` (#901, #856, #770)
+- `packages/plugin/src/control-route.ts` (#856)
+- `packages/plugin/src/harness-remote-bridge.ts` (#856)
 - `packages/plugin/src/host-pairing.ts` (#856)
-- `packages/plugin/src/index.ts` (#778)
 - `packages/plugin/src/loopback-host.ts` (#856)
 - `packages/plugin/src/remote-directory-browser.ts` (#856)
 - `packages/plugin/src/remote-file-download.ts` (#856)
 - `packages/plugin/src/remote-session-tools.ts` (#776)
 - `packages/plugin/src/remote-tools.ts` (#776)
-- `packages/plugin/src/server-connection.ts` (#856, #770)
+- `packages/plugin/src/server-connection.ts` (#856)
 - `packages/plugin/src/server-credentials.ts` (#856)
-- `packages/plugin/src/service.ts` (#770, #747)
-- `packages/plugin/src/session-list-cache.ts` (#770)
+- `packages/plugin/src/session-list-cache.ts` (#941)
 - `packages/plugin/src/virtual-peer-transfer.ts` (#861)
 - `packages/plugin/src/workspace-git.ts` (#859)
 - `packages/plugin/src/workspace-path-guard.ts` (#856)
 - `packages/plugin/src/workspace-turn-diff.ts` (#859)
 - `packages/plugin/src/workspace-upload.ts` (#856)
 - `packages/protocol/src/base64.ts` (#857)
-- `packages/protocol/src/index.ts` (#857, #747)
+- `packages/protocol/src/index.ts` (#857)
 - `packages/protocol/src/wire-json.ts` (#857)
 - `packages/webrtc/src/adaptive-transport.ts` (#856)
 - `packages/webrtc/src/control-lease.ts` (#856)
-- `packages/webrtc/src/index.ts` (#770)
 - `packages/webrtc/src/rtc-chunking.ts` (#857)
-- `packages/webrtc/src/serial-send.ts` (#770)
-- `packages/webrtc/src/websocket-backpressure.ts` (#770)
 - `scripts/check-pbt-traceability.mjs` (#862)
 - `scripts/check-repository-contracts.d.mts` (#862)
 - `scripts/e2e/compat-matrix.ts` (#854)
 - `scripts/e2e/compat-peer.ts` (#854)
 - `scripts/formal-verify.mjs` (#862)
-- `scripts/install.sh` (#772)
 - `scripts/pbt.d.mts` (#862)
 - `scripts/pbt.mjs` (#862)
-- `scripts/verify-install-migration.sh` (#772)
 
 ## Recent Open Upstream Issues (Top 30)
 
-- #919: [Bug][iOS] Host 返回的文件无法在 App 内打开：图片无法保存到相册，其他文件无法分享或存入「文件」App [area: ui, bug, platform: ios]
+- #937: Mobile client loops on 'rpc call close': 5s health probe kills a carrier that still delivers, and the relay-downgrade memory never applies on Wi-Fi [area: connection, bug, platform: android, platform: ios]
 - #873: [Bug]: ACP 与 AGY (Antigravity) 在移动端 App 使用体验现状问题梳理 [area: host, area: plugins, area: ui, bug, platform: android, platform: ios]
-- #872: [Bug] PeerConnection 关闭后 WebRTC 线程不释放：Linux 下线程数随重连单调增长，需定期重启 Host [area: connection, area: host, bug, compatibility, performance, status: upstream]
 - #871: [Bug]: HarmonyOS PC (HMFS)：凭据锁硬链接被 EPERM 拒绝、私钥 0600 校验无法满足，Remote 无法初始化 [area: host, bug, compatibility]
 - #865: [Feature]: @dsh-remote/webrtc这个包能发布出来吗 [area: connection, enhancement]
 - #864: [Bug] 崩溃/断电后凭据文件被零填充：atomicWritePrivate 在 rename 前缺少 fsync [area: host, bug]
-- #853: [Bug]: UI issue in long chat [area: ui, bug, platform: android]
 - #850: [Feature]: 为 remote_* 工具补充模型选择能力（remote_list_models / remote_select_model） [area: host, area: plugins, enhancement]
 - #836: [Bug] 仅能经 HTTP 代理出网的 Linux / 容器环境：Host 控制连接（ws）不使用 HTTPS_PROXY，设备永久离线（0.6.9） [area: connection, area: host, bug, compatibility]
 - #832: [Bug] 移动端 ask_user_question 卡片：「提交回答」很难点中——待答卡片被挤进 400pt 嵌套滚动区 [area: ui, bug, platform: android, platform: ios]
@@ -214,12 +158,14 @@
 - #782: [Feature]: Web 端应显示当前会话运行模式（PTC / 标准等），避免 MCP 上下文占用失控 [area: ui, enhancement, platform: web]
 - #781: [Feature]: 是否考虑引入跨端模型借出 / 借用功能（已在我自己的fork上实现） [area: connection, area: host, area: plugins, enhancement]
 - #769: [Feature]: 远程通信与 Relay 传输系统性优化建议（会话分页增量、优先级队列、二进制压缩协议与多网卡直连治理） [area: connection, area: host, area: server, compatibility, enhancement, performance, platform: android, platform: ios, platform: web]
-- #766: [Bug]: 会话数较多（~1290条）时，Relay 建连并发 4 次全量 session/list 触发背压/断流，导致 Relay 始终无法发送消息（LAN 正常） [area: connection, area: host, area: server, bug, compatibility, performance, platform: android]
 - #746: Hosted installer fails with user-managed Node and mixed pnpm stores [area: host, area: server, bug, compatibility, documentation]
 - #739: [Bug]: 事件序列模型失效 [area: connection, area: host, area: ui, bug, compatibility, platform: android]
 - #736: [Bug][Android] 回复中的段落/列表项无法跨块选择，只能一段一段复制（RN 选区绑定单个 Text；电脑端正常） [area: ui, bug, enhancement, platform: android, platform: ios]
 - #698: [Bug][Android] 切后台/息屏即断：WebRTC 数据通道被系统冻结，主机侧确认为对端主动关闭（821 次全为 WebRTC data channel closed.） [area: connection, bug, platform: android, status: needs-info]
 - #666: [Bug]: DSH Go移动端扫码授权失败 [area: connection, area: host, bug, compatibility, platform: android, status: needs-info]
+- #650: [Feature]: 手机端统一置顶区——跨后端（DSH/Codex/ACP）、跨项目集中显示置顶会话（合并原 #651） [area: host, area: ui, enhancement, platform: android, platform: ios]
 - #587: [Bug] Host-side session/message & session/list RPC loses target fields → zod error, while session/read with identical target works [area: host, bug]
+- #546: [Bug]: HarmonyOS 真机连接必现断开：Host 在 WebRTC selected-path 探测未完成时拒绝回包并掐断整条隧道 [area: connection, bug, platform: harmony]
+- #186: [Proposal] 建立 ds-harness-remote 自有的 Remote Plugin 体系 [area: host, area: plugins, area: ui, enhancement, platform: android, platform: web]
 - #119: DS Harness Remote 内测群招募 / Beta Testing Group [announcement]
 - #20: iOS 版本内测招募 / iOS Beta Testing [announcement, platform: ios]
