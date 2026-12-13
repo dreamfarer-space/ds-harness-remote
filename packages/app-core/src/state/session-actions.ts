@@ -7,7 +7,7 @@ import { isSubagentSession } from '../lib/session-kind'
 import { isAbsoluteHostPath, isAcpManagedBackend } from '../lib/workspace-key'
 import { readAcpBackendHistory } from '../services/acp-backends'
 import { normalizeAcpModels, selectAcpModel } from '../services/acp-models'
-import { createCodexTimelineState, projectCodexThread } from '@dsh-remote/client-core'
+import { createCodexTimelineState, projectCodexThread } from '@ds-harness-remote/client-core'
 import { friendlyError, isRecoverableTransportError, isRpcTimeoutError, isStreamTimeoutError } from '../lib/errors'
 import { strings as zhCN } from '../locales/i18n'
 import {
@@ -17,6 +17,7 @@ import {
   codexGoalFrame,
   codexThreadId,
   isCodexPermissionPreset,
+  normalizeCachedCodexItems,
   readCodexHistoryPage,
   readCodexSession,
   withCodexPermission,
@@ -48,6 +49,7 @@ import type { AppState, HandoffSessionResult } from './store-state'
 export const ACP_PAGE_SIZE = 60
 const BUILT_IN_ACP_HISTORY_BACKENDS = new Set<string>(ACP_BUILT_IN_BACKENDS.filter(backend => backend !== 'cursor'))
 const AUTO_HISTORY_PAGES = 3
+export const cachedSnapshotItems = new WeakSet<ChatItem>()
 
 function isHistoryPrompt(item: ChatItem): boolean {
   return item.kind === 'message' && item.role === 'user' && !item.id.startsWith('local:')
@@ -64,6 +66,7 @@ export function resolveAcpHistoryPage(
   sessionId: string,
   merged: import('../types').ChatItem[],
   details: { hasMore?: boolean; oldestSeq?: number },
+  visibleCount = ACP_PAGE_SIZE,
 ): { tail: import('../types').ChatItem[]; historyHasMore: boolean; oldestLoadedSeq?: number } {
   if (details.hasMore !== undefined) {
     acpOlderHistory.delete(sessionId)
@@ -74,14 +77,15 @@ export function resolveAcpHistoryPage(
       ...(hasMore ? { oldestLoadedSeq: details.oldestSeq } : {}),
     }
   }
-  return storeAcpPagedMessages(sessionId, merged)
+  return storeAcpPagedMessages(sessionId, merged, visibleCount)
 }
 
 export function storeAcpPagedMessages(
   sessionId: string,
   merged: import('../types').ChatItem[],
+  visibleCount = ACP_PAGE_SIZE,
 ): { tail: import('../types').ChatItem[]; historyHasMore: boolean; oldestLoadedSeq?: number } {
-  const splitAt = Math.max(0, merged.length - ACP_PAGE_SIZE)
+  const splitAt = Math.max(0, merged.length - Math.max(ACP_PAGE_SIZE, visibleCount))
   const older = merged.slice(0, splitAt)
   const tail = merged.slice(splitAt)
   if (older.length > 0) acpOlderHistory.set(sessionId, older)
@@ -562,9 +566,16 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
       const memoryScope = browseScope(get())
       const cachedSnapshot = canPersistSnapshot() ? getCachedSessionMessages(memoryScope, session.sessionId) : undefined
       const inMemoryMessages = get().messages[session.sessionId]
-      const preservedMessages = (inMemoryMessages && inMemoryMessages.length > 0)
+      const usingSnapshot = !(inMemoryMessages && inMemoryMessages.length > 0) && Boolean(cachedSnapshot && cachedSnapshot.length > 0)
+      if (usingSnapshot && cachedSnapshot !== undefined) {
+        for (const item of cachedSnapshot) cachedSnapshotItems.add(item)
+      }
+      const savedMessages = (inMemoryMessages && inMemoryMessages.length > 0)
         ? inMemoryMessages
         : (cachedSnapshot && cachedSnapshot.length > 0 ? cachedSnapshot : undefined)
+      const preservedMessages = session.backend === 'codex' && savedMessages !== undefined
+        ? normalizeCachedCodexItems(savedMessages)
+        : savedMessages
       const syncHandoffOrigin = (items: readonly ChatItem[] | undefined) => {
         if (!canPersistSnapshot() || items === undefined || items.length === 0) return
         const detected = extractHandoffOriginFromItems(items)
@@ -576,6 +587,7 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
         syncHandoffOrigin(preservedMessages)
         set(state => ({
           busyAction: undefined,
+          harnessTimeline: undefined,
           selectedSession: session,
           sessions: state.sessions.some(item => item.sessionId === session.sessionId)
             ? state.sessions
@@ -612,7 +624,8 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
         if (runtime.browsePages.size > 32) runtime.browsePages.delete(runtime.browsePages.keys().next().value!)
       }
       const cachedPage = runtime.browsePages.get(pageKey(session.sessionId))
-      const cachedIds = new Set((get().messages[session.sessionId] ?? []).map(item => item.id))
+      const cachedItems = inMemoryMessages?.length ? preservedMessages ?? [] : []
+      const cachedIds = new Set(cachedItems.map(item => item.id))
       let contiguousCache = false
       const browseLive = (items: import('../types').ChatItem[], existing: import('../types').ChatItem[]) => {
         contiguousCache = items.some(item => cachedIds.has(item.id))
@@ -653,6 +666,7 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
       // session's model).
       set(state => ({
         busyAction: `session:${session.sessionId}`,
+        harnessTimeline: undefined,
         codexReadySessionId: undefined,
         acpReadOnlySessionId: undefined,
         selectedSession: session,
@@ -809,7 +823,7 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
             const snapshotActiveTurnId = runtime.activeCodexTimeline?.session.nativeId === threadId
               ? runtime.activeCodexTimeline.activeTurnId
               : undefined
-            let subscribedStream: import('@dsh-remote/client-core').CodexStream | undefined
+            let subscribedStream: import('@ds-harness-remote/client-core').CodexStream | undefined
             let streamClosed = false
             let ready = false
             const stream = await client.subscribe(
@@ -1011,11 +1025,15 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
             const hasAcpHistory = details.events.length > 0 || acpBackend !== 'cursor'
             const currentLocals = new Map(currentMessages.filter(item => item.id.startsWith('local:')).map(item => [item.id, item]))
             const cached = hasAcpHistory ? cleanExisting.map(item => currentLocals.get(item.id) ?? item) : []
-            const { history, confirmedIds, retainedIds } = reconcileAcpCachedPrompts(items, cached)
+            const { history, confirmedIds, retainedIds, supersededIds } = reconcileAcpCachedPrompts(items, cached, {
+              snapshotItems: cachedSnapshotItems,
+              historyRunning: details.running,
+              historyHasMore: details.hasMore,
+            })
             const historyWithCachedTail = retainedIds.size === 0 ? history
               : [...history, ...currentMessages.filter(item => retainedIds.has(item.id))]
             const liveDeltas = currentMessages.filter(item => !retainedIds.has(item.id) && !isSettledEphemeralInteraction(item) && (!initialAcpIds.has(item.id)
-              || (item.id.startsWith('local:') && !confirmedIds.has(item.id))
+              || (item.id.startsWith('local:') && !confirmedIds.has(item.id) && !supersededIds.has(item.id))
               || isPendingInteraction(item)))
             const merged = hasAcpHistory
               ? mergeAcpHistoryAndLive(historyWithCachedTail, liveDeltas)
@@ -1733,6 +1751,7 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
           busyAction: undefined,
           ...(state.selectedSession?.sessionId === sessionId ? {
             selectedSession: undefined,
+            harnessTimeline: undefined,
             sessionModels: undefined,
             permissionSelecting: false,
             modelSelecting: false,

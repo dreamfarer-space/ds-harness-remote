@@ -28,7 +28,7 @@ import { shouldConfirmSwipeRightOpen, shouldStartSwipeRightToOpen } from '../lib
 import { formatHandoffPayload, type PendingHandoffDraft } from '../lib/handoff-context'
 import { isSubagentSession } from '../lib/session-kind'
 import { applyChangeQuoteDraft, type DiffReviewComment } from '../lib/unified-diff'
-import type { WorkspaceGitTurnSummary } from '@dsh-remote/protocol'
+import type { WorkspaceGitTurnSummary } from '@ds-harness-remote/protocol'
 import { fetchWorkspaceGitTurns } from '../services/workspace-git'
 import { isAcpManagedBackend, workspaceStableKey } from '../lib/workspace-key'
 import { strings } from '../locales/i18n'
@@ -508,7 +508,13 @@ export function ChatScreen({
     confirmInboundShareSession(sessionId, deviceId)
   }, [])
 
-  const handleDrawerSelect = useCallback(async (next: RemoteSession) => {
+  const [bodySearchTarget, setBodySearchTarget] = useState<BodySearchTarget>()
+  const clearBodySearchTarget = useCallback(() => setBodySearchTarget(undefined), [])
+  const handleDrawerSelect = useCallback(async (next: RemoteSession, bodyMatch?: { query: string; snippet: string }) => {
+    clearBodySearchTarget()
+    const selection = useAppStore.getState()
+    const selectedHost = selection.selectedDevice?.deviceId
+    const scope = browseScope(selection)
     const seq = ++selectRequestSeqRef.current
     if (splitNavRef.current) markConversationChosen()
     if (getInboundSharePickState().phase === 'pick-session') {
@@ -520,10 +526,15 @@ export function ChatScreen({
     if (!splitNavRef.current && visible) {
       scheduleOverlayDrawerClose(seq)
     }
-    if (await pending && !splitNavRef.current && !visible) {
-      scheduleOverlayDrawerClose(seq)
+    const opened = await pending
+    if (opened && !splitNavRef.current && !visible) scheduleOverlayDrawerClose(seq)
+    const current = useAppStore.getState()
+    if (opened && bodyMatch !== undefined && seq === selectRequestSeqRef.current && selectedHost !== undefined
+      && current.selectedDevice?.deviceId === selectedHost && browseScope(current) === scope
+      && current.selectedSession?.sessionId === next.sessionId && (current.selectedSession.backend ?? 'harness') === 'harness') {
+      setBodySearchTarget({ scope, hostId: selectedHost, sessionId: next.sessionId, ...bodyMatch })
     }
-  }, [confirmShareSessionTarget, markConversationChosen, scheduleOverlayDrawerClose])
+  }, [clearBodySearchTarget, confirmShareSessionTarget, markConversationChosen, scheduleOverlayDrawerClose])
 
   const handleInboundShareApplied = useCallback(() => {
     markConversationChosen()
@@ -703,6 +714,8 @@ export function ChatScreen({
                 </BotChatImageProvider>
               ) : (
                 <ChatConversationPane
+                  bodySearchTarget={bodySearchTarget}
+                  clearBodySearchTarget={clearBodySearchTarget}
                   active={active}
                   suppressAutoSelect={suppressAutoSelect}
                   splitNav={splitNav}
@@ -753,7 +766,17 @@ export function ChatScreen({
   )
 }
 
+interface BodySearchTarget {
+  scope: string
+  hostId: string
+  sessionId: string
+  query: string
+  snippet: string
+}
+
 interface ChatConversationPaneProps {
+  bodySearchTarget?: BodySearchTarget
+  clearBodySearchTarget: () => void
   active: boolean
   suppressAutoSelect: boolean
   splitNav: boolean
@@ -776,6 +799,8 @@ interface ChatConversationPaneProps {
 }
 
 const ChatConversationPane = memo(function ChatConversationPane({
+  bodySearchTarget,
+  clearBodySearchTarget,
   active,
   suppressAutoSelect,
   splitNav,
@@ -821,6 +846,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
   const historyTurnIncomplete = useAppStore(state => state.historyTurnIncomplete)
   const historyHasMore = useAppStore(state => state.historyHasMore)
   const historyLoadingOlder = useAppStore(state => state.historyLoadingOlder)
+  const oldestLoadedSeq = useAppStore(state => state.oldestLoadedSeq)
   const sessionModels = useAppStore(state => state.sessionModels)
   const modelSelecting = useAppStore(state => state.modelSelecting)
   const permissionSelecting = useAppStore(state => state.permissionSelecting)
@@ -1240,11 +1266,12 @@ const ChatConversationPane = memo(function ChatConversationPane({
     return () => clearTimeout(timer)
   }, [searchOpen, searchQuery])
 
-  const { listRef, displaySections, maintainVisibleContentPosition, viewability, awayFromLatest, newContent, jumpToLatest, scrollToSectionKey, onScrollToIndexFailed, beginSendScroll,
+  const { listRef, displaySections, initialNumToRender, maintainVisibleContentPosition, viewability, awayFromLatest, newContent, jumpToLatest, scrollToSectionKey, onScrollToIndexFailed, beginSendScroll,
     onListLayout, onListContentSizeChange, onListScroll, onListDragEnd, onListMomentumEnd,
     onScrollBeginDrag, onMomentumScrollBegin } = useChatScroll({
     session, messages, visibleMessages, visibleSections: chunkedSections, memoryScope, memoryKey,
     panelOpen, searchActive, historyLoadingOlder, busy, setTrajectory,
+    loadOlder: historyHasMore && connection.phase === 'connected' ? loadOlderHistory : undefined,
     drawerOpenRef, cancelScrollRef, onDrawerClosedRef,
   })
 
@@ -1276,6 +1303,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
     }
     if (prevSearchQueryRef.current !== normalizedSearchQuery) {
       prevSearchQueryRef.current = normalizedSearchQuery
+      if (bodySearchTarget !== undefined) return
       const initialIdx = resolveInitialSearchIndex(searchIndex.matches.length)
       setActiveMatchIndex(initialIdx)
       const initialMatch = initialIdx >= 0 ? searchIndex.matches[initialIdx] : undefined
@@ -1285,7 +1313,58 @@ const ChatConversationPane = memo(function ChatConversationPane({
       return
     }
     setActiveMatchIndex(prev => clampSearchIndex(prev, searchIndex.matches.length))
-  }, [searchActive, normalizedSearchQuery, searchIndex, scrollToSectionKey])
+  }, [bodySearchTarget, searchActive, normalizedSearchQuery, searchIndex, scrollToSectionKey])
+
+  const searchedHistory = useRef<{ target: typeof bodySearchTarget; cursor?: number }>({ target: undefined })
+  useEffect(() => {
+    if (bodySearchTarget === undefined || (!splitNav && sessionsOpen)) return
+    if (bodySearchTarget.scope !== memoryScope || bodySearchTarget.hostId !== hostId || bodySearchTarget.sessionId !== session?.sessionId) {
+      clearBodySearchTarget()
+      return
+    }
+    if (searchedHistory.current.target !== bodySearchTarget) {
+      searchedHistory.current = { target: bodySearchTarget }
+      setTrajectory(false)
+      setSearchOpen(true)
+      setSearchQuery(bodySearchTarget.query)
+      setDebouncedSearchQuery(bodySearchTarget.query)
+      return
+    }
+    if (!searchActive || normalizedSearchQuery !== bodySearchTarget.query) return
+    const matches = searchIndex?.matches ?? []
+    const context = bodySearchTarget.snippet.replace(/^[…\s]+|[…\s]+$/gu, '')
+    const contextKeys = context && context !== bodySearchTarget.query
+      ? buildChatSearchIndex(chunkedSections, context, parseMarkdownBlocks).countBySectionKey
+      : undefined
+    const canPage = historyHasMore && oldestLoadedSeq !== undefined && connection.phase === 'connected'
+      && searchedHistory.current.cursor !== oldestLoadedSeq
+    let contextualIndex = -1
+    if (contextKeys) {
+      for (let index = matches.length - 1; index >= 0; index--) {
+        if (contextKeys.has(matches[index]!.sectionKey)) {
+          contextualIndex = index
+          break
+        }
+      }
+    }
+    const matchIndex = contextualIndex >= 0 ? contextualIndex
+      : contextKeys === undefined || (!canPage && !historyLoadingOlder) ? resolveInitialSearchIndex(matches.length) : -1
+    const match = matches[matchIndex]
+    if (match !== undefined) {
+      setActiveMatchIndex(matchIndex)
+      scrollToSectionKey(match.sectionKey)
+      clearBodySearchTarget()
+    } else if (!historyLoadingOlder) {
+      if (!canPage) {
+        clearBodySearchTarget()
+        return
+      }
+      searchedHistory.current.cursor = oldestLoadedSeq
+      void loadOlderHistory()
+    }
+  }, [bodySearchTarget, chunkedSections, clearBodySearchTarget, connection.phase, historyHasMore, historyLoadingOlder,
+    hostId, loadOlderHistory, memoryScope, normalizedSearchQuery, oldestLoadedSeq, scrollToSectionKey, searchActive,
+    searchIndex, session?.sessionId, sessionsOpen, splitNav])
 
   const activeMatch = searchIndex !== undefined && activeMatchIndex >= 0 && activeMatchIndex < searchIndex.matches.length
     ? searchIndex.matches[activeMatchIndex]
@@ -1302,6 +1381,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
   }
 
   const closeSearchInChat = () => {
+    clearBodySearchTarget()
     if (searchFocusTimerRef.current !== undefined) {
       clearTimeout(searchFocusTimerRef.current)
       searchFocusTimerRef.current = undefined
@@ -1453,12 +1533,8 @@ const ChatConversationPane = memo(function ChatConversationPane({
   const connected = connection.phase === 'connected' && !reconnectingSession
 
   const openWorkspaceFile = useCallback((path: string) => {
-    if (!connected) {
-      Alert.alert(strings.tools.files, strings.chat.offlineNotice)
-      return
-    }
     setPreviewFilePath(path)
-  }, [connected])
+  }, [])
 
   useEffect(() => {
     openFileLinkRef.current = openWorkspaceFile
@@ -2431,8 +2507,12 @@ const ChatConversationPane = memo(function ChatConversationPane({
           query={searchQuery}
           hasActiveQuery={normalizedSearchQuery.length > 0}
           matchCount={searchMatchCount}
+          locating={bodySearchTarget !== undefined}
           activeIndex={clampSearchIndex(activeMatchIndex, searchMatchCount)}
-          onChangeQuery={setSearchQuery}
+          onChangeQuery={query => {
+            clearBodySearchTarget()
+            setSearchQuery(query)
+          }}
           onPrev={() => stepSearch('prev')}
           onNext={() => stepSearch('next')}
           onSubmit={() => Keyboard.dismiss()}
@@ -2540,7 +2620,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
           data={displaySections}
           keyExtractor={item => item.key}
           renderItem={renderChatItem}
-          initialNumToRender={2}
+          initialNumToRender={initialNumToRender}
           maxToRenderPerBatch={1}
           updateCellsBatchingPeriod={32}
           windowSize={3}
@@ -2751,7 +2831,8 @@ const ChatConversationPane = memo(function ChatConversationPane({
         />
       )}
       <FileViewerModal
-        visible={previewFilePath !== undefined && connected}
+        visible={previewFilePath !== undefined}
+        offline={!connected}
         sessionId={session.sessionId}
         file={previewFilePath ?? ''}
         onClose={() => setPreviewFilePath(undefined)}

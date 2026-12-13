@@ -1,5 +1,5 @@
-import { AgentAcpClient } from '@dsh-remote/client-core'
-import { ACP_TOOL_STREAM_ENDPOINTS } from '@dsh-remote/protocol'
+import { AgentAcpClient } from '@ds-harness-remote/client-core'
+import { ACP_TOOL_STREAM_ENDPOINTS } from '@ds-harness-remote/protocol'
 import { AcpSessionHistoryCache } from '../session-history-cache.js'
 import type { RemoteTypertGatewayTarget, TypertGatewayRequest, TypertRpcResult } from '../typert-gateway-contract.js'
 import type { AcpCatalogBackend, AcpModelSelection, AcpVirtualWorkspaceView } from './virtual-catalog.js'

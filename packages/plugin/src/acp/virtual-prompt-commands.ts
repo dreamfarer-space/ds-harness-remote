@@ -1,4 +1,4 @@
-import type { AcpAvailableCommand, AcpSessionModels, AcpSessionModes } from '@dsh-remote/protocol'
+import type { AcpAvailableCommand, AcpSessionModels, AcpSessionModes } from '@ds-harness-remote/protocol'
 import { acpImageContent, parseAcpImage, type AcpImage } from './image-content.js'
 import { modelCatalog, type AcpCatalogBackend, type AcpModelSelection } from './virtual-catalog.js'
 import {

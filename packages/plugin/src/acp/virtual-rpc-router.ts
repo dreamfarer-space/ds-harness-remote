@@ -1,4 +1,4 @@
-import { ACP_TOOL_CALL_ENDPOINTS } from '@dsh-remote/protocol'
+import { ACP_TOOL_CALL_ENDPOINTS } from '@ds-harness-remote/protocol'
 import type { RemoteTypertGatewayTarget, TypertRpcResult } from '../typert-gateway-contract.js'
 import type { AcpCatalogBackend, AcpVirtualWorkspaceView } from './virtual-catalog.js'
 import { modelCatalog, nativeWorkspace } from './virtual-catalog.js'
