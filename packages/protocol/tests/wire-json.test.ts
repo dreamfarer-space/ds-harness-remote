@@ -53,6 +53,19 @@ describe('wire JSON decoding', () => {
         name: 'escaped key distinct from unescaped key',
         run: () => expect(parseWireJson('{"a\\"b":1,"ab":2,"\\u0063":3}')).toEqual({ 'a"b': 1, ab: 2, c: 3 }),
       },
+      {
+        name: 'wide object with many unescaped keys and large string value',
+        run: () => {
+          const entries: string[] = []
+          for (let i = 0; i < 2000; i += 1) entries.push(`"k${i}":${i}`)
+          entries.push(`"blob":"${'A'.repeat(32768)}"`)
+          const parsed = parseWireJson(`{${entries.join(',')}}`) as Record<string, unknown>
+          expect(parsed.k0).toBe(0)
+          expect(parsed.k1999).toBe(1999)
+          expect((parsed.blob as string).length).toBe(32768)
+          expect(() => parseWireJson(`{${entries.join(',')},"k0":999}`)).toThrow('Invalid wire JSON.')
+        },
+      },
     ])
   })
 

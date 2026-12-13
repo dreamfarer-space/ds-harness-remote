@@ -40,8 +40,12 @@ export function parseWireJson(input: string | Uint8Array): unknown {
         const keys = objects[objects.length - 1]!
         let hasEscape = hasEscapedQuote
         if (!hasEscape) {
-          const firstSlash = text.indexOf('\\', start + 1)
-          hasEscape = firstSlash !== -1 && firstSlash < end
+          for (let k = start + 1; k < end; k += 1) {
+            if (text.charCodeAt(k) === 92 /* '\\' */) {
+              hasEscape = true
+              break
+            }
+          }
         }
         const key: string = hasEscape ? JSON.parse(text.slice(start, end + 1)) : text.slice(start + 1, end)
         if (keys.has(key)) throw new Error('Duplicate JSON field.')

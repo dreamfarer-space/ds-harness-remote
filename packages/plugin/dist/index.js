@@ -64744,8 +64744,12 @@ function parseWireJson(input4) {
         const keys = objects[objects.length - 1];
         let hasEscape = hasEscapedQuote;
         if (!hasEscape) {
-          const firstSlash = text.indexOf("\\", start + 1);
-          hasEscape = firstSlash !== -1 && firstSlash < end;
+          for (let k = start + 1; k < end; k += 1) {
+            if (text.charCodeAt(k) === 92) {
+              hasEscape = true;
+              break;
+            }
+          }
         }
         const key = hasEscape ? JSON.parse(text.slice(start, end + 1)) : text.slice(start + 1, end);
         if (keys.has(key))
