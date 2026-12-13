@@ -1,4 +1,4 @@
-import type { CodexPermissionPreset } from '@dsh-remote/protocol'
+import type { CodexPermissionPreset } from '@ds-harness-remote/protocol'
 import {
   clampDetachedApprovalGraceSec,
   DEFAULT_DETACHED_APPROVAL_GRACE_SEC,
@@ -309,6 +309,7 @@ export class CodexRemoteDomain {
 
   async detachPeer(connectionId: string): Promise<void> {
     const threadIds = this.peerThreads.get(connectionId) ?? new Set<string>()
+    for (const threadId of threadIds) this.threadLifecycle.endDraft(threadId, connectionId)
     this.peerThreads.delete(connectionId)
     if (this.peers.has(connectionId)) this.peers.delete(connectionId)
     this.peerDeviceIds.delete(connectionId)
@@ -721,6 +722,7 @@ export class CodexRemoteDomain {
       this.threadLifecycle.active(threadId, false)
     }
     if (message.method === 'turn/started' && threadId !== undefined) {
+      this.threadLifecycle.endDraft(threadId)
       this.threadLifecycle.active(threadId, true)
       this.approvalsAndTurns.handleTurnStarted(threadId, extractTurnId(message.params))
     }

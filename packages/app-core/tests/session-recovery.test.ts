@@ -1,5 +1,6 @@
+import replayedFrame from '../../protocol/fixtures/protocol/v1/acp/replayed-frame.json'
 import { runScenarios, scenarioName } from '../../../scripts/test-scenarios.mjs'
-import { AgentAcpClient } from '@dsh-remote/client-core'
+import { AgentAcpClient } from '@ds-harness-remote/client-core'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ChatItem, HistoryEntry, MuxStreamFrame, RemoteSession } from '../src/types'
 import { applyMuxFrame, foldHistory } from '../src/state/event-reducer'
@@ -7,12 +8,14 @@ import { mergeAcpHistoryAndLive } from '../src/services/cursor'
 import { inboxQueuedItems, mergeHistoryAndLive, prependHistory, reconcileDeliveryStates } from '../src/state/message-helpers'
 import { workspaceStableKey } from '../src/lib/workspace-key'
 import { ForegroundConnectionRecovery } from '../src/services/connection-recovery'
+import { readTimeline } from '../src/lib/harness-timeline'
+import { browseScope, getCachedSessionMessages, saveSessionMessagesSnapshot, useBrowseMemory } from '../src/services/browse-memory'
 
 const { proxy, transport, storage, authenticate, acp, codex, botDispatch, network } = vi.hoisted(() => ({
   proxy: { sessionHistory: vi.fn(), messageFeedbackList: vi.fn(), sessionModels: vi.fn(), sessionSelectModel: vi.fn(),
     agentPresetList: vi.fn(), agentPresetSelect: vi.fn(), agentTeamSetEnabled: vi.fn(), sessionCancel: vi.fn(),
     sessionList: vi.fn(), sessionCreate: vi.fn(), hostDescribe: vi.fn(), workspaceList: vi.fn(), workspaceArchiveSession: vi.fn(), sessionSelectPermission: vi.fn(), sessionPrompt: vi.fn(), sessionUpdateQueue: vi.fn() },
-  transport: { connect: vi.fn(), close: vi.fn(), checkHealth: vi.fn(), getNetworkDetails: vi.fn(), refreshBackends: vi.fn(), hasCodex: vi.fn(), hasCursor: vi.fn(), hasAntigravity: vi.fn(), hasPi: vi.fn(), hasOpencode: vi.fn(), hasClaude: vi.fn(), hasHermes: vi.fn(), hasKimi: vi.fn(), requireClaude: vi.fn(), requireHermes: vi.fn(), requireKimi: vi.fn(), requireSessionTools: vi.fn() },
+  transport: { connect: vi.fn(), close: vi.fn(), checkHealth: vi.fn(), getNetworkDetails: vi.fn(), refreshBackends: vi.fn(), hasCodex: vi.fn(), hasCursor: vi.fn(), hasAntigravity: vi.fn(), hasPi: vi.fn(), hasOpencode: vi.fn(), hasClaude: vi.fn(), hasHermes: vi.fn(), hasKimi: vi.fn(), requireClaude: vi.fn(), requireHermes: vi.fn(), requireKimi: vi.fn(), requireSessionTools: vi.fn(), statsMode: 'Relay' },
   acp: { call: vi.fn(), transferCall: vi.fn(), openStream: vi.fn(), prompt: vi.fn(), sessionModels: vi.fn(), selectModel: vi.fn(), setMode: vi.fn(), selectPermission: vi.fn(), archiveSession: vi.fn(), createSession: vi.fn() },
   storage: { saveRecentWorkspaces: vi.fn(), loadHostGateway: vi.fn(async (_key: string): Promise<string | null> => null), saveHostGateway: vi.fn(async (_key: string, _origin: string | null) => undefined), saveLastConnectedDeviceId: vi.fn(), loadCodexPermissionPresets: vi.fn(), saveCodexPermissionPreset: vi.fn() },
   codex: { request: vi.fn(), subscribe: vi.fn() },
@@ -50,7 +53,7 @@ vi.mock('../src/services/connection', async () => {
     requireHermes() { transport.requireHermes(); return acp }
     requireKimi() { transport.requireKimi(); return acp }
     getNetworkDetails = transport.getNetworkDetails
-    getStats() { return { mode: 'Relay', connected: true } }
+    getStats() { return { mode: transport.statsMode, connected: true } }
   } }
 })
 vi.mock('../src/services/storage', () => storage)
@@ -73,6 +76,7 @@ const page = (events: HistoryEntry[], throughSeq = 10) => ({ events, throughSeq,
 
 const prepareScenario1 = () => {
   vi.resetAllMocks()
+  transport.statsMode = 'Relay'
   network.preferred = ['relay']
   transport.checkHealth.mockResolvedValue(true)
   transport.getNetworkDetails.mockResolvedValue(undefined)
@@ -111,6 +115,43 @@ const prepareScenario1 = () => {
 beforeEach(prepareScenario1)
 
 describe('Harness session history routing', () => {
+  it('keeps Timeline across catalog sync, rejects stale or foreign data and recovers on a newer view', async () => {
+    const update = (seq: number, value: unknown, sessionId = 's1') => useAppStore.getState().handleMuxFrame({
+      rpcId: '', payload: { type: 'session/projection', sessionId, key: 'timeline', value, seq },
+    })
+    const current = () => readTimeline(useAppStore.getState().harnessTimeline?.value)?.active?.title
+    const first = { activeTreeId: 'a', trees: [{ id: 'a', title: 'Plan', tasks: [] }] }
+    update(5, first)
+    await useAppStore.getState().syncHarnessCatalog()
+    expect(proxy.sessionList).toHaveBeenCalled()
+    expect(current()).toBe('Plan')
+    expect(useAppStore.getState().selectedSession?.projections?.values?.timeline).toBeUndefined()
+    update(6, { incompatible: true })
+    update(5, first)
+    update(7, first, 'other')
+    expect(current()).toBeUndefined()
+    update(8, first)
+    expect(current()).toBe('Plan')
+    update(9, undefined)
+    update(8, first)
+    expect(current()).toBeUndefined()
+    useAppStore.setState({ selectedSession: { ...session, backend: 'codex' } })
+    update(10, first)
+    expect(current()).toBeUndefined()
+    useAppStore.setState({ selectedSession: session })
+    update(11, first)
+    useAppStore.getState().handleMuxFrame({ rpcId: '', payload: { type: 'session/removed', sessionId: 's1' } })
+    update(12, first)
+    expect(current()).toBeUndefined()
+    useAppStore.setState({ sessions: [session] })
+    await useAppStore.getState().openSession(session)
+    update(12, first)
+    expect(current()).toBe('Plan')
+    useAppStore.getState().setOffline()
+    update(13, first)
+    expect(useAppStore.getState().harnessTimeline).toBeUndefined()
+  })
+
   it('uses subagent parent routing only for explicit subagent origins on open and pagination', async () => {
     await runScenarios([
       { name: 'ordinary session', metadata: {}, parent: undefined },
@@ -743,13 +784,77 @@ describe('session restore state machine', () => {
       network.preferred = row.preferred as typeof network.preferred
       useAppStore.setState({
         config: { baseUrl: 'https://example.invalid' } as never, identity: {} as never,
-        transportPreference: row.preference as 'auto' | 'relay', relayOnlyUntil: Date.now() + 600_000,
+        transportPreference: row.preference as 'auto' | 'relay',
+        relayDowngrades: { 'p2p+turn+relay': { until: Date.now() + 600_000, learnedTransport: 'p2p' } },
       })
       expect(await useAppStore.getState().connectDevice({ deviceId: 'host' } as never)).toBe(true)
       const options = transport.connect.mock.calls[0]![5]
       expect(options.forceRelay).toBe(row.force)
       expect(options.preferredTransports).toEqual(row.force ? ['relay'] : row.preferred)
     } })), prepareScenario1)
+  })
+  it('honours a downgrade learned on Wi-Fi on the next Wi-Fi reconnect', async () => {
+    prepareScenario1()
+    network.preferred = ['lan', 'p2p', 'turn', 'relay']
+    useAppStore.setState({
+      config: { baseUrl: 'https://example.invalid' } as never, identity: {} as never,
+      transportPreference: 'auto', relayDowngrades: undefined,
+    })
+    expect(await useAppStore.getState().connectDevice({ deviceId: 'host' } as never)).toBe(true)
+    const first = transport.connect.mock.calls[0]![5]
+    expect(first.forceRelay).toBe(false)
+    // The established carrier drops: onClose remembers relay-only for this route.
+    first.onClose({ retryable: true, lastTransport: 'p2p' })
+    expect(await useAppStore.getState().connectDevice({ deviceId: 'host' } as never)).toBe(true)
+    const second = transport.connect.mock.calls[1]![5]
+    // A Wi-Fi-learned downgrade must survive into the next Wi-Fi reconnect.
+    expect(second.forceRelay).toBe(true)
+    expect(second.preferredTransports).toEqual(['relay'])
+    expect(useAppStore.getState().relayDowngrades?.['lan+p2p+turn+relay']?.until).toBeGreaterThan(Date.now())
+  })
+  it('lets an expired downgrade fall back to automatic transport selection', async () => {
+    prepareScenario1()
+    network.preferred = ['lan', 'p2p', 'turn', 'relay']
+    useAppStore.setState({
+      config: { baseUrl: 'https://example.invalid' } as never, identity: {} as never,
+      transportPreference: 'auto',
+      relayDowngrades: { 'lan+p2p+turn+relay': { until: Date.now() - 1_000, learnedTransport: 'p2p' } },
+    })
+    expect(await useAppStore.getState().connectDevice({ deviceId: 'host' } as never)).toBe(true)
+    const options = transport.connect.mock.calls[0]![5]
+    expect(options.forceRelay).toBe(false)
+    expect(options.preferredTransports).toEqual(['lan', 'p2p', 'turn', 'relay'])
+  })
+  it('keeps another route\u2019s downgrade when this route reconnects without Relay', async () => {
+    prepareScenario1()
+    transport.statsMode = 'LAN'
+    network.preferred = ['lan', 'p2p', 'turn', 'relay']
+    const cellularUntil = Date.now() + 600_000
+    useAppStore.setState({
+      config: { baseUrl: 'https://example.invalid' } as never, identity: {} as never,
+      transportPreference: 'auto',
+      relayDowngrades: { 'p2p+turn+relay': { until: cellularUntil, learnedTransport: 'p2p' } },
+    })
+    expect(await useAppStore.getState().connectDevice({ deviceId: 'host' } as never)).toBe(true)
+    // The Wi-Fi success proves nothing about the cellular route: its entry must survive.
+    expect(useAppStore.getState().relayDowngrades?.['p2p+turn+relay']).toEqual({ until: cellularUntil, learnedTransport: 'p2p' })
+  })
+  it('clears only the current route\u2019s downgrade after a non-Relay success', async () => {
+    prepareScenario1()
+    transport.statsMode = 'P2P'
+    network.preferred = ['lan', 'p2p', 'turn', 'relay']
+    const until = Date.now() + 600_000
+    useAppStore.setState({
+      config: { baseUrl: 'https://example.invalid' } as never, identity: {} as never,
+      transportPreference: 'auto',
+      relayDowngrades: {
+        'lan+p2p+turn+relay': { until, learnedTransport: 'lan' },
+        'p2p+turn+relay': { until, learnedTransport: 'turn' },
+      },
+    })
+    expect(await useAppStore.getState().connectDevice({ deviceId: 'host' } as never)).toBe(true)
+    expect(useAppStore.getState().relayDowngrades?.['lan+p2p+turn+relay']).toBeUndefined()
+    expect(useAppStore.getState().relayDowngrades?.['p2p+turn+relay']).toEqual({ until, learnedTransport: 'turn' })
   })
   it('reuses the assigned Host gateway until a connection attempt fails', async () => {
     const primary = 'https://test-dsh.r2049.cn'
@@ -793,6 +898,26 @@ describe('session restore state machine', () => {
     expect(authenticate.mock.calls.every(([origin]) => origin === primary)).toBe(true)
   })
 
+  it.each(['https://dsh.r2049.cn', 'https://self.example'])('caches shared hosts on %s until a rediscovery hint and keeps TURN on the selected route', async primary => {
+    const routes = ['https://gw01.r2049.cn', 'https://gw01.r2049.cn', 'https://gw06.r2049.cn', primary]
+    let saved: string | null = null
+    storage.loadHostGateway.mockImplementation(async () => saved)
+    storage.saveHostGateway.mockImplementation(async (_, value) => { saved = value })
+    const api = { discoverHostGateway: vi.fn(), turnCredentials: vi.fn().mockResolvedValue([]) }
+    authenticate.mockResolvedValue({ api, credentials: { accessToken: 'device-token' } })
+    useAppStore.setState({ config: { baseUrl: primary } as never, identity: {} as never })
+    for (const [i, gateway] of routes.entries()) {
+      if (i >= 2) transport.connect.mock.calls[i - 1]![5].onClose({ retryable: true, rediscoverGateway: true })
+      api.discoverHostGateway.mockResolvedValue(gateway)
+      expect(await useAppStore.getState().connectDevice({ deviceId: 'host' } as never)).toBe(true)
+      expect(transport.connect.mock.calls[i]![0]).toBe(gateway)
+      await transport.connect.mock.calls[i]![5].fetchIceServers('connection')
+      expect(api.turnCredentials).toHaveBeenLastCalledWith('connection', gateway)
+    }
+    expect(api.discoverHostGateway).toHaveBeenCalledTimes(3)
+    expect(authenticate.mock.calls.every(([origin]) => origin === primary)).toBe(true)
+  })
+
   it('automatically rediscovers Pro when a cold connection uses a cached standard route', async () => {
     const standard = 'https://test-dsh.r2049.cn'
     const pro = 'https://test-pro.r2049.cn'
@@ -814,7 +939,7 @@ describe('session restore state machine', () => {
       await useAppStore.getState().connectDevice({ deviceId: 'host' } as never)
       await vi.waitFor(() => expect(useAppStore.getState().connection.phase).toBe('connected'))
       expect(transport.connect.mock.calls.map(call => call[0])).toEqual([standard, pro])
-      expect(api.discoverHostGateway).toHaveBeenCalledOnce()
+      expect(api.discoverHostGateway.mock.calls).toEqual([['host']])
       expect(saved).toBe(pro)
     } finally {
       unsubscribe()
@@ -1283,8 +1408,8 @@ describe('session restore state machine', () => {
       const stale = name === 'stale history' || partial
       if (stale) acp.transferCall.mockResolvedValueOnce({ events: history.slice(0, 3) })
       expect(await useAppStore.getState().openSession(selected)).toBe(true)
-      const receive = acp.openStream.mock.calls[0]![1]
-      const update = (value: Record<string, unknown>) => receive({ streamId: 'acp-test',
+      // Each prompt rebinds the stream. Deliver to its current subscription.
+      const update = (value: Record<string, unknown>) => acp.openStream.mock.calls.at(-1)![1]({ streamId: 'acp-test',
         frame: { method: 'session/update', params: { sessionId: 'reopen', update: value } } })
 
       for (let turn = stale ? 2 : 1; turn <= 2; turn++) {
@@ -1322,6 +1447,65 @@ describe('session restore state machine', () => {
         expect(useAppStore.getState().messages[selected.sessionId]).toHaveLength(6)
       }
       expect(acp.prompt).toHaveBeenCalledTimes(stale ? 1 : 2)
+    } })), prepareScenario1)
+  })
+
+  it('does not replay completed local prompts as live rows after an ACP reconnect', async () => {
+    const scenarios = [
+      { name: 'AGY first page excludes the earliest local turns', backend: 'antigravity', count: 33, omitted: 3, padding: 'none' },
+      { name: 'Pi replay pads every reply', backend: 'pi', count: 3, omitted: 0, padding: 'all' },
+      { name: 'AGY replay pads the last two replies', backend: 'antigravity', count: 3, omitted: 0, padding: 'tail' },
+    ] as const
+    await runScenarios(scenarios.map(({ name, backend, count, omitted, padding }) => ({ name, run: async () => {
+      const selected = { ...session, backend, sessionId: `${backend}:restore`, nativeId: 'restore' }
+      const get = useAppStore.getState
+      useAppStore.setState({ selectedSession: selected, sessions: [selected],
+        config: { baseUrl: 'https://example.invalid' } as never, identity: {} as never })
+      transport.hasAntigravity.mockReturnValue(backend === 'antigravity')
+      transport.hasPi.mockReturnValue(backend === 'pi')
+      const events: HistoryEntry[] = []
+      const ids: string[] = []
+      const loadSessionDetails = vi.fn(async (_id, _backend, _signal, options) => {
+        const boundary = omitted * 3
+        const older = options.beforeSeq !== undefined
+        return { events: older ? events.slice(0, boundary) : events.slice(boundary),
+          hasMore: !older && events.length > boundary && boundary > 0, oldestSeq: older ? 0 : boundary, running: false }
+      })
+      Object.assign(acp, { supportsHistoryPagination: () => true, loadSessionDetails })
+      try {
+        expect(await get().openSession(selected)).toBe(true)
+        for (let i = 0; i < count; i++) {
+          const text = `prompt ${i}`
+          const answer = `answer ${i}`
+          expect(await get().sendMessage(text)).toBe('sent')
+          const update = (value: Record<string, unknown>) => acp.openStream.mock.calls.at(-1)![1]({
+            streamId: 'acp-test', frame: { method: 'session/update', params: { sessionId: 'restore', update: value } },
+          })
+          update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: answer } })
+          update({ sessionUpdate: 'prompt_completed', stopReason: 'end_turn' })
+          const padded = padding === 'all' || (padding === 'tail' && i >= count - 2)
+          const saved = padded ? answer + ' ' : answer
+          ids.push(`user-${i}`, `answer-${i}`)
+          events.push(
+            entry('user/message', i * 3, { id: `user-${i}`, source: { kind: 'user' }, content: [{ type: 'text', text }] }),
+            entry('assistant/message', i * 3 + 1, { turn: i + 1, message: { id: `answer-${i}`, content: [{ type: 'text', text: saved }] } }),
+            entry('turn/end', i * 3 + 2, { turn: i + 1, reason: { kind: 'completed' } }),
+          )
+        }
+        const visibleIds = () => get().messages[selected.sessionId]!.map(row => row.id)
+        for (let attempt = 0; attempt < 2; attempt++) {
+          get().setOffline()
+          await get().resumeConnection()
+          expect(get().connection.phase).toBe('connected')
+          expect(visibleIds()).toEqual(ids.slice(omitted * 2))
+        }
+        await get().loadOlderHistory()
+        expect(visibleIds()).toEqual(ids)
+        expect(acp.prompt).toHaveBeenCalledTimes(count)
+      } finally {
+        delete (acp as Record<string, unknown>).supportsHistoryPagination
+        delete (acp as Record<string, unknown>).loadSessionDetails
+      }
     } })), prepareScenario1)
   })
 
@@ -1383,6 +1567,72 @@ describe('session restore state machine', () => {
       await restore(history(after))
       expect(acp.prompt).toHaveBeenCalledTimes(1)
     } })), prepareScenario1).finally(() => { delete historyClient.loadSessionDetails })
+  })
+
+  it('does not duplicate consecutive AGY prompts or resurrect zombie snapshot rows across offline/online reopen', async () => {
+    const historyClient = acp as typeof acp & Partial<Pick<AgentAcpClient, 'loadSessionDetails'>>
+    historyClient.loadSessionDetails = AgentAcpClient.prototype.loadSessionDetails
+    try {
+      const selected: RemoteSession = { ...session, backend: 'antigravity', sessionId: 'antigravity:zombies', nativeId: 'zombies' }
+      const config = { baseUrl: 'https://example.invalid', account: 'alice' } as never
+      const selectedDevice = { deviceId: 'host', identityKey: 'host-key' } as never
+      useAppStore.setState({ selectedSession: selected, sessions: [selected], config, selectedDevice })
+      transport.hasAntigravity.mockReturnValue(true)
+
+      const initialEvents = [
+        entry('user/message', 0, { id: 'user-0', source: { kind: 'user' }, content: [{ type: 'text', text: 'earlier' }] }),
+        entry('assistant/message', 1, { turn: 1, message: { id: 'answer-0', content: [{ type: 'text', text: 'ok' }] } }),
+        entry('turn/end', 2, { turn: 1, reason: { kind: 'completed' } }),
+      ]
+      acp.transferCall.mockResolvedValueOnce({ events: initialEvents, running: false })
+      expect(await useAppStore.getState().openSession(selected)).toBe(true)
+
+      // Send 3 consecutive AGY prompts where streaming/whitespace prevented reply signature match,
+      // and interleave user_message_chunk echoes to ensure live echoes never break acpPromptAfter chaining.
+      for (const promptText of ['prompt 1', 'prompt 2', 'prompt 3']) {
+        expect(await useAppStore.getState().sendMessage(promptText)).toBe('sent')
+        const receive = acp.openStream.mock.calls.at(-1)![1]
+        receive({ streamId: 'acp-test', frame: { method: 'session/update', params: { sessionId: 'zombies', update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: promptText } } } } })
+        receive({ streamId: 'acp-test', frame: { method: 'session/update', params: { sessionId: 'zombies', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `reply ${promptText}` } } } } })
+      }
+      const nextEvents = [
+        ...initialEvents,
+        entry('user/message', 10, { id: 'user-1', source: { kind: 'user' }, content: [{ type: 'text', text: 'prompt 1' }] }),
+        entry('assistant/message', 11, { turn: 2, message: { id: 'answer-1', content: [{ type: 'text', text: 'reply prompt 1' }] } }),
+        entry('turn/end', 12, { turn: 2, reason: { kind: 'completed' } }),
+        entry('user/message', 20, { id: 'user-2', source: { kind: 'user' }, content: [{ type: 'text', text: 'prompt 2' }] }),
+        entry('assistant/message', 21, { turn: 3, message: { id: 'answer-2', content: [{ type: 'text', text: 'reply prompt 2' }] } }),
+        entry('turn/end', 22, { turn: 3, reason: { kind: 'completed' } }),
+        entry('user/message', 30, { id: 'user-3', source: { kind: 'user' }, content: [{ type: 'text', text: 'prompt 3' }] }),
+        entry('assistant/message', 31, { turn: 4, message: { id: 'answer-3', content: [{ type: 'text', text: 'reply prompt 3' }] } }),
+        entry('turn/end', 32, { turn: 4, reason: { kind: 'completed' } }),
+      ]
+      acp.transferCall.mockResolvedValueOnce({ events: nextEvents, running: false })
+      expect(await useAppStore.getState().openSession(selected)).toBe(true)
+      const firstRestore = useAppStore.getState().messages[selected.sessionId]!.filter(item => item.kind === 'message' && item.role === 'user')
+      expect(firstRestore.map(item => item.id)).toEqual(['user-0', 'user-1', 'user-2', 'user-3'])
+
+      // Simulate an already-corrupted encrypted disk snapshot from an older build, opened offline first then reconnected.
+      const scope = browseScope({ config, selectedDevice })
+      const cleanBaseline = useAppStore.getState().messages[selected.sessionId]!
+      saveSessionMessagesSnapshot(scope, selected.sessionId, [
+        ...cleanBaseline,
+        { kind: 'message', id: 'local:z1', sessionId: selected.sessionId, role: 'user', text: 'prompt 1', createdAt: 10 },
+        { kind: 'message', id: 'local:z2', sessionId: selected.sessionId, role: 'user', text: 'prompt 2', createdAt: 20 },
+        { kind: 'message', id: 'local:z3', sessionId: selected.sessionId, role: 'user', text: 'prompt 3', createdAt: 30 },
+      ])
+      useAppStore.setState({ messages: {}, connection: { phase: 'offline' } as never })
+      expect(await useAppStore.getState().openSession(selected)).toBe(true)
+      useAppStore.setState({ connection: { phase: 'connected', stats: { mode: 'Relay', connected: true } } as never })
+      acp.transferCall.mockResolvedValueOnce({ events: nextEvents, running: false })
+      expect(await useAppStore.getState().openSession(selected)).toBe(true)
+      const healedUsers = useAppStore.getState().messages[selected.sessionId]!.filter(item => item.kind === 'message' && item.role === 'user')
+      expect(healedUsers.map(item => item.id)).toEqual(['user-0', 'user-1', 'user-2', 'user-3'])
+      expect(getCachedSessionMessages(scope, selected.sessionId)?.some(item => item.id.startsWith('local:'))).toBe(false)
+      useBrowseMemory.setState({ entries: {} })
+    } finally {
+      delete historyClient.loadSessionDetails
+    }
   })
 
   it('marks empty Host history for every non-Cursor ACP backend so the first prompt is confirmed instead of duplicated', async () => {
@@ -2684,7 +2934,7 @@ describe('selector guards, post-stop queue cleanup, and failed message history o
 })
 
 describe('Issue #468 remaining fixes (image loader, cursor blank session, ACP reconnect running, setOffline cleanup, opencode catalog)', () => {
-  it('loads ACP image attachments by Host capability and allows claude/hermes workspace image preview while blocking codex', async () => {
+  it('loads ACP image attachments by Host capability and uses scoped workspace previews for ACP and Codex', async () => {
     const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII='
     const expectedUri = `data:image/png;base64,${pngBase64}`
     const statFile = vi.fn(async () => ({ absolutePath: '/work/chart.png', version: 'v1', bytes: 68 }))
@@ -2767,7 +3017,12 @@ describe('Issue #468 remaining fixes (image loader, cursor blank session, ACP re
     const codexSession: RemoteSession = { sessionId: 'codex:t1', nativeId: 't1', backend: 'codex', updatedAt: 1, running: false, blank: false }
     useAppStore.setState({ selectedSession: codexSession, sessions: [codexSession] })
     await expect(sessionChatImageLoader(codexSession)({ uri: '/work/chart.png' }, new AbortController().signal))
-      .rejects.toThrow('Image preview unavailable')
+      .resolves.toBe(expectedUri)
+    expect(transport.requireSessionTools).toHaveBeenLastCalledWith('codex:t1')
+    const reads = statFile.mock.calls.length
+    await expect(sessionChatImageLoader(codexSession)({ uri: 'https://example.test/chart.png' }, new AbortController().signal))
+      .rejects.toThrow()
+    expect(statFile).toHaveBeenCalledTimes(reads)
 
     // Paginated Host: starts with { maxMessages: 60 }, deduplicates concurrent same-page loads,
     // and walks older pages via beforeSeq when target attachmentId resides in an earlier page.
@@ -3202,6 +3457,69 @@ describe('Issue #468 remaining fixes (image loader, cursor blank session, ACP re
       expect(acp.sessionModels).not.toHaveBeenCalled()
     } finally {
       delete (acp as Record<string, unknown>).loadSessionDetails
+    }
+  })
+
+  it('isolates reopened ACP subscriptions and reconciles external replay without losing older pages', async () => {
+    vi.useFakeTimers()
+    const selected: RemoteSession = { ...session, sessionId: 'antigravity:external', nativeId: 'external', backend: 'antigravity' }
+    const id = selected.sessionId
+    const history = {
+      events: [
+        entry('user/message', 800, { id: 'u', source: { kind: 'user' }, content: [{ type: 'text', text: 'question' }] }),
+        entry('assistant/message', 801, { turn: 1, message: { id: 'a', content: [{ type: 'text', text: 'answer' }] } }),
+        entry('turn/end', 802, { turn: 1, reason: { kind: 'completed' } }),
+      ],
+      running: false, hasMore: true, oldestSeq: 800,
+    }
+    const loadSessionDetails = vi.fn(async () => history)
+    Object.assign(acp, { loadSessionDetails })
+    transport.hasAntigravity.mockReturnValue(true)
+    useAppStore.setState({ selectedSession: selected, sessions: [selected], messages: {} })
+    const texts = () => useAppStore.getState().messages[id]?.flatMap(item => item.kind === 'message' ? [item.text] : [])
+    try {
+      expect(await useAppStore.getState().openSession(selected)).toBe(true)
+      const [, oldFrame, close] = acp.openStream.mock.calls[0]!
+      const older: ChatItem = { kind: 'message', id: 'older', sessionId: id, nativeSeq: 740, role: 'user', text: 'older', createdAt: 1 }
+      useAppStore.setState(state => ({ historyHasMore: true, oldestLoadedSeq: 740,
+        messages: { [id]: [older, ...state.messages[id]!] } }))
+      close({ streamId: 'acp-test', reason: 'failed' })
+      await vi.advanceTimersByTimeAsync(1500)
+      const receive = acp.openStream.mock.calls[1]![1]
+      oldFrame(replayedFrame)
+      expect(useAppStore.getState().selectedSession?.running).toBe(false)
+      useAppStore.setState({ busyAction: 'session:antigravity:external' })
+      receive(replayedFrame)
+      expect(useAppStore.getState().selectedSession?.running).toBe(true)
+      await vi.advanceTimersByTimeAsync(16000)
+      expect(loadSessionDetails).toHaveBeenCalledTimes(1)
+      useAppStore.setState({ busyAction: undefined })
+      await vi.advanceTimersByTimeAsync(4000)
+      expect(loadSessionDetails).toHaveBeenCalledTimes(2)
+      expect(texts()).toEqual(['older', 'question', 'answer'])
+      expect(useAppStore.getState().oldestLoadedSeq).toBe(740)
+      expect(useAppStore.getState().selectedSession?.running).toBe(false)
+
+      // A stale history read must not overwrite output that arrived after it began.
+      let resolve!: (value: typeof history) => void
+      loadSessionDetails.mockReturnValueOnce(new Promise(done => { resolve = done }))
+      const delta = (text: string) => receive({ hostTurnActive: false, streamId: 'session:external',
+        frame: { method: 'session/update', params: { sessionId: 'external',
+          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } } } })
+      delta('new')
+      await vi.advanceTimersByTimeAsync(4000)
+      delta(' text')
+      resolve(history)
+      await vi.advanceTimersByTimeAsync(100)
+      expect(useAppStore.getState().selectedSession?.running).toBe(true)
+      await vi.advanceTimersByTimeAsync(4000)
+      expect(texts()).toEqual(['older', 'question', 'answer', 'new text'])
+      expect(useAppStore.getState().selectedSession?.running).toBe(false)
+      expect(acp.prompt).not.toHaveBeenCalled()
+    } finally {
+      await useAppStore.getState().setOffline()
+      delete (acp as Record<string, unknown>).loadSessionDetails
+      vi.useRealTimers()
     }
   })
 

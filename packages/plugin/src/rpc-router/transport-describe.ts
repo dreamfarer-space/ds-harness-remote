@@ -10,13 +10,14 @@ import {
   LARGE_SECURE_MESSAGES_CAPABILITY,
   REMOTE_COMPACTION_CAPABILITY,
   WORKSPACE_DOWNLOAD_CAPABILITY,
+  WORKSPACE_OFFICE_DOWNLOAD_CAPABILITY,
   WORKSPACE_DOWNLOAD_LARGE_CHUNK_CAPABILITY,
   WORKSPACE_GIT_CAPABILITY,
   WORKSPACE_GIT_TURN_CAPABILITY,
   parseRemoteWorkspaceTypes,
   sameLinkIpv6PairSchema,
   type RemoteWorkspaceTypeDescription,
-} from '@dsh-remote/protocol'
+} from '@ds-harness-remote/protocol'
 import { z } from 'zod'
 import { MODEL_SHARE_CAPABILITY } from '../model-share/protocol.js'
 import { TRANSPORT_UPGRADE_CAPABILITY } from '../transport-upgrade.js'
@@ -31,6 +32,7 @@ const STRIPPED_HOST_CAPABILITIES = new Set<string>([
   LAN_UPLOAD_CAPABILITY,
   BINARY_WORKSPACE_READ_CAPABILITY,
   WORKSPACE_DOWNLOAD_CAPABILITY,
+  WORKSPACE_OFFICE_DOWNLOAD_CAPABILITY,
   WORKSPACE_DOWNLOAD_LARGE_CHUNK_CAPABILITY,
   LARGE_SECURE_MESSAGES_CAPABILITY,
 ])
@@ -54,7 +56,7 @@ function collectGatewayCapabilities(
   if (deps.enableLargeSecureMessages) extras.push(LARGE_SECURE_MESSAGES_CAPABILITY)
   if (deps.harnessRemote !== undefined && remoteAvailable) extras.push('harness.remote.stream.transfer.v1', 'harness.remote.core03.v1')
   if (remoteAvailable && deps.harnessRemote?.supportsBinaryWorkspaceRead()) {
-    extras.push(BINARY_WORKSPACE_READ_CAPABILITY, WORKSPACE_DOWNLOAD_CAPABILITY, WORKSPACE_DOWNLOAD_LARGE_CHUNK_CAPABILITY)
+    extras.push(BINARY_WORKSPACE_READ_CAPABILITY, WORKSPACE_DOWNLOAD_CAPABILITY, WORKSPACE_DOWNLOAD_LARGE_CHUNK_CAPABILITY, WORKSPACE_OFFICE_DOWNLOAD_CAPABILITY)
   }
   if (deps.compaction !== undefined) extras.push(REMOTE_COMPACTION_CAPABILITY)
   extras.push(...collectUploadCapabilities(deps, hostCapabilities))
