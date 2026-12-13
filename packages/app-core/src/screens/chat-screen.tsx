@@ -991,27 +991,28 @@ const ChatConversationPane = memo(function ChatConversationPane({
     return undefined
   }, [memoryKey, quotes.length, composerInputRef])
 
+  const acpReadOnlyRef = useRef(acpReadOnly)
+  acpReadOnlyRef.current = acpReadOnly
   useEffect(() => {
+    if (Platform.OS !== 'android') return
+    const applyProcessText = (text: string | null | undefined) => {
+      if (acpReadOnlyRef.current || !text) return
+      const trimmed = text.trim()
+      if (trimmed.length === 0) return
+      setTrajectory(false)
+      setSearchOpen(false)
+      setQuotes(current => [...current, trimmed])
+    }
     if (NativeModules.DshProcessText?.getInitialText) {
-      NativeModules.DshProcessText.getInitialText().then((text: string | null) => {
-        if (text && text.trim().length > 0) {
-          setQuotes(current => [...current, text.trim()])
-          composerInputRef.current?.focus()
-        }
-      }).catch(() => {})
+      NativeModules.DshProcessText.getInitialText().then(applyProcessText).catch(() => {})
     }
 
-    const sub = DeviceEventEmitter.addListener('onProcessText', (text: string) => {
-      if (text && text.trim().length > 0) {
-        setQuotes(current => [...current, text.trim()])
-        composerInputRef.current?.focus()
-      }
-    })
+    const sub = DeviceEventEmitter.addListener('onProcessText', applyProcessText)
 
     return () => {
       sub.remove()
     }
-  }, [setQuotes, composerInputRef])
+  }, [setQuotes])
   const [stagedFiles, setStagedFiles] = useState<StagedFile[]>([])
   const [uploadingFiles, setUploadingFiles] = useState(false)
   const [uploadProgress, setUploadProgress] = useState<UploadProgress>()

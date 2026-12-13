@@ -105,6 +105,14 @@ export function extractSelectedText(text: string, selection: { start: number; en
   return text.slice(start, end)
 }
 
+/** Return true when the selection covers the entire non-empty text (regardless of handle order). */
+export function isFullTextSelection(textLength: number, selection: { start: number; end: number }): boolean {
+  if (textLength <= 0) return true
+  const start = Math.max(0, Math.min(selection.start, selection.end, textLength))
+  const end = Math.max(0, Math.min(Math.max(selection.start, selection.end), textLength))
+  return start === 0 && end === textLength
+}
+
 /** Normalize whitespace for a concise single-line collapsed quote preview. */
 export function formatCollapsedQuotePreview(text: string): string {
   return text.replace(/\s+/gu, ' ').trim()

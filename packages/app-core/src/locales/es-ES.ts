@@ -723,6 +723,7 @@ const esES = {
     openExternalUnavailable: "Ninguna aplicación puede abrir este archivo; guárdelo primero en Descargas",
     copySelection: "Copiar selección",
     askAgent: "Preguntar al agente",
+    selectAll: "Seleccionar todo",
     selectionHelp: "Arrastra los controles de selección y pulsa Copiar selección.",
     copyContent: "Copiar todo el texto",
     textPreview: "Volver a la vista previa",

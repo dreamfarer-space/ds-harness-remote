@@ -723,6 +723,7 @@ const jaJP = {
     openExternalUnavailable: "このファイルを開けるアプリがありません。先にダウンロードに保存してください",
     copySelection: "選択範囲をコピー",
     askAgent: "エージェントに質問",
+    selectAll: "すべて選択",
     selectionHelp: "選択ハンドルをドラッグして範囲を調整し、「選択範囲をコピー」をタップします。",
     copyContent: "全文をコピー",
     textPreview: "プレビューに戻る",

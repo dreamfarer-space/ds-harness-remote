@@ -723,6 +723,7 @@ const deDE = {
     openExternalUnavailable: "Keine App zum Öffnen dieser Datei verfügbar; zuerst in Downloads speichern",
     copySelection: "Auswahl kopieren",
     askAgent: "Agent fragen",
+    selectAll: "Alles auswählen",
     selectionHelp: "Ziehe die Auswahlgriffe und tippe dann auf „Auswahl kopieren“.",
     copyContent: "Gesamten Text kopieren",
     textPreview: "Zurück zur Vorschau",

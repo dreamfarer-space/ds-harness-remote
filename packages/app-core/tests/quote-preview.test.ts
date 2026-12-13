@@ -18,6 +18,7 @@ import {
   extractSelectedText,
   formatCollapsedQuotePreview,
   formatQuoteText,
+  isFullTextSelection,
   parseMessageQuotes,
   removeQuoteExpandedIndex,
   toggleQuoteExpanded,
@@ -122,6 +123,16 @@ describe('Text selection extraction for Ask Agent', () => {
     expect(extractSelectedText(sample, { start: -5, end: 5 })).toBe('Hello')
     expect(extractSelectedText(sample, { start: 16, end: 999 })).toBe('world')
     expect(extractSelectedText(sample, { start: 4, end: 4 })).toBe('')
+  })
+
+  it('detects full-text selection regardless of handle direction or clamping', () => {
+    expect(isFullTextSelection(10, { start: 0, end: 10 })).toBe(true)
+    expect(isFullTextSelection(10, { start: 10, end: 0 })).toBe(true)
+    expect(isFullTextSelection(10, { start: -2, end: 15 })).toBe(true)
+    expect(isFullTextSelection(10, { start: 0, end: 9 })).toBe(false)
+    expect(isFullTextSelection(10, { start: 1, end: 10 })).toBe(false)
+    expect(isFullTextSelection(10, { start: 4, end: 4 })).toBe(false)
+    expect(isFullTextSelection(0, { start: 0, end: 0 })).toBe(true)
   })
 })
 

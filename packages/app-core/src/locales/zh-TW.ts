@@ -721,6 +721,7 @@ const zhTW = {
     openExternalUnavailable: '沒有可開啟此檔案的應用，可先儲存至下載資料夾',
     copySelection: "複製所選",
     askAgent: "詢問智慧體",
+    selectAll: "全選",
     selectionHelp: "拖動選取範圍控制點調整範圍，再點「複製所選」。",
     copyContent: "複製全文",
     textPreview: "返回預覽",

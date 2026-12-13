@@ -723,6 +723,7 @@ const enUS = {
     openExternalUnavailable: 'No app available to open this file; save it to Downloads first',
     copySelection: "Copy selection",
     askAgent: "Ask Agent",
+    selectAll: "Select all",
     selectionHelp: "Drag the selection handles, then tap Copy selection.",
     copyContent: "Copy all text",
     textPreview: "Back to preview",

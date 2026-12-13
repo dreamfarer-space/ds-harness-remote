@@ -723,6 +723,7 @@ const frFR = {
     openExternalUnavailable: "Aucune application ne peut ouvrir ce fichier, enregistrez-le d'abord dans Téléchargements",
     copySelection: "Copier la sélection",
     askAgent: "Demander à l’agent",
+    selectAll: "Tout sélectionner",
     selectionHelp: "Faites glisser les poignées, puis touchez Copier la sélection.",
     copyContent: "Copier tout le texte",
     textPreview: "Revenir à l’aperçu",
