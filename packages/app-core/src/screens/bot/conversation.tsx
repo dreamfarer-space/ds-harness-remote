@@ -14,6 +14,7 @@ import {
   type BotState,
 } from '../../services/bot-catalog'
 import { browseScope } from '../../services/browse-memory'
+import { downloadScope } from '../../services/download-cache'
 import { useBotTeamStore } from '../../state/bot-store'
 import { chatSections, type ChatSection } from '../../state/message-helpers'
 import { useAppStore } from '../../state/store'
@@ -62,9 +63,10 @@ function handleBotMarkdownLink(params: {
   }
   // External URLs open in browser regardless of bot readiness or connection state
   if (openSafeExternalUrl(href)) return
-  if (!ready || !connected) return
+  if (!ready) return
   const targetSessionId = decodeSessionMentionUri(href)
   if (targetSessionId !== undefined) {
+    if (!connected) return
     const matchedBot = bots.find(
       entry => entry.sessionId === targetSessionId || entry.id === targetSessionId || entry.parts?.includes(targetSessionId),
     )
@@ -131,6 +133,7 @@ function useBotConversationStore(sessionId: string, roomId?: string) {
   const connected = useAppStore(store => store.connection.phase === 'connected')
   const hostId = useAppStore(store => store.selectedDevice?.deviceId)
   const memoryScope = useAppStore(browseScope)
+  const fileDownloadScope = useAppStore(downloadScope)
   const refreshLive = useBotTeamStore(store => store.refreshLive)
   const feedConnected = useBotTeamStore(store => store.feedConnected)
   const roomFeedTick = useBotTeamStore(store => (roomId ? (store.roomFeedSeq[roomId] ?? 0) : 0))
@@ -153,6 +156,7 @@ function useBotConversationStore(sessionId: string, roomId?: string) {
     connected,
     hostId,
     memoryScope,
+    downloadScope: fileDownloadScope,
     refreshLive,
     feedConnected,
     roomFeedTick,
@@ -353,6 +357,7 @@ export function BotConversation({ bot, room, state, client, session, busy, activ
     room,
     client,
     sessionId: session.sessionId,
+    downloadScope: store.downloadScope,
     active,
     connected: store.connected,
     ready,
@@ -529,9 +534,11 @@ export function BotConversation({ bot, room, state, client, session, busy, activ
             state={state}
             client={client}
             sessionId={session.sessionId}
+            active={active}
             connected={store.connected}
             ready={ready}
             disabled={disabled}
+            downloadScope={store.downloadScope}
             perform={perform}
             plusMenuOpen={composer.plusMenuOpen}
             onClosePlusMenu={() => composer.setPlusMenuOpen(false)}
@@ -561,6 +568,9 @@ export function BotConversation({ bot, room, state, client, session, busy, activ
             onDeletePrompt={prompt => void prompts.deletePrompt(prompt)}
             fileLinkPath={fileLinkPath}
             onCloseFileLink={() => setFileLinkPath(undefined)}
+            savedFile={polling.savedFile}
+            onClearSavedFile={() => polling.setSavedFile(undefined)}
+            onRefreshSavedFile={(file, fileSessionId) => void polling.onDownloadPresented(file, fileSessionId, true)}
           />
         </View>
       </MarkdownLinkProvider>

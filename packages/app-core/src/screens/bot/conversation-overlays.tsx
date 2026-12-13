@@ -1,23 +1,30 @@
+import { useEffect, useRef } from 'react'
+import { Platform } from 'react-native'
 import { strings as s } from '../../locales/i18n'
 import { BUILT_IN_PROMPTS, type CustomPrompt, type QuickPromptActionMode } from '../../services/storage'
 import type { BotEntry, BotObject, BotRemoteClient, BotState } from '../../services/bot-catalog'
 import { Alert } from '../../ui/alert'
+import { createModalActionQueue } from '../chat/modal-action-queue'
 import { PromptEditor, PromptsManager, PromptsPicker } from '../chat/pickers'
 import { SessionToolsPanel } from '../session-tools-panel'
+import { FileViewerModal } from '../workspace-file-viewer'
 import type { ReferenceChatCandidate } from './at-menu'
 import type { BotPerform } from './editor'
 import { BotPlusMenuModal, ReferenceChatModal } from './reference-chat-modal'
 import { BotSideChatSheet } from './side-chat-panel'
 import { BotTaskDetailModal } from './task-bar'
+import type { SavedBotFile } from './use-bot-conversation-polling'
 
 export interface BotConversationOverlaysProps {
   bot?: BotEntry
   state: BotState
   client?: BotRemoteClient
   sessionId: string
+  active: boolean
   connected: boolean
   ready: boolean
   disabled: boolean
+  downloadScope?: string
   perform: BotPerform
   plusMenuOpen: boolean
   onClosePlusMenu: () => void
@@ -47,6 +54,9 @@ export interface BotConversationOverlaysProps {
   onDeletePrompt: (prompt: CustomPrompt) => void
   fileLinkPath?: string
   onCloseFileLink: () => void
+  savedFile?: SavedBotFile
+  onClearSavedFile: () => void
+  onRefreshSavedFile: (file: BotObject, fallbackSessionId: string) => void
 }
 
 export function BotConversationOverlays({
@@ -54,9 +64,11 @@ export function BotConversationOverlays({
   state,
   client,
   sessionId,
+  active,
   connected,
   ready,
   disabled,
+  downloadScope,
   perform,
   plusMenuOpen,
   onClosePlusMenu,
@@ -86,7 +98,15 @@ export function BotConversationOverlays({
   onDeletePrompt,
   fileLinkPath,
   onCloseFileLink,
+  savedFile,
+  onClearSavedFile,
+  onRefreshSavedFile,
 }: BotConversationOverlaysProps) {
+  const fileActions = useRef(createModalActionQueue(Platform.OS === 'ios')).current
+  useEffect(() => () => {
+    fileActions.cancel()
+  }, [sessionId, downloadScope, fileActions])
+
   return (
     <>
       <BotPlusMenuModal
@@ -162,6 +182,24 @@ export function BotConversationOverlays({
         onBack={() => { setPromptEditing(null); setPromptsManagerOpen(true) }}
         onClose={() => setPromptEditing(null)}
         onSave={onSavePromptEdit}
+      />
+      <FileViewerModal
+        visible={ready && active && (savedFile !== undefined || (!connected && fileLinkPath !== undefined))}
+        sessionId={sessionId}
+        file={savedFile?.name ?? fileLinkPath ?? ''}
+        offline={!connected}
+        botFile={savedFile && {
+          ref: savedFile.ref,
+          onRefresh: connected && client ? () => fileActions.run(
+            onClearSavedFile,
+            () => onRefreshSavedFile(savedFile.file, savedFile.sessionId),
+          ) : undefined,
+        }}
+        onClose={() => {
+          onClearSavedFile()
+          onCloseFileLink()
+        }}
+        onDismiss={fileActions.onDismiss}
       />
       {fileLinkPath !== undefined && connected && ready && (
         <SessionToolsPanel

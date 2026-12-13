@@ -18,6 +18,7 @@ import type { ChatItem, ToolActivity } from '../../types'
 import { NativeMarkdown } from '../../ui/markdown'
 import { useThemedStyles } from '../../ui/use-themed-styles'
 import { ChatActivityGroup, ChatItemView } from '../chat/messages'
+import { reachedHistoryEdge } from '../chat/history-gesture'
 import { IntelligentUiCard } from '../intelligent-ui-card'
 import { BotAsideCard } from './aside'
 import { BotSettledCard, BotViewCard } from './cards'
@@ -34,18 +35,20 @@ export interface ConversationScrollController {
   cancelFollowEnd: () => void
   scrollToEndAnimated: () => void
   markManualScroll: () => void
+  clearHistoryGesture: () => void
   resetToEnd: () => void
-  onScrollBeginDrag: () => void
-  onScrollEndDrag: (event: NativeSyntheticEvent<NativeScrollEvent>) => void
+  onScrollBeginDrag: (event: NativeSyntheticEvent<NativeScrollEvent>) => void
+  onScrollEndDrag: (event: NativeSyntheticEvent<NativeScrollEvent>, onReachHistoryEdge?: () => void) => void
   onMomentumScrollBegin: () => void
-  onMomentumScrollEnd: (event: NativeSyntheticEvent<NativeScrollEvent>) => void
-  onScroll: (event: NativeSyntheticEvent<NativeScrollEvent>) => void
+  onMomentumScrollEnd: (event: NativeSyntheticEvent<NativeScrollEvent>, onReachHistoryEdge?: () => void) => void
+  onScroll: (event: NativeSyntheticEvent<NativeScrollEvent>, onReachHistoryEdge?: () => void) => void
 }
 
 export function useConversationScrollController(): ConversationScrollController {
   const listRef = useRef<FlatList<BotChatRow>>(null)
   const atEnd = useRef(true)
   const scrolling = useRef(false)
+  const historyGesture = useRef<number | null>(null)
   const scrollFrame = useRef<number | undefined>(undefined)
 
   const cancelFollowEnd = useCallback(() => {
@@ -76,31 +79,50 @@ export function useConversationScrollController(): ConversationScrollController 
     atEnd.current = false
   }, [])
 
+  const clearHistoryGesture = useCallback(() => {
+    historyGesture.current = null
+  }, [])
+
   const resetToEnd = useCallback(() => {
+    historyGesture.current = null
     atEnd.current = true
     scrolling.current = false
     followEnd()
   }, [followEnd])
 
-  const updateAtEnd = useCallback((nativeEvent: NativeScrollEvent) => {
+  const updateAtEnd = useCallback((nativeEvent: NativeScrollEvent, onReachHistoryEdge?: () => void) => {
     const { contentOffset, contentSize, layoutMeasurement } = nativeEvent
     atEnd.current = contentSize.height - contentOffset.y - layoutMeasurement.height < 90
+    if (scrolling.current && !atEnd.current && reachedHistoryEdge(historyGesture, contentOffset.y)) {
+      onReachHistoryEdge?.()
+    }
   }, [])
 
-  const finishScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
-    updateAtEnd(event.nativeEvent)
+  const finishScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>, onReachHistoryEdge?: () => void) => {
+    updateAtEnd(event.nativeEvent, onReachHistoryEdge)
     scrolling.current = false
     followEnd()
   }, [updateAtEnd, followEnd])
 
-  const onScrollBeginDrag = useCallback(() => {
+  const onScrollBeginDrag = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    historyGesture.current = event.nativeEvent.contentOffset.y
     scrolling.current = true
     cancelFollowEnd()
   }, [cancelFollowEnd])
 
-  const onScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+  const onMomentumScrollBegin = useCallback(() => {
+    scrolling.current = true
+    cancelFollowEnd()
+  }, [cancelFollowEnd])
+
+  const onMomentumScrollEnd = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>, onReachHistoryEdge?: () => void) => {
+    finishScroll(event, onReachHistoryEdge)
+    historyGesture.current = null
+  }, [finishScroll])
+
+  const onScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>, onReachHistoryEdge?: () => void) => {
     if (!scrolling.current) return
-    updateAtEnd(event.nativeEvent)
+    updateAtEnd(event.nativeEvent, onReachHistoryEdge)
   }, [updateAtEnd])
 
   useEffect(() => () => {
@@ -114,11 +136,12 @@ export function useConversationScrollController(): ConversationScrollController 
     cancelFollowEnd,
     scrollToEndAnimated,
     markManualScroll,
+    clearHistoryGesture,
     resetToEnd,
     onScrollBeginDrag,
     onScrollEndDrag: finishScroll,
-    onMomentumScrollBegin: onScrollBeginDrag,
-    onMomentumScrollEnd: finishScroll,
+    onMomentumScrollBegin,
+    onMomentumScrollEnd,
     onScroll,
   }
 }
@@ -310,6 +333,14 @@ export function BotConversationList({
   perform,
 }: BotConversationListProps) {
   const styles = useThemedStyles(createBotStyles)
+  const canLoadOlder = showLoadOlder && !olderLoading && !olderBusy && ready && connected
+  const loadPreviousPage = () => {
+    if (!canLoadOlder) return
+    scroll.clearHistoryGesture()
+    scroll.markManualScroll()
+    if (hasMore) void loadOlder()
+    else void earlierPage()
+  }
 
   return (
     <FlatList
@@ -355,11 +386,12 @@ export function BotConversationList({
       keyboardShouldPersistTaps="handled"
       keyboardDismissMode="on-drag"
       onLayout={scroll.followEnd}
+      maintainVisibleContentPosition={olderLoading || olderBusy ? { minIndexForVisible: 1 } : undefined}
       onScrollBeginDrag={scroll.onScrollBeginDrag}
-      onScrollEndDrag={scroll.onScrollEndDrag}
+      onScrollEndDrag={event => scroll.onScrollEndDrag(event, loadPreviousPage)}
       onMomentumScrollBegin={scroll.onMomentumScrollBegin}
-      onMomentumScrollEnd={scroll.onMomentumScrollEnd}
-      onScroll={scroll.onScroll}
+      onMomentumScrollEnd={event => scroll.onMomentumScrollEnd(event, loadPreviousPage)}
+      onScroll={event => scroll.onScroll(event, loadPreviousPage)}
       scrollEventThrottle={32}
       onContentSizeChange={scroll.followEnd}
       ListEmptyComponent={null}
@@ -370,12 +402,8 @@ export function BotConversationList({
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={s.bots.loadOlder}
-                disabled={olderLoading || olderBusy || !ready || !connected}
-                onPress={() => {
-                  scroll.markManualScroll()
-                  if (hasMore) void loadOlder()
-                  else void earlierPage()
-                }}
+                disabled={!canLoadOlder}
+                onPress={loadPreviousPage}
                 style={({ pressed }) => [styles.earlierPill, pressed && { opacity: 0.72 }]}
               >
                 <Text style={styles.earlierPillText}>{s.bots.loadOlder}</Text>

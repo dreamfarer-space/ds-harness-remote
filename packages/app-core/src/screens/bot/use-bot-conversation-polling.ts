@@ -3,15 +3,24 @@ import { strings as s } from '../../locales/i18n'
 import { object, objects, text, type BotEntry, type BotObject, type BotRemoteClient, type BotRoom } from '../../services/bot-catalog'
 import { downloadBotFileChunked, saveBotDownloadedFile } from '../../services/bot-media'
 import { browseScope, saveGroupRound } from '../../services/browse-memory'
+import { botDownloadRef, cacheDownload, findDownload, type DownloadRef } from '../../services/download-cache'
 import { useAppStore } from '../../state/store'
 import type { ChatItem } from '../../types'
 import { waitStartedAt } from './conversation-rows'
+
+export interface SavedBotFile {
+  ref: DownloadRef
+  file: BotObject
+  sessionId: string
+  name: string
+}
 
 export interface UseBotConversationPollingOptions {
   bot?: BotEntry
   room?: BotRoom
   client?: BotRemoteClient
   sessionId: string
+  downloadScope?: string
   active: boolean
   connected: boolean
   ready: boolean
@@ -37,8 +46,10 @@ export interface BotConversationPollingResult {
   cursor: unknown
   olderBusy: boolean
   waitNow: number
+  savedFile: SavedBotFile | undefined
+  setSavedFile: (saved: SavedBotFile | undefined) => void
   earlierPage: () => Promise<void>
-  onDownloadPresented: (file: BotObject, fallbackSessionId?: string) => Promise<void>
+  onDownloadPresented: (file: BotObject, fallbackSessionId?: string, refresh?: boolean) => Promise<void>
 }
 
 export function useBotConversationPolling({
@@ -46,6 +57,7 @@ export function useBotConversationPolling({
   room,
   client,
   sessionId,
+  downloadScope,
   active,
   connected,
   ready,
@@ -66,6 +78,7 @@ export function useBotConversationPolling({
   const [earlier, setEarlier] = useState<BotObject[]>([])
   const [cursor, setCursor] = useState<unknown>(undefined)
   const [olderBusy, setOlderBusy] = useState(false)
+  const [savedFile, setSavedFile] = useState<SavedBotFile>()
   const olderBusyRef = useRef(false)
   const [waitNow, setWaitNow] = useState(() => Date.now())
   const mountedRef = useRef(true)
@@ -89,11 +102,12 @@ export function useBotConversationPolling({
     mountedRef.current = true
     const controller = new AbortController()
     requestRef.current = controller
+    setSavedFile(undefined)
     return () => {
       mountedRef.current = false
       controller.abort()
     }
-  }, [sessionId])
+  }, [sessionId, downloadScope])
 
   useEffect(() => {
     if (roomId === undefined || !active || !connected || client === undefined) {
@@ -282,8 +296,7 @@ export function useBotConversationPolling({
     }
   }, [active, connected, ready, sessionId, hasLiveFooterWork, hasPendingBtw, feedConnected, refreshLive])
 
-  const onDownloadPresented = useCallback(async (file: BotObject, fallbackSessionId?: string) => {
-    if (!client) return
+  const onDownloadPresented = useCallback(async (file: BotObject, fallbackSessionId?: string, refresh = false) => {
     const activeRequest = requestRef.current
     const signal = activeRequest.signal
     const fileSessionId = text(file.sessionId) || fallbackSessionId || sessionId
@@ -291,21 +304,41 @@ export function useBotConversationPolling({
     const index = typeof file.index === 'number' ? file.index : 0
     const attachmentId = text(file.attachmentId) || undefined
     const name = text(file.name) || text(file.path).split(/[\\/]/).pop() || 'file'
+    const target = { sessionId: fileSessionId, attachmentId, seq, index, name }
+    const ref = botDownloadRef(downloadScope, target)
     try {
+      const cached = !refresh && ref ? await findDownload(ref) : undefined
+      if (!mountedRef.current || signal.aborted) return
+      if (cached && ref) {
+        setSavedFile({ ref, file, sessionId: fileSessionId, name: cached.stat.absolutePath })
+        return
+      }
+      if (!connected || !client) {
+        setError(s.tools.noLocalCopy)
+        return
+      }
       await client.negotiate(signal)
       if (!mountedRef.current || signal.aborted) return
-      const downloaded = await downloadBotFileChunked(
-        client,
-        { sessionId: fileSessionId, attachmentId, seq, index, name },
-        { chunked: client.hasCapability('file-download-chunks'), signal },
-      )
+      const downloaded = await downloadBotFileChunked(client, target, {
+        chunked: client.hasCapability('file-download-chunks'),
+        signal,
+      })
       if (!mountedRef.current || signal.aborted) return
-      await saveBotDownloadedFile(downloaded)
+      if (await saveBotDownloadedFile(downloaded)) {
+        const { bytes } = downloaded
+        const stored = await cacheDownload(
+          ref,
+          { absolutePath: downloaded.name, version: 'bot', bytes: bytes.length },
+          (offset, length) => bytes.subarray(offset, offset + length),
+          signal,
+        )
+        if (!stored && !signal.aborted) setError(s.tools.savedWithoutCache)
+      }
     } catch (reason) {
       if (!mountedRef.current || signal.aborted) return
       setError(reason instanceof Error ? reason.message : s.bots.unavailable)
     }
-  }, [client, sessionId, setError])
+  }, [client, sessionId, downloadScope, connected, setError])
 
   return {
     mountedRef,
@@ -316,6 +349,8 @@ export function useBotConversationPolling({
     cursor,
     olderBusy,
     waitNow,
+    savedFile,
+    setSavedFile,
     earlierPage,
     onDownloadPresented,
   }
