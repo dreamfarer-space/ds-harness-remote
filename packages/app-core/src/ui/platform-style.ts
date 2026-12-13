@@ -23,10 +23,26 @@ export const tabularNumsStyle: Pick<TextStyle, 'fontVariant'> = {
   fontVariant: ['tabular-nums'],
 }
 
-export function continuousRadius(borderRadius: number): ViewStyle {
+export function continuousRadius(borderRadius: number): Pick<ViewStyle, 'borderRadius' | 'borderCurve'> {
   return getPlatform()?.OS === 'ios'
     ? { borderRadius, borderCurve: 'continuous' }
     : { borderRadius }
+}
+
+export function continuousTopRadius(
+  borderRadius: number,
+): Pick<ViewStyle, 'borderTopLeftRadius' | 'borderTopRightRadius' | 'borderCurve'> {
+  return getPlatform()?.OS === 'ios'
+    ? { borderTopLeftRadius: borderRadius, borderTopRightRadius: borderRadius, borderCurve: 'continuous' }
+    : { borderTopLeftRadius: borderRadius, borderTopRightRadius: borderRadius }
+}
+
+export function continuousRightRadius(
+  borderRadius: number,
+): Pick<ViewStyle, 'borderTopRightRadius' | 'borderBottomRightRadius' | 'borderCurve'> {
+  return getPlatform()?.OS === 'ios'
+    ? { borderTopRightRadius: borderRadius, borderBottomRightRadius: borderRadius, borderCurve: 'continuous' }
+    : { borderTopRightRadius: borderRadius, borderBottomRightRadius: borderRadius }
 }
 
 export function elevationStyle(colors: { shadow: string }, level: 0 | 1 | 2 | 3): ViewStyle {

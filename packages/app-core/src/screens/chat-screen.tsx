@@ -2599,10 +2599,10 @@ const ChatConversationPane = memo(function ChatConversationPane({
                 hitSlop={6}
                 style={({ pressed }) => [styles.latestTurnButton, pressed && styles.latestTurnButtonPressed]}
               >
-                {/* Frosted scrim only: the list scrolls beneath this chip, so
-                    a real BlurView here would record on every scroll frame
-                    on top of the header's own recording. */}
-                <View style={styles.latestTurnGlass} collapsable={false} pointerEvents="none" />
+                {/* Sibling of conversationGlassTarget (BlurTargetView) so scrolled
+                    content frosts cleanly on iOS and Android API 31+, with scrim fallback
+                    below API 31 via dimezisBlurViewSdk31Plus. */}
+                <GlassBackdrop blurTarget={conversationGlassTarget} intensity={40} style={styles.latestTurnGlass} />
                 <ArrowDown size={20} color={colors.ink} strokeWidth={2.4} />
               </Pressable>
             </View>

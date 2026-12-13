@@ -14,7 +14,7 @@ import * as Clipboard from 'expo-clipboard'
 import { SelectableText } from './selectable-text'
 import { useTheme } from './theme-context'
 import { COLOR_PALETTES, hexToRgba, resolveChatMetrics } from './theme'
-import { monoFontFamily } from './platform-style'
+import { continuousRadius, monoFontFamily } from './platform-style'
 import { formatCodeLanguageLabel, highlightCode, partitionHighlightedCodeTokens, syntaxPaletteForTheme, type SyntaxPalette, type SyntaxToken, type SyntaxTokenKind } from './syntax-highlight'
 import { IconCopyOutline, IconCheckOutline } from './dsh-icons'
 import { findMatchRanges, type TextMatchRange } from '../screens/chat/chat-search'
@@ -349,8 +349,8 @@ export const CodeBlockView = memo(function CodeBlockView({ code, language, style
 
 const styles = StyleSheet.create({
   container: {
-    borderRadius: 16,
-    borderWidth: 1,
+    ...continuousRadius(16),
+    borderWidth: StyleSheet.hairlineWidth,
     overflow: 'hidden',
     alignSelf: 'stretch',
   },

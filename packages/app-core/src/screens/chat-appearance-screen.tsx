@@ -294,7 +294,7 @@ export function ChatAppearanceScreen({ active = true, onBack, embeddedTitle, sec
                       </Text>
                       {chosen && <Check size={14} color={colors.primary} strokeWidth={2.5} />}
                     </View>
-                    <View style={[styles.typographyCardSpecimen, chosen && styles.typographyCardSpecimenSelected]}>
+                    <View style={styles.typographyCardSpecimen}>
                       <Text
                         style={[
                           styles.typographyCardAa,
@@ -344,7 +344,7 @@ export function ChatAppearanceScreen({ active = true, onBack, embeddedTitle, sec
             {
               paddingHorizontal: metrics.bubblePaddingH,
               paddingVertical: metrics.bubblePaddingV,
-              borderRadius: metrics.bubbleRadius,
+              ...continuousRadius(metrics.bubbleRadius),
             },
             bubbleContainerStyle,
           ]}
@@ -566,7 +566,7 @@ function createStyles(colors: ThemeColors) {
     },
     previewBubbleMinimal: {
       backgroundColor: 'transparent',
-      borderWidth: 1,
+      borderWidth: StyleSheet.hairlineWidth,
       borderColor: colors.border,
     },
     previewAssistantWrap: {
@@ -611,11 +611,6 @@ function createStyles(colors: ThemeColors) {
       paddingHorizontal: 9,
       borderRadius: radius.sm,
       backgroundColor: colors.card,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: colors.separator,
-    },
-    typographyCardSpecimenSelected: {
-      borderColor: colors.primary,
     },
     typographyCardAa: {
       fontWeight: '700',
@@ -655,7 +650,7 @@ function createStyles(colors: ThemeColors) {
     themeTileFrame: {
       alignSelf: 'stretch',
       padding: 3,
-      borderRadius: radius.lg + 2,
+      ...continuousRadius(radius.lg + 2),
       borderWidth: 2,
       borderColor: 'transparent',
     },
@@ -664,7 +659,7 @@ function createStyles(colors: ThemeColors) {
     },
     themeTileScreen: {
       aspectRatio: 1.55,
-      borderRadius: radius.md,
+      ...continuousRadius(radius.md),
       overflow: 'hidden',
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: colors.border,
@@ -704,8 +699,8 @@ function createStyles(colors: ThemeColors) {
       flexGrow: 1,
       paddingHorizontal: 10,
       paddingVertical: 9,
-      borderRadius: radius.md,
-      borderWidth: 1,
+      ...continuousRadius(radius.md),
+      borderWidth: StyleSheet.hairlineWidth,
       borderColor: colors.border,
       backgroundColor: colors.surfaceStrong,
       gap: 7,
