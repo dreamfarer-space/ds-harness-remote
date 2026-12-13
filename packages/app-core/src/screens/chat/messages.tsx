@@ -1,6 +1,6 @@
 import { heartbeatMessageBody } from '../../ui/heartbeat-message'
 import { ChatImageView } from '../../ui/chat-image'
-import { ArrowRightLeft, ArrowUp, Bot, Check, CircleCheck, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Code2, FilePenLine, FileSearch, GitCompareArrows, HelpCircle, ListTree, RefreshCw, ShieldAlert, Sparkles, Terminal, Wrench, User, X } from 'lucide-react-native'
+import { ArrowRightLeft, ArrowUp, Bot, Check, CircleCheck, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Code2, FileDiff, FilePlus2, FileText, FolderSearch, GitCompareArrows, Globe, HelpCircle, Image as ImageIcon, ListChecks, ListTree, RefreshCw, Search, ShieldAlert, Sparkles, Terminal, Wrench, User, X } from 'lucide-react-native'
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { WorkspaceGitTurnSummary } from '@dsh-remote/protocol'
 import { matchTurnSummaryForSection } from '../../lib/turn-diff-matching'
@@ -27,8 +27,17 @@ import {
   ToolDisclosureChevron,
   ToolInteractivePressable,
   ToolLeadingGlyph,
+  ToolLifecycleEntrance,
   ToolLiveLabel,
+  ToolProgressRail,
 } from './tool-call-effects'
+import {
+  computeToolGroupProgress,
+  extractToolSemanticView,
+  type ToolSemanticArchetype,
+  type ToolSemanticView,
+} from './tool-semantics'
+import type { ToolLifecycleState } from '../../ui/motion'
 import { tabularNumsStyle } from '../../ui/platform-style'
 import Svg, { Path } from 'react-native-svg'
 import { parseHandoffMessage, type ParsedHandoffMessage } from '../../lib/handoff-context'
@@ -65,7 +74,7 @@ import { parseBotReplyPayload } from '../bot/replies'
 import { BotReplies } from '../bot/reply-view'
 import type { BotObject } from '../../services/bot-catalog'
 import type { ProcessActivity, ProcessSegment } from '../chat-process'
-import { aggregateTurnUsage, processSummary, processDetail, processSegments, sameUsage, shouldShowTurnResponseActions, toolActivity, toolDisplayName } from '../chat-process'
+import { aggregateTurnUsage, processSummary, processDetail, processSegments, sameUsage, shouldShowTurnResponseActions, toolActivity } from '../chat-process'
 import { MessageActions } from '../message-actions'
 import { SelectableText } from '../../ui/selectable-text'
 import { IntelligentUiCard } from '../intelligent-ui-card'
@@ -581,6 +590,170 @@ export const MarkdownChunkRow = memo(function MarkdownChunkRow({
   return true
 })
 
+function renderToolSemanticIcon(archetype: ToolSemanticArchetype, color: string, size = 14): ReactNode {
+  switch (archetype) {
+    case 'fileRead': return <FileText size={size} color={color} strokeWidth={1.85} />
+    case 'imageRead': return <ImageIcon size={size} color={color} strokeWidth={1.85} />
+    case 'contentSearch': return <Search size={size} color={color} strokeWidth={1.85} />
+    case 'fileFind': return <FolderSearch size={size} color={color} strokeWidth={1.85} />
+    case 'terminal': return <Terminal size={size} color={color} strokeWidth={1.85} />
+    case 'codeRun': return <Code2 size={size} color={color} strokeWidth={1.85} />
+    case 'codeEdit': return <FileDiff size={size} color={color} strokeWidth={1.85} />
+    case 'fileWrite': return <FilePlus2 size={size} color={color} strokeWidth={1.85} />
+    case 'subagent': return <Bot size={size} color={color} strokeWidth={1.85} />
+    case 'plan': return <ListChecks size={size} color={color} strokeWidth={1.85} />
+    case 'web': return <Globe size={size} color={color} strokeWidth={1.85} />
+    case 'question': return <HelpCircle size={size} color={color} strokeWidth={1.85} />
+    default: return <Wrench size={size} color={color} strokeWidth={1.85} />
+  }
+}
+
+/**
+ * Personalized semantic content layout tailored to each tool archetype:
+ * - Terminal/code: `$ command` monospace strip
+ * - Search/find: highlighted monospace query pill + muted scope
+ * - File read: focal basename + muted parent path + `L1–120` range badge
+ * - Code edit/write: focal basename + muted path + `+N -M` tabular diff stats
+ * - Subagent: role pill + delegated objective
+ * - Plan: active step + mini inline progress bar + `done/total` counter
+ * - Web/generic: semantic action + target
+ */
+function ToolSemanticInlineContent({
+  semantic,
+  running,
+  styles,
+}: {
+  semantic: ToolSemanticView
+  running: boolean
+  styles: ReturnType<typeof createStyles>
+}) {
+  if (semantic.archetype === 'terminal' || semantic.archetype === 'codeRun') {
+    if (semantic.primaryTarget !== undefined) {
+      return (
+        <View style={styles.toolCommandWrap}>
+          <Text style={styles.toolCommandPrompt}>$</Text>
+          <Text style={styles.toolCommandText} numberOfLines={1}>{semantic.primaryTarget}</Text>
+          {semantic.secondaryContext !== undefined && (
+            <View style={styles.toolMetaPill}>
+              <Text style={styles.toolMetaPillText} numberOfLines={1}>{semantic.secondaryContext}</Text>
+            </View>
+          )}
+        </View>
+      )
+    }
+    return (
+      <Text style={[styles.toolSemanticPrimary, !running && styles.toolSemanticPrimarySettled]} numberOfLines={1}>
+        {semantic.actionLabel}
+      </Text>
+    )
+  }
+
+  if (semantic.archetype === 'contentSearch' || semantic.archetype === 'fileFind') {
+    return (
+      <View style={styles.toolSemanticRow}>
+        {semantic.primaryTarget !== undefined ? (
+          <View style={styles.toolQueryPill}>
+            <Text style={styles.toolQueryText} numberOfLines={1}>{semantic.primaryTarget}</Text>
+          </View>
+        ) : (
+          <Text style={[styles.toolSemanticPrimary, !running && styles.toolSemanticPrimarySettled]} numberOfLines={1}>
+            {semantic.actionLabel}
+          </Text>
+        )}
+        {semantic.secondaryContext !== undefined && (
+          <Text style={styles.toolSemanticSecondary} numberOfLines={1}>{semantic.secondaryContext}</Text>
+        )}
+      </View>
+    )
+  }
+
+  if (semantic.archetype === 'fileRead' || semantic.archetype === 'imageRead') {
+    return (
+      <View style={styles.toolSemanticRow}>
+        <Text style={[styles.toolSemanticPrimary, !running && styles.toolSemanticPrimarySettled]} numberOfLines={1}>
+          {semantic.primaryTarget ?? semantic.actionLabel}
+        </Text>
+        {semantic.secondaryContext !== undefined && (
+          <Text style={styles.toolSemanticSecondary} numberOfLines={1}>{semantic.secondaryContext}</Text>
+        )}
+        {semantic.metaBadge !== undefined && (
+          <View style={styles.toolMetaPill}>
+            <Text style={styles.toolMetaPillText}>{semantic.metaBadge}</Text>
+          </View>
+        )}
+      </View>
+    )
+  }
+
+  if (semantic.archetype === 'codeEdit' || semantic.archetype === 'fileWrite') {
+    const diff = semantic.diffStats
+    return (
+      <View style={styles.toolSemanticRow}>
+        <Text style={[styles.toolSemanticPrimary, !running && styles.toolSemanticPrimarySettled]} numberOfLines={1}>
+          {semantic.primaryTarget ?? semantic.actionLabel}
+        </Text>
+        {semantic.secondaryContext !== undefined && (
+          <Text style={styles.toolSemanticSecondary} numberOfLines={1}>{semantic.secondaryContext}</Text>
+        )}
+        {diff !== undefined && (
+          <View style={styles.toolDiffGroup}>
+            {diff.added > 0 && <Text style={styles.toolDiffAdded}>+{diff.added}</Text>}
+            {diff.removed > 0 && <Text style={styles.toolDiffRemoved}>-{diff.removed}</Text>}
+          </View>
+        )}
+      </View>
+    )
+  }
+
+  if (semantic.archetype === 'subagent') {
+    return (
+      <View style={styles.toolSemanticRow}>
+        {semantic.metaBadge !== undefined && (
+          <View style={styles.toolMetaPill}>
+            <Text style={styles.toolMetaPillText} numberOfLines={1}>{semantic.metaBadge}</Text>
+          </View>
+        )}
+        <Text style={[styles.toolSemanticPrimary, !running && styles.toolSemanticPrimarySettled]} numberOfLines={1}>
+          {semantic.primaryTarget ?? semantic.actionLabel}
+        </Text>
+      </View>
+    )
+  }
+
+  if (semantic.archetype === 'plan') {
+    const progress = semantic.planProgress
+    const ratio = progress !== undefined && progress.total > 0 ? Math.min(1, progress.done / progress.total) : undefined
+    return (
+      <View style={styles.toolSemanticRow}>
+        <Text style={[styles.toolSemanticPrimary, !running && styles.toolSemanticPrimarySettled]} numberOfLines={1}>
+          {semantic.primaryTarget ?? semantic.actionLabel}
+        </Text>
+        {ratio !== undefined && (
+          <View style={styles.toolPlanBarTrack}>
+            <View style={[styles.toolPlanBarFill, { width: `${Math.round(ratio * 100)}%` }]} />
+          </View>
+        )}
+        {semantic.metaBadge !== undefined && (
+          <View style={styles.toolMetaPill}>
+            <Text style={styles.toolMetaPillText}>{semantic.metaBadge}</Text>
+          </View>
+        )}
+      </View>
+    )
+  }
+
+  return (
+    <View style={styles.toolSemanticRow}>
+      <Text style={[styles.toolSemanticPrimary, !running && styles.toolSemanticPrimarySettled]} numberOfLines={1}>
+        {semantic.actionLabel}
+      </Text>
+      {semantic.primaryTarget !== undefined && (
+        <Text style={styles.toolSemanticSecondary} numberOfLines={1}>{semantic.primaryTarget}</Text>
+      )}
+    </View>
+  )
+}
+
 export const ChatActivityGroup = memo(function ChatActivityGroup({ items, closed, dense = false, busyAction, onApproval, onQuestion }: {
   items: ChatItem[]
   closed: boolean
@@ -609,88 +782,176 @@ export const ChatActivityGroup = memo(function ChatActivityGroup({ items, closed
   const activeTool = closed ? undefined : tools.findLast(item => item.state === 'running')
   const runningReasoning = closed ? undefined : items.findLast(item => item.kind === 'message' && item.streamingPhase === 'reasoning')
   const running = activeTool !== undefined || runningReasoning !== undefined
+  const progress = useMemo(() => computeToolGroupProgress(tools, closed), [tools, closed])
+  const groupState: ToolLifecycleState = pending
+    ? 'pending'
+    : running
+      ? 'running'
+      : progress.failed > 0
+        ? 'failed'
+        : 'finished'
   const counts = new Map<ProcessActivity, number>()
   for (const tool of tools) counts.set(toolActivity(tool), (counts.get(toolActivity(tool)) ?? 0) + 1)
   const labels = zhCN.chatProcess.processActivity
-  const completedSummary = tools.length > 0 && !running && closed
-  const label = completedSummary
-    ? `${zhCN.chat.completed} · ${tools.length} ${zhCN.chatProcess.toolCalls}`
-    : tools.length > 0 ? processSummary(counts) : pending ? labels.questions.running
-      : running ? labels[activeTool === undefined ? 'thinking' : toolActivity(activeTool)].running
-        : processSummary(counts)
-  const primary = activeTool ? toolActivity(activeTool) : [...counts].sort((a, b) => b[1] - a[1])[0]?.[0]
-  const ActivityIcon = completedSummary ? CircleCheck : primary === 'commands' || primary === 'code' ? Terminal
-    : primary === 'read' || primary === 'search' || primary === 'readImage' ? FileSearch
-      : primary === 'edit' || primary === 'write' ? FilePenLine
-        : primary === 'plan' ? ListTree : tools.length > 0 ? Wrench : Sparkles
-  const detail = latestTool !== undefined ? processDetail(latestTool)
+  const completedSummary = tools.length > 0 && !running && !pending && closed
+  const label = pending
+    ? labels.questions.running
+    : running
+      ? labels[activeTool === undefined ? 'thinking' : toolActivity(activeTool)].running
+      : completedSummary
+        ? `${progress.failed > 0 ? zhCN.chat.failed : zhCN.chat.completed} · ${tools.length} ${zhCN.chatProcess.toolCalls}`
+        : tools.length > 0
+          ? processSummary(counts)
+          : processSummary(counts)
+  const focusTool = activeTool ?? latestTool
+  const focusSemantic = useMemo(
+    () => (focusTool !== undefined ? extractToolSemanticView(focusTool) : undefined),
+    [focusTool],
+  )
+  const detail = focusTool !== undefined ? processDetail(focusTool)
     : runningReasoning && runningReasoning.kind === 'message' ? compactActivityText(runningReasoning.reasoning)?.slice(-160) : undefined
-  const latestStatus: 'running' | 'finished' | 'failed' = latestTool === undefined || (!closed && latestTool.state === 'running')
+  const focusStatus: ToolLifecycleState = focusTool === undefined
     ? 'running'
-    : latestTool.state === 'failed'
-      ? 'failed'
-      : 'finished'
-  return <View style={styles.activityGroup}>
-    <ToolInteractivePressable
-      accessibilityRole="button"
-      accessibilityLabel={detail === undefined ? label : `${label} · ${detail}`}
-      accessibilityState={{ expanded, disabled: pending }}
-      disabled={pending}
+    : !closed && focusTool.state === 'running'
+      ? 'running'
+      : focusTool.state === 'failed'
+        ? 'failed'
+        : 'finished'
+  const settledGroupIcon = completedSummary ? (
+    <CircleCheck size={15} color={colors.success} strokeWidth={1.9} />
+  ) : focusSemantic !== undefined ? (
+    renderToolSemanticIcon(focusSemantic.archetype, colors.muted, 14.5)
+  ) : (
+    <Sparkles size={14.5} color={colors.muted} strokeWidth={1.8} />
+  )
+  // Rich while active (show live focal step strip), compact once settled!
+  const showLivePreview = !expanded && !pending && running && (focusSemantic !== undefined || detail !== undefined)
+  const showStepCounter = running && progress.total > 1
+  const showFailedCount = !running && !pending && progress.failed > 0
+
+  return (
+    <ToolLifecycleEntrance
+      state={groupState}
       reduceMotion={reduceMotion}
-      onPress={() => {
-        triggerSelectionHaptic()
-        setOpen(value => !value)
-      }}
-      hitSlop={{ top: 7, bottom: 7 }}
       style={[
-        styles.processHeader,
-        dense && { minHeight: 32 },
+        styles.activityGroup,
+        expanded && styles.activityGroupExpanded,
+        groupState === 'running' && styles.activityGroupActive,
+        groupState === 'pending' && styles.activityGroupPending,
+        groupState === 'failed' && styles.activityGroupFailed,
       ]}
-      pressedStyle={styles.reasoningHeaderPressed}
     >
-      <ToolLeadingGlyph
-        state={running ? 'running' : 'finished'}
+      <ToolProgressRail
+        state={groupState}
+        ratio={progress.total > 1 ? progress.ratio : undefined}
         colors={colors}
         reduceMotion={reduceMotion}
-        size={16}
-        settledIcon={<ActivityIcon size={14.5} color={colors.muted} strokeWidth={1.8} />}
       />
-      <ToolLiveLabel active={running} reduceMotion={reduceMotion} style={styles.processLabelWrap}>
-        <Text style={[styles.processLabel, running && styles.processLabelActive]} numberOfLines={1} ellipsizeMode="clip">{label}</Text>
-      </ToolLiveLabel>
-      {!pending && <ToolDisclosureChevron expanded={expanded} reduceMotion={reduceMotion} color={colors.subtle} size={14} variant="down" />}
-    </ToolInteractivePressable>
-    {(latestTool !== undefined || running) && !expanded && <View style={styles.processCurrent} accessibilityLiveRegion="polite">
-      <View style={[styles.processCurrentRail, latestStatus === 'running' && styles.processCurrentRailActive]} />
-      <ToolLeadingGlyph
-        state={latestStatus}
-        colors={colors}
+      <ToolInteractivePressable
+        accessibilityRole="button"
+        accessibilityLabel={detail === undefined ? label : `${label} · ${detail}`}
+        accessibilityState={{ expanded, disabled: pending }}
+        disabled={pending}
         reduceMotion={reduceMotion}
-        size={14}
-        settledIcon={<Check size={13} color={colors.muted} strokeWidth={2} />}
-      />
-      <ToolLiveLabel active={latestStatus === 'running'} reduceMotion={reduceMotion} style={styles.processLabelWrap}>
-        <Text style={[styles.processCurrentText, latestStatus === 'running' && styles.processCurrentTextActive]} numberOfLines={2}>
-          {latestTool ? toolDisplayName(latestTool) : labels.thinking.running}{detail ? ` · ${detail}` : ''}
-        </Text>
-      </ToolLiveLabel>
-    </View>}
-    {expanded && <ToolDisclosureBody reduceMotion={reduceMotion} style={[styles.processScroll, running && styles.processScrollActive]}>
-      {scrollItems.length > 0 && <ScrollView ref={body} style={{ maxHeight: Math.min(400, height / 2) }} nestedScrollEnabled
-        keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
-        onLayout={() => { if (running || pending) body.current?.scrollToEnd({ animated: false }) }}
-        onContentSizeChange={() => { if (pending) body.current?.scrollToEnd({ animated: false }) }}
-        contentContainerStyle={styles.processBody}>
-        {scrollItems.map(item => item.kind === 'message' && item.role === 'assistant' && !hasVisibleMessageText(item.text) && !item.images?.length
-          ? <View key={item.id} style={styles.activityReasoning}><NativeMarkdown text={item.reasoning ?? ''} /></View>
-          : <ChatItemView key={item.id} item={item} compact={item.kind === 'tool'} busyAction={busyAction} onApproval={onApproval} onQuestion={onQuestion} />)}
-      </ScrollView>}
-      {/* Sibling of the scroll body, not a child of it: the card that is waiting
-          for the user keeps its full height and never puts its submit button on
-          a scroll edge. */}
-      {waiting.map(item => <ChatItemView key={item.id} item={item} compact={false} busyAction={busyAction} onApproval={onApproval} onQuestion={onQuestion} />)}
-    </ToolDisclosureBody>}
-  </View>
+        onPress={() => {
+          triggerSelectionHaptic()
+          setOpen(value => !value)
+        }}
+        hitSlop={{ top: 6, bottom: 6 }}
+        style={[
+          styles.processHeader,
+          (dense || (!running && !pending && !expanded)) && styles.processHeaderCompact,
+          groupState === 'pending' && styles.processHeaderPending,
+        ]}
+        pressedStyle={styles.reasoningHeaderPressed}
+      >
+        <ToolLeadingGlyph
+          state={groupState}
+          archetype={focusSemantic?.archetype}
+          colors={colors}
+          reduceMotion={reduceMotion}
+          size={16}
+          settledIcon={settledGroupIcon}
+        />
+        <ToolLiveLabel active={running} reduceMotion={reduceMotion} style={styles.processLabelWrap}>
+          <Text
+            style={[
+              styles.processLabel,
+              groupState === 'running' && styles.processLabelActive,
+              groupState === 'pending' && styles.processLabelPending,
+              groupState === 'failed' && styles.processLabelFailed,
+            ]}
+            numberOfLines={1}
+            ellipsizeMode="tail"
+          >
+            {label}
+          </Text>
+        </ToolLiveLabel>
+        {showStepCounter && (
+          <View style={styles.processCountPill}>
+            <Text style={styles.processCountText}>
+              {progress.completed}/{progress.total}
+            </Text>
+          </View>
+        )}
+        {showFailedCount && (
+          <View style={[styles.processCountPill, styles.processCountPillFailed]}>
+            <Text style={[styles.processCountText, styles.processCountTextFailed]}>
+              {progress.failed}/{progress.total}
+            </Text>
+          </View>
+        )}
+        {!pending && <ToolDisclosureChevron expanded={expanded} reduceMotion={reduceMotion} color={colors.subtle} size={14} variant="down" />}
+      </ToolInteractivePressable>
+      {showLivePreview && (
+        <View style={styles.processCurrent} accessibilityLiveRegion="polite">
+          <ToolLeadingGlyph
+            state={focusStatus}
+            archetype={focusSemantic?.archetype}
+            colors={colors}
+            reduceMotion={reduceMotion}
+            size={14}
+            settledIcon={focusSemantic !== undefined
+              ? renderToolSemanticIcon(focusSemantic.archetype, colors.muted, 13.5)
+              : <Check size={13} color={colors.success} strokeWidth={2} />}
+          />
+          <ToolLiveLabel active={focusStatus === 'running'} reduceMotion={reduceMotion} style={styles.processLabelWrap}>
+            {focusSemantic !== undefined ? (
+              <ToolSemanticInlineContent semantic={focusSemantic} running={focusStatus === 'running'} styles={styles} />
+            ) : (
+              <Text style={[styles.processCurrentText, styles.processCurrentTextActive]} numberOfLines={1}>
+                {detail ?? labels.thinking.running}
+              </Text>
+            )}
+          </ToolLiveLabel>
+        </View>
+      )}
+      <ToolDisclosureBody expanded={expanded} reduceMotion={reduceMotion} style={[styles.processScroll, running && styles.processScrollActive]}>
+        {scrollItems.length > 0 && (
+          <ScrollView
+            ref={body}
+            style={{ maxHeight: Math.min(400, height / 2) }}
+            nestedScrollEnabled
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="on-drag"
+            onLayout={() => { if (running || pending) body.current?.scrollToEnd({ animated: false }) }}
+            onContentSizeChange={() => { if (pending) body.current?.scrollToEnd({ animated: false }) }}
+            contentContainerStyle={styles.processBody}
+          >
+            <View style={styles.processTimelineWrap}>
+              {scrollItems.map(item => item.kind === 'message' && item.role === 'assistant' && !hasVisibleMessageText(item.text) && !item.images?.length
+                ? <View key={item.id} style={styles.activityReasoning}><NativeMarkdown text={item.reasoning ?? ''} /></View>
+                : <ChatItemView key={item.id} item={item} compact={item.kind === 'tool'} busyAction={busyAction} onApproval={onApproval} onQuestion={onQuestion} />)}
+            </View>
+          </ScrollView>
+        )}
+        {/* Sibling of the scroll body, not a child of it: the card that is waiting
+            for the user keeps its full height and never puts its submit button on
+            a scroll edge. */}
+        {waiting.map(item => <ChatItemView key={item.id} item={item} compact={false} busyAction={busyAction} onApproval={onApproval} onQuestion={onQuestion} />)}
+      </ToolDisclosureBody>
+    </ToolLifecycleEntrance>
+  )
 })
 
 export const ChatItemView = memo(function ChatItemView({ item, busyAction, compact, showActions, turnUsage, onApproval, onQuestion, artifacts, onSendPrompt, userBubble, searchHighlight }: {
@@ -1147,12 +1408,18 @@ function ReasoningDisclosure({ item }: { item: ChatMessage }) {
   const preview = compactActivityText(item.reasoning) ?? ''
   const actionLabel = expanded ? zhCN.chat.reasoningCollapse : zhCN.chat.reasoningExpand
   return (
-    <View style={styles.reasoningCard}>
+    <View
+      style={[
+        styles.reasoningCard,
+        active && styles.reasoningCardActive,
+        expanded && styles.reasoningCardExpanded,
+      ]}
+    >
       <ToolInteractivePressable
         accessibilityRole="button"
         accessibilityLabel={`${actionLabel}。${preview}`}
         accessibilityState={{ expanded }}
-        hitSlop={{ top: 7, bottom: 7 }}
+        hitSlop={{ top: 6, bottom: 6 }}
         reduceMotion={reduceMotion}
         onPress={() => {
           triggerSelectionHaptic()
@@ -1165,15 +1432,13 @@ function ReasoningDisclosure({ item }: { item: ChatMessage }) {
         <ToolLiveLabel active={active} reduceMotion={reduceMotion}>
           <Text style={[styles.reasoningLabel, active && styles.reasoningLabelActive]}>{label}</Text>
         </ToolLiveLabel>
-        <Text style={styles.activitySeparator}>·</Text>
-        <Text style={styles.reasoningPreview} numberOfLines={1}>{preview}</Text>
+        {!expanded && preview.length > 0 && <Text style={styles.activitySeparator}>·</Text>}
+        {!expanded && preview.length > 0 && <Text style={styles.reasoningPreview} numberOfLines={1}>{preview}</Text>}
         <ToolDisclosureChevron expanded={expanded} reduceMotion={reduceMotion} color={colors.subtle} size={14} variant="right" />
       </ToolInteractivePressable>
-      {expanded && (
-        <ToolDisclosureBody reduceMotion={reduceMotion} style={styles.reasoningBody}>
-          <NativeMarkdown text={item.reasoning ?? ''} />
-        </ToolDisclosureBody>
-      )}
+      <ToolDisclosureBody expanded={expanded} reduceMotion={reduceMotion} style={styles.reasoningBody}>
+        <NativeMarkdown text={item.reasoning ?? ''} />
+      </ToolDisclosureBody>
     </View>
   )
 }
@@ -1203,26 +1468,26 @@ function ToolRow({ item: original }: { item: ToolActivity; compact: boolean }) {
   const reduceMotion = useReduceMotion()
   const [expanded, setExpanded] = useState(false)
   const running = item.state === 'running'
-  const stateText = running ? zhCN.status.running : item.state === 'failed' ? zhCN.chat.failed : zhCN.chat.completed
-  const detail = processDetail(item)
-  const name = toolDisplayName(item)
+  const failed = item.state === 'failed'
+  const stateText = running ? zhCN.status.running : failed ? zhCN.chat.failed : zhCN.chat.completed
+  const semantic = useMemo(() => extractToolSemanticView(item), [item])
+  const name = semantic.actionLabel
   const hasDetail = (item.callDetail !== undefined || item.resultDetail !== undefined || item.remoteDetail !== undefined)
-  const activity = toolActivity(item)
-  const settledIcon = item.toolName === 'todo_write' || (item.toolKey ?? '').endsWith('todo_write') ? (
-    <IconChecklistOutline size={14} color={colors.muted} />
-  ) : activity === 'commands' || activity === 'code' || /command|bash|shell|命令|终端/i.test(item.toolName) ? (
-    <Terminal size={14} color={colors.muted} strokeWidth={1.8} />
-  ) : activity === 'read' || activity === 'search' || activity === 'readImage' ? (
-    <FileSearch size={14} color={colors.muted} strokeWidth={1.8} />
-  ) : activity === 'edit' || activity === 'write' ? (
-    <FilePenLine size={14} color={colors.muted} strokeWidth={1.8} />
-  ) : activity === 'plan' ? (
-    <ListTree size={14} color={colors.muted} strokeWidth={1.8} />
-  ) : (
-    <Code2 size={14} color={colors.muted} strokeWidth={1.8} />
-  )
+  const settledIcon = item.toolName === 'todo_write' || (item.toolKey ?? '').endsWith('todo_write')
+    ? <IconChecklistOutline size={14} color={colors.muted} />
+    : renderToolSemanticIcon(semantic.archetype, colors.muted, 14)
+
   return (
-    <View style={[styles.toolCard, expanded && styles.toolCardExpanded]}>
+    <ToolLifecycleEntrance
+      state={item.state}
+      reduceMotion={reduceMotion}
+      style={[
+        styles.toolCard,
+        running && styles.toolCardRunning,
+        failed && styles.toolCardFailed,
+        expanded && styles.toolCardExpanded,
+      ]}
+    >
       <ToolInteractivePressable
         accessibilityRole={hasDetail ? 'button' : undefined}
         accessibilityLabel={hasDetail ? (expanded ? zhCN.chat.toolCollapse(name) : zhCN.chat.toolExpand(name)) : undefined}
@@ -1239,39 +1504,43 @@ function ToolRow({ item: original }: { item: ToolActivity; compact: boolean }) {
       >
         <ToolLeadingGlyph
           state={item.state}
+          archetype={semantic.archetype}
           colors={colors}
           reduceMotion={reduceMotion}
           size={15}
           settledIcon={settledIcon}
         />
         <ToolLiveLabel active={running} reduceMotion={reduceMotion} style={styles.toolCopy}>
-          <Text style={styles.toolName} numberOfLines={1}>{name}</Text>
-          {detail !== undefined && <Text style={styles.activitySeparator}>·</Text>}
-          {detail !== undefined && <Text style={styles.toolSummary} numberOfLines={1}>{detail}</Text>}
+          <ToolSemanticInlineContent semantic={semantic} running={running} styles={styles} />
         </ToolLiveLabel>
         <View style={styles.toolStateGroup}>
-          {item.state === 'failed' && <Text style={styles.toolFailed}>{stateText}</Text>}
+          {failed && (
+            <View style={styles.toolFailedPill}>
+              <Text style={styles.toolFailed}>{stateText}</Text>
+            </View>
+          )}
+          {!running && !failed && !hasDetail && (
+            <Check size={12.5} color={colors.success} strokeWidth={2.2} />
+          )}
           {hasDetail && (
             <ToolDisclosureChevron expanded={expanded} reduceMotion={reduceMotion} color={colors.subtle} size={14} variant="right" />
           )}
         </View>
       </ToolInteractivePressable>
       {item.images !== undefined && item.images.length > 0 && <ChatImages images={item.images} tool />}
-      {expanded && hasDetail && (
-        <ToolDisclosureBody reduceMotion={reduceMotion} style={styles.toolDetails}>
-          {loadingDetail && <Text style={styles.toolDetailLabel}>{zhCN.comfort.toolLoading}</Text>}
-          {detailError !== undefined && (
-            <Pressable accessibilityRole="button" style={styles.toolDetailRetry} onPress={() => void loadDetail()}>
-              <Text style={styles.toolDetailLabel}>
-                {detailError} · <Text style={styles.toolDetailRetryAction}>{zhCN.common.retry}</Text>
-              </Text>
-            </Pressable>
-          )}
-          {item.callDetail !== undefined && <ToolDetailView label={zhCN.chat.toolCall} detail={item.callDetail} />}
-          {item.resultDetail !== undefined && <ToolDetailView label={zhCN.chat.toolResult} detail={item.resultDetail} />}
-        </ToolDisclosureBody>
-      )}
-    </View>
+      <ToolDisclosureBody expanded={expanded && hasDetail} reduceMotion={reduceMotion} style={styles.toolDetails}>
+        {loadingDetail && <Text style={styles.toolDetailLabel}>{zhCN.comfort.toolLoading}</Text>}
+        {detailError !== undefined && (
+          <Pressable accessibilityRole="button" style={styles.toolDetailRetry} onPress={() => void loadDetail()}>
+            <Text style={styles.toolDetailLabel}>
+              {detailError} · <Text style={styles.toolDetailRetryAction}>{zhCN.common.retry}</Text>
+            </Text>
+          </Pressable>
+        )}
+        {item.callDetail !== undefined && <ToolDetailView label={zhCN.chat.toolCall} detail={item.callDetail} />}
+        {item.resultDetail !== undefined && <ToolDetailView label={zhCN.chat.toolResult} detail={item.resultDetail} />}
+      </ToolDisclosureBody>
+    </ToolLifecycleEntrance>
   )
 }
 
