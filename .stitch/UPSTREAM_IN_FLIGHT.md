@@ -25,9 +25,10 @@
 | `packages/app-core/src/state` | #858 |
 | `packages/client-core/src` | #861, #856 |
 | `packages/crypto/src` | #857 |
+| `packages/p2p/src` | #954 |
 | `packages/plugin` | #862 |
 | `packages/plugin/src` | #861, #859, #856, #776 |
-| `packages/plugin/src/acp` | #859 |
+| `packages/plugin/src/acp` | #955, #859 |
 | `packages/plugin/src/client` | #861 |
 | `packages/protocol/src` | #857 |
 | `packages/webrtc/src` | #857, #856 |
@@ -38,7 +39,15 @@
 | `scripts/pbt.d.mts` | #862 |
 | `scripts/pbt.mjs` | #862 |
 
-## Active Upstream Open PRs (8)
+## Active Upstream Open PRs (10)
+
+### #955: refactor(plugin): extract ACP virtual subsystems and declarative RPC router
+- Author: `@dreamfarer-space` | Branch: `upstream/extract-acp-virtual-subsystems`
+- Touched files: `packages/plugin/src/acp/virtual-harness.ts`, `packages/plugin/src/acp/virtual-history.ts`, `packages/plugin/src/acp/virtual-prompt-commands.ts`, `packages/plugin/src/acp/virtual-rpc-router.ts`, `packages/plugin/src/acp/virtual-workspace-sessions.ts`, `packages/plugin/tests/acp-virtual-subsystems.test.ts`
+
+### #954: perf(p2p): stop retrying getStats for confirmed P2P pairs
+- Author: `@dreamfarer-space` | Branch: `upstream/skip-confirmed-p2p-getstats-retry`
+- Touched files: `packages/p2p/src/rtc-data-channel.ts`, `packages/p2p/tests/rtc-data-channel.test.ts`
 
 ### #862: test: 增加 PBT 家族与形式化状态机验证
 - Author: `@Aa728848` | Branch: `test/pbt-formal-infra`
@@ -72,7 +81,7 @@
 - Author: `@sailtrack410` | Branch: `fix/issue-587`
 - Touched files: `packages/plugin/src/remote-session-tools.ts`, `packages/plugin/src/remote-tools.ts`, `packages/plugin/tests/remote-session-tools.test.ts`
 
-## Hot-Zone Source Files (57)
+## Hot-Zone Source Files (63)
 
 - `apps/server/src/gateway.ts` (#856)
 - `apps/server/src/server.ts` (#856)
@@ -92,6 +101,7 @@
 - `packages/crypto/src/index.ts` (#857)
 - `packages/crypto/src/node-chacha-poly.ts` (#857)
 - `packages/crypto/src/noise.ts` (#857)
+- `packages/p2p/src/rtc-data-channel.ts` (#954)
 - `packages/plugin/package.json` (#862)
 - `packages/plugin/src/acp/adapters/antigravity-process.ts` (#859)
 - `packages/plugin/src/acp/adapters/antigravity/transcript-watcher.ts` (#859)
@@ -100,6 +110,11 @@
 - `packages/plugin/src/acp/adapters/isolated-process.ts` (#859)
 - `packages/plugin/src/acp/adapters/opencode-process.ts` (#859)
 - `packages/plugin/src/acp/adapters/stdio-jsonrpc.ts` (#859)
+- `packages/plugin/src/acp/virtual-harness.ts` (#955)
+- `packages/plugin/src/acp/virtual-history.ts` (#955)
+- `packages/plugin/src/acp/virtual-prompt-commands.ts` (#955)
+- `packages/plugin/src/acp/virtual-rpc-router.ts` (#955)
+- `packages/plugin/src/acp/virtual-workspace-sessions.ts` (#955)
 - `packages/plugin/src/client/oauth-qr.ts` (#861)
 - `packages/plugin/src/client/settings.ts` (#861)
 - `packages/plugin/src/client/workspaces.ts` (#861)
