@@ -9,6 +9,7 @@ import {
 } from 'react-native'
 import Svg, { G, Path } from 'react-native-svg'
 import { X } from 'lucide-react-native'
+import { strings } from '../locales/i18n'
 import { useTheme } from './theme-context'
 import {
   formatQuoteDraftSnippet,
@@ -79,7 +80,7 @@ export function QuotePreview({ text, removal, compact = true, style }: QuotePrev
         accessibilityRole="button"
         accessibilityLabel={text}
         accessibilityState={{ expanded }}
-        accessibilityHint={isCompact ? '点击展开引用原文' : '点击收起引用原文'}
+        accessibilityHint={isCompact ? strings.chat.expandQuote : strings.chat.collapseQuote}
         style={styles.contentPressable}
         onPress={() => setExpanded(prev => !prev)}
       >
