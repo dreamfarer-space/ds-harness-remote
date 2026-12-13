@@ -60,6 +60,7 @@ import {
 } from '../services/storage'
 import type { ServerConfig, WorkspaceShortcut } from '../types'
 import type { AppState, QrLoginStart, QrProviderList, StoreAccess } from './store-state'
+import { clearDownloads } from '../services/download-cache'
 import { clearBrowseMemory, hostListScope, pruneHiddenOfflineHosts } from '../services/browse-memory'
 import { useAttentionStore } from './attention-store'
 import { initialData } from './store-state'
@@ -184,7 +185,7 @@ export function createAccountActions({ set, get }: StoreAccess): AccountActions 
     async requireReauth(message) {
       await get().disconnect()
       useAttentionStore.getState().reset()
-      await clearDeviceCredentials()
+      await serverSession.clearCredentials(clearDeviceCredentials)
       const config = get().config
       const nextConfig = config === undefined
         ? undefined
@@ -210,7 +211,7 @@ export function createAccountActions({ set, get }: StoreAccess): AccountActions 
         if (baseUrl !== get().config?.baseUrl) {
           await get().disconnect()
           useAttentionStore.getState().reset()
-          await clearDeviceCredentials()
+          await serverSession.clearCredentials(clearDeviceCredentials)
           for (const host of await loadTrustedHosts()) {
             await forgetHost(host.deviceId)
             await clearCodexPermissionPresets(host.deviceId)
@@ -592,8 +593,9 @@ export function createAccountActions({ set, get }: StoreAccess): AccountActions 
     async resetLocalData() {
       await get().disconnect()
       useAttentionStore.getState().reset()
+      await clearDownloads().catch(() => {})
       await clearBrowseMemory()
-      await clearLocalData()
+      await serverSession.clearCredentials(clearLocalData)
       const identity = await loadOrCreateIdentity()
       const language = applyLanguagePreference('system')
       set({
@@ -622,6 +624,7 @@ export function createAccountActions({ set, get }: StoreAccess): AccountActions 
       const { config, identity, languagePreference, themePreference, chatAppearance, activityDockMode, quickPromptActionMode, busySendMode, memberShortcutScopes, membershipLinkHiddenUntil, statusBarVisible, defaultPermissionPreset, compactHistory } = get()
       await get().disconnect()
       useAttentionStore.getState().reset()
+      await clearDownloads().catch(() => {})
       await clearBrowseMemory()
       if (config !== undefined && identity !== undefined) {
         try {
@@ -631,7 +634,7 @@ export function createAccountActions({ set, get }: StoreAccess): AccountActions 
           // Local sign-out must still complete if the server is unavailable.
         }
       }
-      await clearLocalData()
+      await serverSession.clearCredentials(clearLocalData)
       await saveLanguagePreference(languagePreference)
       await saveThemePreference(themePreference)
       await saveChatAppearance(chatAppearance)

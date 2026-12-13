@@ -1,3 +1,4 @@
+import { imageFrameParts } from '../image-frame.js'
 import { compactHistory } from '../compact-history.js'
 import { acpToolStreamSchema } from './method-policy.js'
 import type {
@@ -9,14 +10,14 @@ import type {
   AgentAcpTransferReadParams,
   AgentAcpTransferReadResult,
   AcpSessionArchivedData,
-} from '@dsh-remote/protocol'
+} from '@ds-harness-remote/protocol'
 import {
   AGENT_ACP_TRANSFER_CHUNK_BYTES,
   createEvent,
   encodeMessage,
   MAX_AGENT_ACP_TRANSFER_BYTES,
   MAX_SECURE_MESSAGE_BYTES,
-} from '@dsh-remote/protocol'
+} from '@ds-harness-remote/protocol'
 import { z } from 'zod'
 import type { PeerConnectionContext } from '../connection-controller.js'
 import type { SafeLogger } from '../logging.js'
@@ -287,7 +288,7 @@ export class AcpPeerBridge {
     return { closed, transferId: params.transferId }
   }
 
-  async publishInbound(sessionId: string, frame: { method: string; params: unknown }): Promise<void> {
+  async publishInbound(sessionId: string, frame: { method: string; params: unknown }, replayed = false): Promise<void> {
     if (this.closed) throw new RpcError('ACP_CONNECTION_CLOSED', 'The ACP connection is closed.')
     const streamIds = [...this.streams.entries()]
       .filter(([id, entry]) => !this.toolControllers.has(id) && entry.sessionId === sessionId)
@@ -300,8 +301,15 @@ export class AcpPeerBridge {
     // Always address live frames by session id. Explicit stream ids are still
     // tracked for interest/backpressure, but Clients match session-scoped
     // delivery after reconnects when stream ids diverge.
-    const data: AgentAcpFrameData = { streamId: `session:${sessionId}`, frame }
-    if (encodeMessage(createEvent('agent.acp.frame', data)).byteLength > this.maxSecureMessageBytes()) {
+    const data: AgentAcpFrameData = {
+      streamId: `session:${sessionId}`, frame,
+      hostTurnActive: this.domain.hasTurnInFlight(sessionId),
+      ...(replayed ? { replayed: true } : {}),
+    }
+    const limit = this.maxSecureMessageBytes()
+    const parts = encodeMessage(createEvent('agent.acp.frame', data)).byteLength <= limit
+      ? [data] : imageFrameParts('agent.acp.frame', data, limit)
+    if (!parts) {
       for (const streamId of streamIds) {
         this.streams.delete(streamId)
         await this.publish('agent.acp.stream.closed', { streamId, reason: 'failed' }).catch(() => undefined)
@@ -310,7 +318,10 @@ export class AcpPeerBridge {
       throw new RpcError('RESPONSE_TOO_LARGE', 'The ACP frame exceeds the secure channel limit.')
     }
     try {
-      await this.publish('agent.acp.frame', data)
+      for (const part of parts) {
+        if (this.closed) return
+        await this.publish('agent.acp.frame', part)
+      }
     } catch (error) {
       this.logger?.warn('ACP frame publish failed', {
         method: frame.method,

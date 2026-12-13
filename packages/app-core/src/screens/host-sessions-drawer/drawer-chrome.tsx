@@ -58,7 +58,7 @@ export function DrawerBrandHeader({
         if (nextHeight > 0) onLayoutHeight(nextHeight)
       }}
     >
-      <View style={[styles.brandTitleSlot, !membershipLinkHidden && styles.brandTitleSlotStacked]}>
+      <View style={styles.brandTitleSlot}>
         <Text style={[styles.brandTitle, !membershipLinkHidden && styles.brandTitleCompact]} numberOfLines={1}>
           {drawerMode === 'bot' ? 'DS Bot' : brandName}
         </Text>
@@ -196,6 +196,7 @@ export function DrawerWorkspacesToolbar({
           <Search size={16} color={colors.muted} />
           <TextInput
             value={searchQuery}
+            maxLength={500}
             onChangeText={onChangeSearchQuery}
             placeholder={strings.comfort.search}
             placeholderTextColor={colors.muted}

@@ -1,6 +1,6 @@
 import { runScenarios } from '../../../scripts/test-scenarios.mjs'
 import { describe, expect, it, vi } from 'vitest'
-import { RemoteTypertGateway, type RemoteClientCore } from '@dsh-remote/client-core'
+import { RemoteTypertGateway, WorkspaceDownloads, type RemoteClientCore } from '@ds-harness-remote/client-core'
 import { HarnessSessionTools } from '../src/services/session-tools'
 import { imagePreviewMetadata, MAX_IMAGE_DIMENSION, MAX_IMAGE_PIXELS } from '../src/services/image-preview-metadata'
 import {
@@ -114,6 +114,7 @@ function webp(width: number, height: number, flavor: 'lossy' | 'lossless' | 'ext
 
 function fakeTools() {
   const mocks = {
+    downloadLimit: () => 100 * 1024 * 1024,
     statFile: vi.fn(),
     readBytes: vi.fn(),
     officeGeneration: vi.fn(),
@@ -803,12 +804,17 @@ describe('workspace download bounds', () => {
       return chunk(bytes.subarray(start, end), start, end === bytes.length, { bytes: bytes.length })
     })
     let written = 0
+    const progress = vi.fn(({ receivedBytes, totalBytes }) => {
+      expect(receivedBytes).toBe(written)
+      expect(totalBytes).toBe(bytes.byteLength)
+    })
     await loadWorkspaceDownload(tools, 'session', 'archive.apk', data => {
       expect(data.byteLength).toBeLessThanOrEqual(PREVIEW_CHUNK_BYTES)
       expect(data.every(value => value === 42)).toBe(true)
       written += data.byteLength
-    })
+    }, undefined, progress)
     expect(written).toBe(bytes.byteLength)
+    expect(progress).toHaveBeenCalledTimes(1 + Math.ceil(bytes.byteLength / PREVIEW_CHUNK_BYTES))
   })
 })
 
@@ -828,11 +834,15 @@ describe('workspace download interruption', () => {
           if (name === 'cancel') controller.abort()
           if (name === 'write-failure') throw failure
         })
-        const download = loadWorkspaceDownload(tools, 'session', IMAGE_PATH, write, controller.signal)
+        const progress = vi.fn()
+        const download = loadWorkspaceDownload(tools, 'session', IMAGE_PATH, write, controller.signal, progress)
         if (name === 'write-failure') await expect(download).rejects.toBe(failure)
         else await expect(download).rejects.toMatchObject({ code: name === 'cancel' ? 'RPC_ABORTED' : WORKSPACE_PREVIEW_CHANGED })
         expect(write).toHaveBeenCalledTimes(1)
         expect(mocks.readBytes).toHaveBeenCalledTimes(1)
+        expect(progress.mock.calls).toEqual(name === 'changed'
+          ? [[{ receivedBytes: 0, totalBytes: 2 }], [{ receivedBytes: 2, totalBytes: 2 }]]
+          : [[{ receivedBytes: 0, totalBytes: 2 }]])
       },
     })))
   })
@@ -871,4 +881,61 @@ describe('open/save filename sanitization and MIME allowlist', () => {
     expect(safeOpenMimeType('vector.svg')).toBe('application/octet-stream')
     expect(sanitizeOpenFileName('../dir/..')).toBe('file')
   })
+})
+
+it('streams a converted XLSX above the secure frame size and saves only the original on Relay', async () => {
+  const transferId = '018f4321-1234-7123-8123-123456789abc'
+  const path = 'docs/report.xlsx'
+  const source = { absolutePath: '/workspace/docs/report.xlsx', version: VERSION, bytes: 270651 }
+  const original = new Uint8Array(source.bytes).fill(42)
+  const pdf = new Uint8Array(17 * 1024 * 1024 + 3)
+  pdf.set(encoder.encode('%PDF-1.7\n'))
+  pdf.set(encoder.encode('%%EOF\n'), pdf.length - 6)
+  const { bytes: _, ...metadata } = source
+  const office = { ...metadata, generation: 'g1', missingFonts: ['Example'] }
+  const chunkBytes = 1024 * 1024
+  let data = original
+  const rpc = vi.fn(async (method: string, args: { endpoint?: string; office?: string; index: number }) => {
+    if (method === 'harness.remote.call' && args.endpoint === 'workspaceFiles/stat') return { ok: true, value: source }
+    if (method === 'harness.remote.call' && args.endpoint === 'officeKit/generation') return { ok: true, value: 'g1' }
+    if (method === 'workspace.download.open') {
+      data = args.office === 'officeKit' ? pdf : original
+      return { transferId, chunkBytes, totalBytes: data.length, ...(args.office && { office }) }
+    }
+    if (method === 'workspace.download.close') return { closed: true }
+    if (method !== 'workspace.download.chunk') throw new Error('Unexpected fallback')
+    return { transferId, kind: 'workspace.binary.chunk', index: args.index, data: data.subarray(args.index * chunkBytes, (args.index + 1) * chunkBytes) }
+  })
+  const core = { rpc, getStats: () => ({ mode: 'Relay' }) } as unknown as RemoteClientCore
+  const tools = new HarnessSessionTools(new RemoteTypertGateway(core), new WorkspaceDownloads(core,
+    ['workspace.download.binary.v1', 'workspace.download.chunk.1m.v1', 'workspace.download.office.v1']))
+  const preview = await loadWorkspacePreview(tools, 's1', path, 'office')
+  expect(preview.missingFonts).toEqual(['Example'])
+  expect(Buffer.from(preview.data, 'base64').equals(pdf)).toBe(true)
+  let saved = 0
+  const downloaded = await loadWorkspaceDownload(tools, 's1', path, chunk => {
+    expect(Buffer.from(chunk).equals(original)).toBe(true)
+    saved += chunk.length
+  })
+  expect(downloaded).toEqual(source)
+  expect(saved).toBe(original.length)
+  expect(rpc.mock.calls.filter(([method]) => method === 'workspace.download.close')).toHaveLength(2)
+}, 15000)
+
+it('reads Codex workspace images through scoped Base64 chunks even on a binary-capable Host', async () => {
+  const data = png(40, 30)
+  const source = stat({ bytes: data.length })
+  const rpc = vi.fn(async (method: string, request: { endpoint: string; payload: { args: { workspaceFileScopeId: string; path: string } } }) => {
+    expect(method).toBe('harness.remote.call')
+    expect(request.payload.args).toMatchObject({ workspaceFileScopeId: 'codex:thread', path: IMAGE_PATH })
+    if (request.endpoint === 'workspaceFiles/stat') return { ok: true, value: source }
+    expect(request.endpoint).toBe('workspaceFiles/readBytes')
+    return { ok: true, value: chunk(data, 0, true, { bytes: data.length }) }
+  })
+  const core = { rpc, getStats: () => ({ mode: 'Relay' }) } as unknown as RemoteClientCore
+  const tools = new HarnessSessionTools(new RemoteTypertGateway(core), new WorkspaceDownloads(core, ['workspace.download.binary.v1']))
+  expect(tools.downloads?.binary).toBe(true)
+  await expect(loadWorkspacePreview(tools, 'codex:thread', IMAGE_PATH, 'image'))
+    .resolves.toMatchObject({ data: base64(data), mimeType: 'image/png' })
+  expect(rpc).toHaveBeenCalledTimes(3)
 })

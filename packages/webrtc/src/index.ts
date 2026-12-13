@@ -1,4 +1,3 @@
-export { DirectPreferredRace } from './direct-preferred-race.js'
 import { waitForRelayCapacity } from './websocket-backpressure.js'
 import {
   PROTOCOL_VERSION,
@@ -17,13 +16,11 @@ import {
   type RelayPayload,
   type SecureHandshakePayload,
   type TransportStats,
-} from '@dsh-remote/protocol'
+} from '@ds-harness-remote/protocol'
 import { BaseTransport } from './transport.js'
 
 export * from './transport.js'
-export * from './rtc-adapter.js'
-export * from './rtc-chunking.js'
-export * from './rtc-data-channel.js'
+export * from './rtc.js'
 export * from './adaptive-transport.js'
 export * from './upgraded-rtc-transport.js'
 
@@ -359,8 +356,18 @@ export class RelayTransport extends BaseTransport {
   }
 }
 
-export { paceRelayFragments, waitForRelayCapacity } from './websocket-backpressure.js'
+export {
+  paceRelayFragments,
+  waitForRelayCapacity,
+  RelaySendPacer,
+  type RelayCapacityWaitOptions,
+  type RelaySendPacerOptions,
+} from './websocket-backpressure.js'
 
-export { SerialSend } from './serial-send.js'
+export {
+  SerialSend,
+  type SerialSendOptions,
+  type SerialSendPriority,
+} from './serial-send.js'
 
 export * from './control-lease.js'
