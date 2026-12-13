@@ -20,9 +20,10 @@
 | `fixtures/pbt-traceability.json` | #862 |
 | `package.json` | #862 |
 | `packages/app-core/src/lib` | #858 |
-| `packages/app-core/src/screens` | #858 |
+| `packages/app-core/src/screens` | #958, #957, #858 |
 | `packages/app-core/src/services` | #858, #856 |
 | `packages/app-core/src/state` | #858 |
+| `packages/app-core/src/ui` | #957 |
 | `packages/client-core/src` | #861, #856 |
 | `packages/crypto/src` | #857 |
 | `packages/p2p/src` | #954 |
@@ -39,7 +40,15 @@
 | `scripts/pbt.d.mts` | #862 |
 | `scripts/pbt.mjs` | #862 |
 
-## Active Upstream Open PRs (10)
+## Active Upstream Open PRs (12)
+
+### #958: refactor(app-core): extract BotConversation hooks, pending dock, and overlays
+- Author: `@dreamfarer-space` | Branch: `upstream/extract-bot-conversation-submodules`
+- Touched files: `packages/app-core/src/screens/bot/conversation-list.tsx`, `packages/app-core/src/screens/bot/conversation-overlays.tsx`, `packages/app-core/src/screens/bot/conversation-pending-dock.tsx`, `packages/app-core/src/screens/bot/conversation-rows.ts`, `packages/app-core/src/screens/bot/conversation.tsx`, `packages/app-core/src/screens/bot/use-bot-conversation-composer.tsx`, `packages/app-core/src/screens/bot/use-bot-conversation-polling.ts`, `packages/app-core/src/screens/chat-process.ts`, `packages/app-core/src/screens/chat/messages.tsx`, `packages/app-core/tests/bot-conversation-hooks.test.ts`, `packages/app-core/tests/bot-conversation-rows.test.ts`
+
+### #957: style(app-core): unify hairline borders, continuous corners, and inline elevation
+- Author: `@dreamfarer-space` | Branch: `upstream/unify-borders-corners-elevation`
+- Touched files: `packages/app-core/src/screens/chat-appearance-screen.tsx`, `packages/app-core/src/screens/chat/styles.ts`, `packages/app-core/src/ui/code-block.tsx`, `packages/app-core/src/ui/components.tsx`, `packages/app-core/src/ui/file-card.tsx`, `packages/app-core/src/ui/platform-style.ts`, `packages/app-core/src/ui/quote-preview.tsx`, `packages/app-core/src/ui/review-card.tsx`
 
 ### #955: refactor(plugin): extract ACP virtual subsystems and declarative RPC router
 - Author: `@dreamfarer-space` | Branch: `upstream/extract-acp-virtual-subsystems`
@@ -81,7 +90,7 @@
 - Author: `@sailtrack410` | Branch: `fix/issue-587`
 - Touched files: `packages/plugin/src/remote-session-tools.ts`, `packages/plugin/src/remote-tools.ts`, `packages/plugin/tests/remote-session-tools.test.ts`
 
-## Hot-Zone Source Files (63)
+## Hot-Zone Source Files (80)
 
 - `apps/server/src/gateway.ts` (#856)
 - `apps/server/src/server.ts` (#856)
@@ -89,11 +98,28 @@
 - `fixtures/pbt-traceability.json` (#862)
 - `package.json` (#862)
 - `packages/app-core/src/lib/workspace-tree.ts` (#858)
+- `packages/app-core/src/screens/bot/conversation-list.tsx` (#958)
+- `packages/app-core/src/screens/bot/conversation-overlays.tsx` (#958)
+- `packages/app-core/src/screens/bot/conversation-pending-dock.tsx` (#958)
+- `packages/app-core/src/screens/bot/conversation-rows.ts` (#958)
+- `packages/app-core/src/screens/bot/conversation.tsx` (#958)
+- `packages/app-core/src/screens/bot/use-bot-conversation-composer.tsx` (#958)
+- `packages/app-core/src/screens/bot/use-bot-conversation-polling.ts` (#958)
+- `packages/app-core/src/screens/chat-appearance-screen.tsx` (#957)
+- `packages/app-core/src/screens/chat-process.ts` (#958)
 - `packages/app-core/src/screens/chat/chat-search.ts` (#858)
+- `packages/app-core/src/screens/chat/messages.tsx` (#958)
+- `packages/app-core/src/screens/chat/styles.ts` (#957)
 - `packages/app-core/src/services/cursor.ts` (#858)
 - `packages/app-core/src/services/native-chacha-poly.ts` (#856)
 - `packages/app-core/src/state/event-reducer.ts` (#858)
 - `packages/app-core/src/state/session-runtime.ts` (#858)
+- `packages/app-core/src/ui/code-block.tsx` (#957)
+- `packages/app-core/src/ui/components.tsx` (#957)
+- `packages/app-core/src/ui/file-card.tsx` (#957)
+- `packages/app-core/src/ui/platform-style.ts` (#957)
+- `packages/app-core/src/ui/quote-preview.tsx` (#957)
+- `packages/app-core/src/ui/review-card.tsx` (#957)
 - `packages/client-core/src/acp-client.ts` (#861)
 - `packages/client-core/src/chunked-transfer.ts` (#861)
 - `packages/client-core/src/codex-client.ts` (#861)
@@ -149,6 +175,7 @@
 
 ## Recent Open Upstream Issues (Top 30)
 
+- #956: [Feature]: RN 活动坞显示 AGY 和 Codex 的结构化待办，重开会话时恢复 AGY、Kimi 清单 [enhancement]
 - #949: [Bug]: 移动端（Android / iOS）在使用 Codex 或 ACP 后端时，AI 回复中的图片无法显示 [area: host, area: plugins, area: ui, bug, platform: android, platform: ios]
 - #945: [Feature]: 建立移动端 UX 设计规范：DESIGN.md 单一事实源 + token 导出 + 渐进式门禁 [accessibility, area: ui, documentation, enhancement, platform: android, platform: ios]
 - #937: Mobile client loops on 'rpc call close': 5s health probe kills a carrier that still delivers, and the relay-downgrade memory never applies on Wi-Fi [area: connection, bug, platform: android, platform: ios]
@@ -169,13 +196,12 @@
 - #783: [Feature]: Web 端可配置 Enter 发送 / Shift+Enter 换行，并增加 Enter 换行、Ctrl+Enter 换行等选项 [area: ui, enhancement, platform: web]
 - #782: [Feature]: Web 端应显示当前会话运行模式（PTC / 标准等），避免 MCP 上下文占用失控 [area: ui, enhancement, platform: web]
 - #781: [Feature]: 是否考虑引入跨端模型借出 / 借用功能（已在我自己的fork上实现） [area: connection, area: host, area: plugins, enhancement]
-- #769: [Feature]: 远程通信与 Relay 传输系统性优化建议（会话分页增量、优先级队列、二进制压缩协议与多网卡直连治理） [area: connection, area: host, area: server, compatibility, enhancement, performance, platform: android, platform: ios, platform: web]
-- #746: Hosted installer fails with user-managed Node and mixed pnpm stores [area: host, area: server, bug, compatibility, documentation]
 - #739: [Bug]: 事件序列模型失效 [area: connection, area: host, area: ui, bug, compatibility, platform: android]
 - #736: [Bug][Android] 回复中的段落/列表项无法跨块选择，只能一段一段复制（RN 选区绑定单个 Text；电脑端正常） [area: ui, bug, enhancement, platform: android, platform: ios]
 - #698: [Bug][Android] 切后台/息屏即断：WebRTC 数据通道被系统冻结，主机侧确认为对端主动关闭（821 次全为 WebRTC data channel closed.） [area: connection, bug, platform: android, status: needs-info]
 - #666: [Bug]: DSH Go移动端扫码授权失败 [area: connection, area: host, bug, compatibility, platform: android, status: needs-info]
+- #632: [Bug]: P2P 会话存活恰好 300.4 秒后被断开，命中 WEBRTC_LEASE_MS=3e5，connection.lease.ack 续租未生效 [area: connection, area: host, bug]
 - #587: [Bug] Host-side session/message & session/list RPC loses target fields → zod error, while session/read with identical target works [area: host, bug]
-- #186: [Proposal] 建立 ds-harness-remote 自有的 Remote Plugin 体系 [area: host, area: plugins, area: ui, enhancement, platform: android, platform: web]
+- #546: [Bug]: HarmonyOS 真机连接必现断开：Host 在 WebRTC selected-path 探测未完成时拒绝回包并掐断整条隧道 [area: connection, bug, platform: harmony]
 - #119: DS Harness Remote 内测群招募 / Beta Testing Group [announcement]
 - #20: iOS 版本内测招募 / iOS Beta Testing [announcement, platform: ios]
