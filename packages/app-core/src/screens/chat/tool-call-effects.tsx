@@ -214,6 +214,14 @@ export const ToolProgressRail = memo(function ToolProgressRail({
   const activeBeamColor = hexToRgba(colors.ink, dark ? 0.58 : 0.45)
   const determinateFillColor = hexToRgba(colors.ink, dark ? 0.26 : 0.18)
   const settleColor = settlingOutcome === 'failed' ? colors.danger : colors.success
+  // Pair scaleX with translateX so the bar fills from the left edge (x = 0)
+  // rather than expanding outward from its horizontal center.
+  const settleTranslateX = width > 0
+    ? settleScale.interpolate({
+        inputRange: [0, 1],
+        outputRange: [-width / 2, 0],
+      })
+    : 0
 
   return (
     <View
@@ -257,7 +265,7 @@ export const ToolProgressRail = memo(function ToolProgressRail({
             {
               backgroundColor: settleColor,
               opacity: settleOpacity,
-              transform: [{ scaleX: settleScale }],
+              transform: [{ translateX: settleTranslateX }, { scaleX: settleScale }],
             },
           ]}
         />
@@ -443,12 +451,23 @@ export const ToolDisclosureBody = memo(function ToolDisclosureBody({
 }) {
   const motion = resolveToolDisclosureMotion(reduceMotion)
   const [mounted, setMounted] = useState(expanded)
+  const [collapsing, setCollapsing] = useState(false)
+  const measuredHeightRef = useRef(0)
   const opacity = useRef(new Animated.Value(expanded ? (motion.animated ? 0 : 1) : 0)).current
   const translateY = useRef(new Animated.Value(expanded ? (motion.animated ? motion.translateY : 0) : motion.exitTranslateY)).current
+  const collapseHeight = useRef(new Animated.Value(0)).current
+
+  const handleLayout = useCallback((event: LayoutChangeEvent) => {
+    if (!collapsing) {
+      const nextHeight = event.nativeEvent.layout.height
+      if (nextHeight > 0) measuredHeightRef.current = nextHeight
+    }
+  }, [collapsing])
 
   useEffect(() => {
     if (expanded) {
       setMounted(true)
+      setCollapsing(false)
       if (!motion.animated) {
         opacity.setValue(1)
         translateY.setValue(0)
@@ -479,11 +498,13 @@ export const ToolDisclosureBody = memo(function ToolDisclosureBody({
 
     if (!mounted) return
     if (!motion.animated) {
+      setCollapsing(false)
       setMounted(false)
       return
     }
     const exitEasing = getExitEasing()
-    const anim = Animated.parallel([
+    const currentHeight = measuredHeightRef.current
+    const fadeAnim = Animated.parallel([
       Animated.timing(opacity, {
         toValue: 0,
         duration: motion.exitDuration,
@@ -499,11 +520,31 @@ export const ToolDisclosureBody = memo(function ToolDisclosureBody({
         isInteraction: false,
       }),
     ])
-    anim.start(({ finished }) => {
-      if (finished) setMounted(false)
+    let heightAnim: Animated.CompositeAnimation | undefined
+    if (currentHeight > 0) {
+      collapseHeight.setValue(currentHeight)
+      setCollapsing(true)
+      heightAnim = Animated.timing(collapseHeight, {
+        toValue: 0,
+        duration: motion.exitDuration,
+        easing: exitEasing,
+        useNativeDriver: false,
+        isInteraction: false,
+      })
+      heightAnim.start()
+    }
+    fadeAnim.start(({ finished }) => {
+      if (finished) {
+        setCollapsing(false)
+        setMounted(false)
+      }
     })
-    return () => anim.stop()
+    return () => {
+      fadeAnim.stop()
+      heightAnim?.stop()
+    }
   }, [
+    collapseHeight,
     expanded,
     mounted,
     motion.animated,
@@ -518,8 +559,13 @@ export const ToolDisclosureBody = memo(function ToolDisclosureBody({
   if (!mounted) return null
 
   return (
-    <Animated.View style={[style, { opacity, transform: [{ translateY }] }]}>
-      {children}
+    <Animated.View
+      onLayout={handleLayout}
+      style={collapsing ? [localStyles.disclosureCollapseClip, { height: collapseHeight }] : undefined}
+    >
+      <Animated.View style={[style, { opacity, transform: [{ translateY }] }]}>
+        {children}
+      </Animated.View>
     </Animated.View>
   )
 })
@@ -1070,9 +1116,13 @@ const localStyles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  disclosureCollapseClip: {
+    overflow: 'hidden',
+  },
   progressTrack: {
     height: 2,
-    width: '100%',
+    marginHorizontal: 10,
+    borderRadius: 1,
     overflow: 'hidden',
     position: 'relative',
   },
