@@ -702,6 +702,85 @@ describe('control authorization and encrypted relay', () => {
     ctx.client.send('relay', payload)
     expect((await ctx.client.next('error')).code).toBe('INVALID_MESSAGE')
   })
+  it('forwards canonical relay frames without JSON.stringify while stripping extra fields and rejecting invalid wire frames', async () => {
+    const ctx = await connection()
+    await handshake(ctx)
+
+    // 1. Canonical 4-key relay payload is forwarded raw without re-serializing.
+    const canonicalRaw = JSON.stringify(createControlFrame('relay', {
+      connectionId: ctx.connectionId,
+      targetDeviceId: ctx.h.deviceId,
+      counter: 0,
+      ciphertext: 'AQIDBA',
+    }))
+    const hostRawMessage = once(ctx.host.ws, 'message')
+    const stringifySpy = vi.spyOn(JSON, 'stringify')
+    try {
+      ctx.client.ws.send(canonicalRaw)
+      const [forwardedRaw] = await hostRawMessage
+      expect(forwardedRaw.toString('utf8')).toBe(canonicalRaw)
+      expect(stringifySpy).not.toHaveBeenCalled()
+    } finally {
+      stringifySpy.mockRestore()
+    }
+    expect(await ctx.host.next('relay')).toEqual({
+      connectionId: ctx.connectionId,
+      targetDeviceId: ctx.h.deviceId,
+      counter: 0,
+      ciphertext: 'AQIDBA',
+    })
+
+    // 2. Extra unknown keys in relay payload fall back to re-serialization and are stripped.
+    const withExtraRaw = JSON.stringify(createControlFrame('relay', {
+      connectionId: ctx.connectionId,
+      targetDeviceId: ctx.h.deviceId,
+      counter: 1,
+      ciphertext: 'AQIDBA',
+      extraField: 'strip-me',
+    }))
+    ctx.client.ws.send(withExtraRaw)
+    const stripped = await ctx.host.next('relay')
+    expect(stripped).toEqual({
+      connectionId: ctx.connectionId,
+      targetDeviceId: ctx.h.deviceId,
+      counter: 1,
+      ciphertext: 'AQIDBA',
+    })
+    expect('extraField' in stripped).toBe(false)
+
+    // 3. Duplicate keys and unsupported protocol version on relay frames are rejected fail-closed.
+    await runScenarios(['duplicate-relay-key', 'unicode-duplicate-relay-key', 'unsupported-relay-version'].map(reason => ({
+      name: reason,
+      run: async () => {
+        const scenarioCtx = await connection()
+        await handshake(scenarioCtx)
+        const closed = once(scenarioCtx.client.ws, 'close')
+        const baseFrame = createControlFrame('relay', {
+          connectionId: scenarioCtx.connectionId,
+          targetDeviceId: scenarioCtx.h.deviceId,
+          counter: 0,
+          ciphertext: 'AQIDBA',
+        })
+        const encoded = JSON.stringify(reason === 'unsupported-relay-version' ? { ...baseFrame, v: 2 } : baseFrame)
+        const raw = reason === 'duplicate-relay-key'
+          ? encoded.replace('"counter":0', '"counter":0,"counter":1')
+          : reason === 'unicode-duplicate-relay-key'
+            ? encoded.replace('"counter":0', '"counter":0,"\\u0063ounter":1')
+            : encoded
+        scenarioCtx.client.ws.send(raw)
+        expect((await scenarioCtx.client.next('error')).code).toBe(
+          reason === 'unsupported-relay-version' ? 'UNSUPPORTED_VERSION' : 'INVALID_MESSAGE',
+        )
+        expect((await closed)[0]).toBe(4001)
+        scenarioCtx.host.send('ping', { nonce: 'after-invalid-relay' })
+        await scenarioCtx.host.next('pong')
+        expect(scenarioCtx.host.messages.filter(m => m.type === 'relay')).toHaveLength(0)
+      },
+    })), async () => {
+      await cleanupScenario2()
+      await prepareScenario1()
+    })
+  })
   it('rejects unauthorized relay routes', async () => {
     const rows = ['wrong-target', 'third-device', 'unknown-connection', 'before-handshake'] as const
     await runScenarios(

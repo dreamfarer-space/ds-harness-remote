@@ -64611,34 +64611,56 @@ var SequencedCiphertextReorderBuffer = class {
 };
 
 // packages/protocol/dist/wire-json.js
+var utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 function parseWireJson(input4) {
   try {
-    const text = typeof input4 === "string" ? input4 : new TextDecoder("utf-8", { fatal: true }).decode(input4);
+    const text = typeof input4 === "string" ? input4 : utf8Decoder.decode(input4);
     const value = JSON.parse(text);
     const objects = [];
-    for (let index = 0; index < text.length; index += 1) {
-      const char = text[index];
-      if (char === "{")
+    const length = text.length;
+    for (let index = 0; index < length; index += 1) {
+      const code = text.charCodeAt(index);
+      if (code === 123)
         objects.push(/* @__PURE__ */ new Set());
-      else if (char === "[")
+      else if (code === 91)
         objects.push(void 0);
-      else if (char === "}" || char === "]")
+      else if (code === 125 || code === 93)
         objects.pop();
-      else if (char === '"') {
+      else if (code === 34) {
         const start = index;
-        for (index += 1; index < text.length; index += 1) {
-          if (text[index] === "\\")
-            index += 1;
-          else if (text[index] === '"')
+        let end = text.indexOf('"', start + 1);
+        let hasEscapedQuote = false;
+        while (end !== -1) {
+          let slash = end - 1;
+          while (slash > start && text.charCodeAt(slash) === 92) {
+            slash -= 1;
+          }
+          if ((end - 1 - slash & 1) === 0)
             break;
+          hasEscapedQuote = true;
+          end = text.indexOf('"', end + 1);
         }
-        let next = index + 1;
-        while (next < text.length && /\s/u.test(text[next]))
+        if (end === -1)
+          throw new Error("Unterminated JSON string.");
+        let next = end + 1;
+        while (next < length) {
+          const ws = text.charCodeAt(next);
+          if (ws !== 32 && ws !== 9 && ws !== 10 && ws !== 13)
+            break;
           next += 1;
-        if (text[next] !== ":")
+        }
+        if (next >= length || text.charCodeAt(next) !== 58) {
+          index = next - 1;
           continue;
+        }
+        index = next;
         const keys = objects[objects.length - 1];
-        const key = JSON.parse(text.slice(start, index + 1));
+        let hasEscape = hasEscapedQuote;
+        if (!hasEscape) {
+          const firstSlash = text.indexOf("\\", start + 1);
+          hasEscape = firstSlash !== -1 && firstSlash < end;
+        }
+        const key = hasEscape ? JSON.parse(text.slice(start, end + 1)) : text.slice(start + 1, end);
         if (keys.has(key))
           throw new Error("Duplicate JSON field.");
         keys.add(key);
@@ -65600,20 +65622,33 @@ var controlFrameTypeSchema = external_exports.enum(controlFrameTypes);
 var errorCodeSchema = external_exports.enum(errorCodes);
 var uniqueStrings = (values) => new Set(values).size === values.length;
 var uniqueNumbers = (values) => new Set(values).size === values.length;
-var utf8Length = (value) => new TextEncoder().encode(value).byteLength;
+var utf8Encoder = new TextEncoder();
+var utf8ByteLength = (data2) => {
+  if (typeof data2 !== "string")
+    return data2.byteLength;
+  const bufferCtor = globalThis.Buffer;
+  if (typeof bufferCtor?.byteLength === "function") {
+    return bufferCtor.byteLength(data2, "utf8");
+  }
+  return utf8Encoder.encode(data2).byteLength;
+};
+var utf8Length = (value) => utf8ByteLength(value);
 var boundedUtf8Schema = (minimum, maximum) => external_exports.string().refine((value) => utf8Length(value) >= minimum && utf8Length(value) <= maximum);
 var deviceIdSchema = external_exports.string().refine((value) => /^[0-9A-HJKMNP-TV-Z]{26}$/iu.test(value) || /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(value), "Device ID must be a ULID or UUID.");
 var deviceNameSchema = boundedUtf8Schema(1, MAX_DEVICE_NAME_LENGTH).refine((value) => value.trim().length > 0, "Device name must contain visible text.");
 var devicePlatformSchema = external_exports.string().min(1).max(MAX_DEVICE_PLATFORM_LENGTH).regex(/^[a-z0-9][a-z0-9._-]*$/u);
 var identityKeySchema = external_exports.string().regex(/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/u);
-var canonicalBase64UrlSchema = external_exports.string().min(1).regex(/^[A-Za-z0-9_-]+$/u).refine((value) => {
+var NON_BASE64URL_CHAR = /[^A-Za-z0-9_-]/;
+var BASE64URL_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+var canonicalBase64UrlSchema = external_exports.string().min(1).refine((value) => {
   const remainder = value.length % 4;
   if (remainder === 1)
     return false;
+  if (NON_BASE64URL_CHAR.test(value))
+    return false;
   if (remainder === 0)
     return true;
-  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-  const last = alphabet.indexOf(value.at(-1));
+  const last = BASE64URL_ALPHABET.indexOf(value.at(-1));
   return remainder === 2 ? (last & 15) === 0 : (last & 3) === 0;
 }, "Value must use canonical Base64URL without padding.");
 var deviceVersionSchema = boundedUtf8Schema(1, MAX_DEVICE_VERSION_LENGTH);
@@ -65944,26 +65979,26 @@ function parseControlFrame(input4) {
 function encodeControlFrame(frame, limits = {}) {
   const parsed = parseControlFrame(frame);
   const encoded = JSON.stringify(parsed);
-  assertControlFrameSize(new TextEncoder().encode(encoded).byteLength, parsed.type, limits);
+  assertControlFrameSize(utf8ByteLength(encoded), parsed.type, limits);
   return encoded;
 }
 function decodeControlFrame(data2, limits = {}) {
-  const encoded = typeof data2 === "string" ? new TextEncoder().encode(data2) : data2;
-  if (encoded.byteLength > MAX_RELAY_FRAME_BYTES)
+  const byteLength = utf8ByteLength(data2);
+  if (byteLength > MAX_RELAY_FRAME_BYTES)
     throw new Error("Control frame exceeds the Relay frame limit.");
   const frame = parseControlFrame(parseWireJson(data2));
-  assertControlFrameSize(encoded.byteLength, frame.type, limits);
+  assertControlFrameSize(byteLength, frame.type, limits);
   return frame;
 }
 function encodeRelayDataFrame(frame, limits = {}) {
   const parsed = parseRelayDataFrame(frame);
   const encoded = JSON.stringify(parsed);
-  assertControlFrameSize(new TextEncoder().encode(encoded).byteLength, "relay", limits);
+  assertControlFrameSize(utf8ByteLength(encoded), "relay", limits);
   return encoded;
 }
 function decodeRelayDataFrame(data2, limits = {}) {
-  const encoded = typeof data2 === "string" ? new TextEncoder().encode(data2) : data2;
-  assertControlFrameSize(encoded.byteLength, "relay", limits);
+  const byteLength = utf8ByteLength(data2);
+  assertControlFrameSize(byteLength, "relay", limits);
   try {
     return parseRelayDataFrame(parseWireJson(data2));
   } catch {
@@ -65979,7 +66014,7 @@ function parseRelayDataFrame(input4) {
   return frame;
 }
 function encodeMessage(message) {
-  return encodeBinaryUpload(message) ?? encodeBinaryWorkspaceRead(message) ?? new TextEncoder().encode(JSON.stringify(message));
+  return encodeBinaryUpload(message) ?? encodeBinaryWorkspaceRead(message) ?? utf8Encoder.encode(JSON.stringify(message));
 }
 function decodeMessage(data2) {
   return parseRemoteMessage(decodeBinaryUpload(data2) ?? decodeBinaryWorkspaceRead(data2) ?? parseWireJson(data2));
@@ -66088,7 +66123,7 @@ function isSecureFragment(frame) {
   }
   return true;
 }
-function assertControlFrameSize(bytes, type, limits) {
+function assertControlFrameSize(bytes, type, limits = {}) {
   const configured = type === "relay" ? limits.maxRelayFrameBytes : limits.maxControlFrameBytes;
   const protocolMaximum = type === "relay" ? MAX_RELAY_FRAME_BYTES : MAX_CONTROL_FRAME_BYTES;
   if (configured !== void 0 && (!Number.isSafeInteger(configured) || configured <= 0)) {
@@ -82341,15 +82376,15 @@ var VirtualHistoryResponseTooLargeError = class extends Error {
   code = "RESPONSE_TOO_LARGE";
   retryable = false;
 };
-var utf8Encoder = new TextEncoder();
+var utf8Encoder2 = new TextEncoder();
 function isPlainRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function isSafeScalar(value) {
   return typeof value === "string" || typeof value === "number" || typeof value === "boolean" || value === null;
 }
-function utf8ByteLength(value) {
-  return utf8Encoder.encode(value).byteLength;
+function utf8ByteLength2(value) {
+  return utf8Encoder2.encode(value).byteLength;
 }
 function sliceUtf8BytesSafe(value, maxBytes2) {
   if (maxBytes2 <= 0 || value.length === 0) return "";
@@ -82368,10 +82403,10 @@ function truncateStringUtf8(value, maxBytes2) {
   if (value.length <= Math.floor(maxBytes2 / 3)) {
     return { text: value, truncated: false };
   }
-  if (value.length <= maxBytes2 && utf8ByteLength(value) <= maxBytes2) {
+  if (value.length <= maxBytes2 && utf8ByteLength2(value) <= maxBytes2) {
     return { text: value, truncated: false };
   }
-  const markerBytes = utf8ByteLength(TRUNCATED_STRING_MARKER);
+  const markerBytes = utf8ByteLength2(TRUNCATED_STRING_MARKER);
   const prefixBudget = Math.max(0, maxBytes2 - markerBytes);
   return {
     text: `${sliceUtf8BytesSafe(value, prefixBudget)}${TRUNCATED_STRING_MARKER}`,
@@ -82646,7 +82681,7 @@ function isSurfaceAppendEvent(entry) {
 }
 function utf8JsonByteLength(value) {
   const serialized = JSON.stringify(value);
-  return serialized === void 0 ? 0 : utf8Encoder.encode(serialized).byteLength;
+  return serialized === void 0 ? 0 : utf8Encoder2.encode(serialized).byteLength;
 }
 function normalizeVirtualHistoryTurnWindow(value) {
   if (value === void 0 || value === null) return void 0;

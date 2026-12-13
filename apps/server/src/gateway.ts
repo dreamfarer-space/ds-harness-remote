@@ -1,13 +1,15 @@
 import { randomUUID } from 'node:crypto'
 import type { Server } from 'node:http'
-import { WebSocket, WebSocketServer } from 'ws'
+import { WebSocket, WebSocketServer, type RawData } from 'ws'
 import {
+  assertControlFrameSize,
   ATTENTION_SIGNAL_CAPABILITY,
   createControlFrame,
-  decodeControlFrame,
   hostAttentionSignalPayloadSchema,
   MAX_CONTROL_FRAME_BYTES,
   MAX_RELAY_FRAME_BYTES,
+  parseControlFrame,
+  parseWireJson,
   SERVER_SHUTDOWN_CLOSE_CODE,
   SERVER_SHUTDOWN_CLOSE_REASON,
   type AttentionDigest,
@@ -123,6 +125,22 @@ function errorCode(error: unknown): string | undefined {
   } catch {
     return undefined
   }
+}
+
+function rawDataByteLength(raw: RawData): number {
+  if (Buffer.isBuffer(raw)) return raw.byteLength
+  if (Array.isArray(raw)) {
+    let total = 0
+    for (const chunk of raw) total += chunk.byteLength
+    return total
+  }
+  return raw.byteLength
+}
+
+function rawDataToUtf8(raw: RawData): string {
+  if (Buffer.isBuffer(raw)) return raw.toString('utf8')
+  if (Array.isArray(raw)) return Buffer.concat(raw).toString('utf8')
+  return Buffer.from(raw).toString('utf8')
 }
 
 export class Gateway {
@@ -315,6 +333,11 @@ export class Gateway {
     return this.droppedLinks.get(connectionId)?.droppedFrames ?? 0
   }
 
+  private sendRaw(peer: Peer, text: string): void {
+    if (peer.ws.readyState !== WebSocket.OPEN) return
+    if (peer.ws.bufferedAmount > 4 * MAX_RELAY_FRAME_BYTES) { this.disconnectPeer(peer, 'SLOW_CONSUMER'); return }
+    peer.ws.send(text)
+  }
   private send(peer: Peer, frame: ControlFrame): void {
     if (peer.ws.readyState !== WebSocket.OPEN) return
     if (peer.ws.bufferedAmount > 4 * MAX_RELAY_FRAME_BYTES) { this.disconnectPeer(peer, 'SLOW_CONSUMER'); return }
@@ -502,8 +525,7 @@ export class Gateway {
       let frame: ControlFrame | undefined
       try {
         if (binary) throw new ApiError('INVALID_MESSAGE')
-        const text = raw.toString()
-        const frameBytes = Buffer.byteLength(text)
+        const frameBytes = rawDataByteLength(raw)
         if (Date.now() - windowStart >= 1000) {
           windowStart = Date.now()
           frames = 0
@@ -520,9 +542,23 @@ export class Gateway {
         if (state === 'awaiting_hello' && (++frames > this.maxFramesPerSec || (bytes += frameBytes) > 16 * MAX_RELAY_FRAME_BYTES)) {
           throw new ApiError('RATE_LIMITED')
         }
-        const envelope = JSON.parse(text) as { v?: unknown }
-        if (envelope && envelope.v !== 1) throw new ApiError('UNSUPPORTED_VERSION')
-        frame = decodeControlFrame(text)
+        if (frameBytes > MAX_RELAY_FRAME_BYTES) throw new ApiError('INVALID_MESSAGE')
+        const text = rawDataToUtf8(raw)
+        const parsed = parseWireJson(text)
+        if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) && (parsed as { v?: unknown }).v !== 1) {
+          throw new ApiError('UNSUPPORTED_VERSION')
+        }
+        const validatedFrame = parseControlFrame(parsed)
+        assertControlFrameSize(frameBytes, validatedFrame.type)
+        frame = validatedFrame
+        let rawRelayText: string | undefined
+        if (frame.type === 'relay') {
+          const rawPayload = (parsed as { payload?: unknown }).payload
+          if (rawPayload !== null && typeof rawPayload === 'object' && !Array.isArray(rawPayload)
+            && Object.keys(rawPayload).length === 4) {
+            rawRelayText = text
+          }
+        }
         if (state === 'awaiting_hello') {
           if (frame.type !== 'hello') throw new ApiError('AUTH_REQUIRED')
           const p = frame.payload as HelloPayload
@@ -592,7 +628,7 @@ export class Gateway {
         if (++frames > this.maxFramesPerSec || (bytes += frameBytes) > 16 * MAX_RELAY_FRAME_BYTES) {
           throw new ApiError('RATE_LIMITED')
         }
-        this.handle(peer, frame)
+        this.handle(peer, frame, rawRelayText)
       } catch (error) {
         const code = error instanceof ApiError ? error.code : 'INVALID_MESSAGE'
         this.logger.warn('ws_message_error', {
@@ -622,7 +658,7 @@ export class Gateway {
       }
     })
   }
-  private handle(peer: Peer, frame: ControlFrame): void {
+  private handle(peer: Peer, frame: ControlFrame, rawRelayText?: string): void {
     const p = frame.payload as Record<string, unknown>
     if (frame.type === 'ping') { this.send(peer, createControlFrame('pong', { nonce: p.nonce })); return }
     if (frame.type === 'pong') {
@@ -757,6 +793,10 @@ export class Gateway {
       const counter = (frame.payload as RelayPayload).counter
       if (link.stage !== 'ready' || counter <= (link.counters.get(peer.id) ?? -1)) throw new ApiError('INVALID_MESSAGE')
       link.counters.set(peer.id, counter)
+      if (rawRelayText !== undefined) {
+        this.sendRaw(other, rawRelayText)
+        return
+      }
     } else throw new ApiError('INVALID_MESSAGE')
     this.send(other, frame)
   }

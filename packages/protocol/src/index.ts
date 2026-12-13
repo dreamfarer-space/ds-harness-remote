@@ -1106,7 +1106,16 @@ const controlFrameTypeSchema = z.enum(controlFrameTypes)
 export const errorCodeSchema = z.enum(errorCodes)
 const uniqueStrings = (values: string[]): boolean => new Set(values).size === values.length
 const uniqueNumbers = (values: number[]): boolean => new Set(values).size === values.length
-const utf8Length = (value: string): number => new TextEncoder().encode(value).byteLength
+const utf8Encoder = new TextEncoder()
+const utf8ByteLength = (data: Uint8Array | string): number => {
+  if (typeof data !== 'string') return data.byteLength
+  const bufferCtor = (globalThis as { Buffer?: { byteLength?: (value: string, encoding?: string) => number } }).Buffer
+  if (typeof bufferCtor?.byteLength === 'function') {
+    return bufferCtor.byteLength(data, 'utf8')
+  }
+  return utf8Encoder.encode(data).byteLength
+}
+const utf8Length = (value: string): number => utf8ByteLength(value)
 const boundedUtf8Schema = (minimum: number, maximum: number): z.ZodType<string> => z.string()
   .refine(value => utf8Length(value) >= minimum && utf8Length(value) <= maximum)
 
@@ -1119,12 +1128,14 @@ const deviceNameSchema = boundedUtf8Schema(1, MAX_DEVICE_NAME_LENGTH)
 const devicePlatformSchema = z.string().min(1).max(MAX_DEVICE_PLATFORM_LENGTH)
   .regex(/^[a-z0-9][a-z0-9._-]*$/u)
 const identityKeySchema = z.string().regex(/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/u)
-const canonicalBase64UrlSchema = z.string().min(1).regex(/^[A-Za-z0-9_-]+$/u).refine(value => {
+const NON_BASE64URL_CHAR = /[^A-Za-z0-9_-]/
+const BASE64URL_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
+const canonicalBase64UrlSchema = z.string().min(1).refine(value => {
   const remainder = value.length % 4
   if (remainder === 1) return false
+  if (NON_BASE64URL_CHAR.test(value)) return false
   if (remainder === 0) return true
-  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
-  const last = alphabet.indexOf(value.at(-1)!)
+  const last = BASE64URL_ALPHABET.indexOf(value.at(-1)!)
   return remainder === 2 ? (last & 15) === 0 : (last & 3) === 0
 }, 'Value must use canonical Base64URL without padding.')
 const deviceVersionSchema = boundedUtf8Schema(1, MAX_DEVICE_VERSION_LENGTH)
@@ -1554,15 +1565,15 @@ export function parseControlFrame(input: unknown): ControlFrame {
 export function encodeControlFrame(frame: ControlFrame, limits: ControlFrameByteLimits = {}): string {
   const parsed = parseControlFrame(frame)
   const encoded = JSON.stringify(parsed)
-  assertControlFrameSize(new TextEncoder().encode(encoded).byteLength, parsed.type, limits)
+  assertControlFrameSize(utf8ByteLength(encoded), parsed.type, limits)
   return encoded
 }
 
 export function decodeControlFrame(data: Uint8Array | string, limits: ControlFrameByteLimits = {}): ControlFrame {
-  const encoded = typeof data === 'string' ? new TextEncoder().encode(data) : data
-  if (encoded.byteLength > MAX_RELAY_FRAME_BYTES) throw new Error('Control frame exceeds the Relay frame limit.')
+  const byteLength = utf8ByteLength(data)
+  if (byteLength > MAX_RELAY_FRAME_BYTES) throw new Error('Control frame exceeds the Relay frame limit.')
   const frame = parseControlFrame(parseWireJson(data))
-  assertControlFrameSize(encoded.byteLength, frame.type, limits)
+  assertControlFrameSize(byteLength, frame.type, limits)
   return frame
 }
 
@@ -1572,7 +1583,7 @@ export function encodeRelayDataFrame(
 ): string {
   const parsed = parseRelayDataFrame(frame)
   const encoded = JSON.stringify(parsed)
-  assertControlFrameSize(new TextEncoder().encode(encoded).byteLength, 'relay', limits)
+  assertControlFrameSize(utf8ByteLength(encoded), 'relay', limits)
   return encoded
 }
 
@@ -1580,8 +1591,8 @@ export function decodeRelayDataFrame(
   data: Uint8Array | string,
   limits: ControlFrameByteLimits = {},
 ): RelayDataFrame {
-  const encoded = typeof data === 'string' ? new TextEncoder().encode(data) : data
-  assertControlFrameSize(encoded.byteLength, 'relay', limits)
+  const byteLength = utf8ByteLength(data)
+  assertControlFrameSize(byteLength, 'relay', limits)
   try {
     return parseRelayDataFrame(parseWireJson(data))
   } catch {
@@ -1597,7 +1608,7 @@ function parseRelayDataFrame(input: unknown): RelayDataFrame {
 }
 
 export function encodeMessage(message: RemoteMessage): Uint8Array {
-  return encodeBinaryUpload(message) ?? encodeBinaryWorkspaceRead(message) ?? new TextEncoder().encode(JSON.stringify(message))
+  return encodeBinaryUpload(message) ?? encodeBinaryWorkspaceRead(message) ?? utf8Encoder.encode(JSON.stringify(message))
 }
 
 export function decodeMessage(data: Uint8Array | string): RemoteMessage {
@@ -1724,7 +1735,7 @@ function isSecureFragment(frame: Uint8Array): boolean {
   return true
 }
 
-function assertControlFrameSize(bytes: number, type: ControlFrameType, limits: ControlFrameByteLimits): void {
+export function assertControlFrameSize(bytes: number, type: ControlFrameType, limits: ControlFrameByteLimits = {}): void {
   const configured = type === 'relay' ? limits.maxRelayFrameBytes : limits.maxControlFrameBytes
   const protocolMaximum = type === 'relay' ? MAX_RELAY_FRAME_BYTES : MAX_CONTROL_FRAME_BYTES
   if (configured !== undefined && (!Number.isSafeInteger(configured) || configured <= 0)) {
