@@ -26,7 +26,7 @@
 | `packages/client-core/src` | #861, #856 |
 | `packages/crypto/src` | #857 |
 | `packages/plugin` | #862 |
-| `packages/plugin/src` | #941, #861, #859, #856, #776 |
+| `packages/plugin/src` | #861, #859, #856, #776 |
 | `packages/plugin/src/acp` | #859 |
 | `packages/plugin/src/client` | #861 |
 | `packages/protocol/src` | #857 |
@@ -38,11 +38,7 @@
 | `scripts/pbt.d.mts` | #862 |
 | `scripts/pbt.mjs` | #862 |
 
-## Active Upstream Open PRs (9)
-
-### #941: fix(plugin): 为 DSH 0.3 子代理名单保留 session/list 的三个投影
-- Author: `@louqingjie` | Branch: `fix/subagent-roster-projections`
-- Touched files: `packages/plugin/src/session-list-cache.ts`, `packages/plugin/tests/session-list-cache.test.ts`
+## Active Upstream Open PRs (8)
 
 ### #862: test: 增加 PBT 家族与形式化状态机验证
 - Author: `@Aa728848` | Branch: `test/pbt-formal-infra`
@@ -76,7 +72,7 @@
 - Author: `@sailtrack410` | Branch: `fix/issue-587`
 - Touched files: `packages/plugin/src/remote-session-tools.ts`, `packages/plugin/src/remote-tools.ts`, `packages/plugin/tests/remote-session-tools.test.ts`
 
-## Hot-Zone Source Files (58)
+## Hot-Zone Source Files (57)
 
 - `apps/server/src/gateway.ts` (#856)
 - `apps/server/src/server.ts` (#856)
@@ -117,7 +113,6 @@
 - `packages/plugin/src/remote-tools.ts` (#776)
 - `packages/plugin/src/server-connection.ts` (#856)
 - `packages/plugin/src/server-credentials.ts` (#856)
-- `packages/plugin/src/session-list-cache.ts` (#941)
 - `packages/plugin/src/virtual-peer-transfer.ts` (#861)
 - `packages/plugin/src/workspace-git.ts` (#859)
 - `packages/plugin/src/workspace-path-guard.ts` (#856)
@@ -139,6 +134,8 @@
 
 ## Recent Open Upstream Issues (Top 30)
 
+- #949: [Bug]: 移动端（Android / iOS）在使用 Codex 或 ACP 后端时，AI 回复中的图片无法显示 [area: host, area: plugins, area: ui, bug, platform: android, platform: ios]
+- #945: [Feature]: 建立移动端 UX 设计规范：DESIGN.md 单一事实源 + token 导出 + 渐进式门禁 [accessibility, area: ui, documentation, enhancement, platform: android, platform: ios]
 - #937: Mobile client loops on 'rpc call close': 5s health probe kills a carrier that still delivers, and the relay-downgrade memory never applies on Wi-Fi [area: connection, bug, platform: android, platform: ios]
 - #873: [Bug]: ACP 与 AGY (Antigravity) 在移动端 App 使用体验现状问题梳理 [area: host, area: plugins, area: ui, bug, platform: android, platform: ios]
 - #871: [Bug]: HarmonyOS PC (HMFS)：凭据锁硬链接被 EPERM 拒绝、私钥 0600 校验无法满足，Remote 无法初始化 [area: host, bug, compatibility]
@@ -163,9 +160,7 @@
 - #736: [Bug][Android] 回复中的段落/列表项无法跨块选择，只能一段一段复制（RN 选区绑定单个 Text；电脑端正常） [area: ui, bug, enhancement, platform: android, platform: ios]
 - #698: [Bug][Android] 切后台/息屏即断：WebRTC 数据通道被系统冻结，主机侧确认为对端主动关闭（821 次全为 WebRTC data channel closed.） [area: connection, bug, platform: android, status: needs-info]
 - #666: [Bug]: DSH Go移动端扫码授权失败 [area: connection, area: host, bug, compatibility, platform: android, status: needs-info]
-- #650: [Feature]: 手机端统一置顶区——跨后端（DSH/Codex/ACP）、跨项目集中显示置顶会话（合并原 #651） [area: host, area: ui, enhancement, platform: android, platform: ios]
 - #587: [Bug] Host-side session/message & session/list RPC loses target fields → zod error, while session/read with identical target works [area: host, bug]
-- #546: [Bug]: HarmonyOS 真机连接必现断开：Host 在 WebRTC selected-path 探测未完成时拒绝回包并掐断整条隧道 [area: connection, bug, platform: harmony]
 - #186: [Proposal] 建立 ds-harness-remote 自有的 Remote Plugin 体系 [area: host, area: plugins, area: ui, enhancement, platform: android, platform: web]
 - #119: DS Harness Remote 内测群招募 / Beta Testing Group [announcement]
 - #20: iOS 版本内测招募 / iOS Beta Testing [announcement, platform: ios]
