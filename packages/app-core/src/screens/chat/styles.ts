@@ -46,14 +46,16 @@ export function createStyles(
       width: 40,
       height: 40,
       borderRadius: radius.pill,
-      overflow: 'hidden',
       alignItems: 'center',
       justifyContent: 'center',
+      // Translucent over the frosted glass layer so the list shows through.
+      backgroundColor: hexToRgba(colors.elevated, 0.55),
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: colors.separator,
       ...floatingShadow(colors, 'low'),
     },
-    latestTurnGlass: { borderRadius: radius.pill },
+    // Frosted fill for the pill; blur is intentionally not used here.
+    latestTurnGlass: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, borderRadius: radius.pill, backgroundColor: hexToRgba(colors.background, 0.5) },
     latestTurnButtonPressed: { opacity: 0.7 },
     modalBackdrop: { flex: 1, backgroundColor: colors.modalBackdrop, justifyContent: 'flex-end' },
     // Wide-window variant: the same surface as a centered dialog card.
