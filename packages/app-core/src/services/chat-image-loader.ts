@@ -1,4 +1,4 @@
-import { base64ToBytes, bytesToBase64 } from '@dsh-remote/protocol'
+import { base64ToBytes, bytesToBase64 } from '@ds-harness-remote/protocol'
 import type { ChatImage } from '../types'
 import { imagePreviewMetadata, matchesPreviewMime, previewThumbnail, PREVIEW_IMAGE_MIMES, MAX_IMAGE_DIMENSION, MAX_IMAGE_PIXELS } from './image-preview-metadata'
 import { MAX_DOWNLOAD_BYTES } from './workspace-file-preview'
@@ -87,6 +87,16 @@ export function chatImageWorkspacePath(value: string): string | undefined {
       || (/^[a-z][a-z\d+.-]*:/iu.test(path) && !/^[A-Za-z]:[\\/]/u.test(path))) return undefined
     return path
   } catch { return undefined }
+}
+
+/** Comparison only. Never use the resolved key to read a file or infer access. */
+export function workspaceImageKey(source: string, cwd?: string): string | undefined {
+  if (source.startsWith('data:')) return undefined
+  const path = chatImageWorkspacePath(source)
+  if (!path) return undefined
+  const absolute = /^(?:[A-Za-z]:[\\/]|[\\/])/u.test(path)
+  const full = !absolute && cwd ? `${cwd}/${path}` : path
+  return full.replace(/\\/gu, '/').split('/').filter((part, i) => part !== '.' && (i === 0 || part !== '')).join('/')
 }
 
 /** Resolve preview images relative to the Markdown file, keeping Host authority checks. */
