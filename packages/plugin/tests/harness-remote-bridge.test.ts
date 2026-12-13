@@ -9,9 +9,9 @@ import { CodexWorkspaceBridge, type RemoteTerminalProcess, type RemoteTerminalSp
 import { TerminalPolicy } from '../src/terminal-policy.js'
 import { RpcError, RpcRouter } from '../src/rpc-router.js'
 import { RemoteTypertGateway } from '../src/remote-typert-gateway.js'
-import type { RemoteClientCore } from '@dsh-remote/client-core'
+import type { RemoteClientCore } from '@ds-harness-remote/client-core'
 import type { LocalTypertGateway } from '../src/typert-gateway-contract.js'
-import { createRpcRequest, decodeMessage, encodeMessage, HARNESS_API_TRANSFER_CHUNK_BYTES, MAX_SECURE_MESSAGE_BYTES, type RpcMethod, type RpcResponsePayload } from '@dsh-remote/protocol'
+import { createRpcRequest, decodeMessage, encodeMessage, HARNESS_API_TRANSFER_CHUNK_BYTES, MAX_SECURE_MESSAGE_BYTES, type RpcMethod, type RpcResponsePayload } from '@ds-harness-remote/protocol'
 import { createWorkspaceFixture } from './workspace-fixture.js'
 
 describe('HarnessRemoteBridge', () => {
@@ -1303,6 +1303,38 @@ describe('HarnessRemoteBridge', () => {
           .resolves.toMatchObject({ ok: true, value: { data: expectedData } })
       },
     })))
+  })
+
+  it('carries a scoped Office attachment through the negotiated binary download router', async () => {
+    const data = new Uint8Array(1024 * 1024 + 3).fill(0xfb)
+    const source = { absolutePath: '/workspace/report.xlsx', version: 'v1', bytes: 500 }
+    const dispatch = vi.fn(async (endpoint: string) => {
+      if (endpoint === 'workspaceFiles/stat') return { ok: true as const, value: source }
+      if (endpoint !== 'officeKit/render') throw new Error('Unexpected endpoint')
+      return {
+        ok: true as const,
+        value: { ...source, data: null, offset: 0, bytes: data.length, eof: true, generation: 'g1', missingFonts: [] },
+        attachments: [{ path: ['data'], bytes: data }],
+      }
+    })
+    const bridge = new HarnessRemoteBridge(gateway({ dispatch }), vi.fn(), undefined, '0.2.2-rc.5')
+    const router = new RpcRouter(undefined, undefined, undefined, bridge)
+    const rpc = vi.fn(async (method: RpcMethod, params: unknown) => {
+      const response = await router.handle(createRpcRequest(method, params))
+      expect(response.type).toBe('rpc.response')
+      const encoded = encodeMessage(response)
+      expect(encoded.byteLength).toBeLessThan(1024 * 1024 + 4096)
+      return (decodeMessage(encoded).payload as RpcResponsePayload).result
+    })
+    const client = new RemoteTypertGateway({ rpc, getStats: () => ({ mode: 'Relay' }) } as unknown as RemoteClientCore)
+    const payload = { args: { workspaceFileScopeId: 's1', path: 'report.xlsx', priority: 'foreground' } }
+    const result = await client.dispatch('officeKit/render', payload, new AbortController().signal)
+    expect(result).toMatchObject({ ok: true, value: { bytes: data.length, generation: 'g1', eof: true } })
+    expect(result.ok && Buffer.from((result.value as { data: Uint8Array }).data).equals(data)).toBe(true)
+    expect(dispatch).toHaveBeenCalledWith('officeKit/render', payload, expect.any(AbortSignal))
+    expect(rpc.mock.calls.map(([method]) => method)).toEqual([
+      'harness.transport.describe', 'workspace.download.open', 'workspace.download.chunk', 'workspace.download.chunk', 'workspace.download.close',
+    ])
   })
 
   it('negotiates desktop workspace binary reads with the Base64 fallback', async () => {

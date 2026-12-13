@@ -15,7 +15,7 @@ import {
   type RemoteCompactionState,
   type RemoteCompactionStatusResult,
   type RemoteCompactionSubmitResult,
-} from '@dsh-remote/protocol'
+} from '@ds-harness-remote/protocol'
 
 export interface HarnessAlphaHostInfo {
   clientVersion?: string
@@ -348,6 +348,7 @@ type SessionFollowHandle = StreamHandle & {
 const LEGACY_AGENT_PRESET = 'code'
 const LEGACY_AGENT_PRESET_TARGET = 'ptc'
 const SESSION_LIST_COALESCE_WINDOW_MS = 5_000
+const SESSION_LIST_SETTLED_REUSE_MS = 2_000
 
 export class HarnessAlphaClient {
   readonly mode = 'remote' as const
@@ -365,6 +366,10 @@ export class HarnessAlphaClient {
   private sessionListEpoch = 0
   private sessionListSeq = 0
   private readonly latestAppliedSessionListSeqByFilter = new Map<SessionListArchivedFilter, number>()
+  private readonly settledSessionLists = new Map<SessionListArchivedFilter, {
+    settledAt: number
+    items: HarnessRemoteSession[]
+  }>()
   private readonly pendingSessionLists = new Map<SessionListArchivedFilter, {
     epoch: number
     seq: number
@@ -380,6 +385,8 @@ export class HarnessAlphaClient {
     private readonly host: HarnessAlphaHostInfo = {},
     private readonly onFrame?: (frame: HarnessClientFrame) => void,
     private readonly compactionPersistence?: RemoteCompactionPersistence,
+    /** Large detail projection owned by the active view, never by the catalog cache. */
+    private readonly followOnlyProjection?: string,
   ) {
     this.gateway = new RemoteTypertGateway(core)
     this.questions = new HarnessQuestions(this.gateway, (id, outcome) => this.respondEvent(id, outcome), frame => this.emitFrame(frame))
@@ -423,6 +430,7 @@ export class HarnessAlphaClient {
   private invalidateSessionListInFlight(): void {
     this.sessionListEpoch += 1
     this.pendingSessionLists.clear()
+    this.settledSessionLists.clear()
   }
 
   supportsSessionListArchiveFilter(): boolean {
@@ -434,6 +442,10 @@ export class HarnessAlphaClient {
       ? (options?.archivedFilter ?? 'active')
       : undefined
     const filterKey: SessionListArchivedFilter = wireArchivedFilter ?? 'active'
+    const settled = this.settledSessionLists.get(filterKey)
+    if (settled !== undefined && performance.now() - settled.settledAt < SESSION_LIST_SETTLED_REUSE_MS) {
+      return [...settled.items]
+    }
     const existing = this.pendingSessionLists.get(filterKey)
     if (existing !== undefined && (performance.now() - existing.startedAt) < SESSION_LIST_COALESCE_WINDOW_MS) {
       return [...await existing.promise]
@@ -464,6 +476,7 @@ export class HarnessAlphaClient {
       const latestAppliedSeq = this.latestAppliedSessionListSeqByFilter.get(filterKey) ?? 0
       if (this.sessionListEpoch === epoch && seq >= latestAppliedSeq) {
         this.latestAppliedSessionListSeqByFilter.set(filterKey, seq)
+        this.settledSessionLists.set(filterKey, { settledAt: performance.now(), items })
         this.hasLoadedSessionList = true
         for (const item of items) this.sessionsCache.set(item.sessionId, item)
       }
@@ -883,6 +896,24 @@ export class HarnessAlphaClient {
     return parentSessionId === undefined
       ? { kind: 'session' as const, sessionId }
       : { kind: 'subagent' as const, parentSessionId, childSessionId: sessionId, mode: 'unknown' as const }
+  }
+
+  async searchSessionBodies(query: string, signal?: AbortSignal): Promise<{
+    items: Array<{ sessionId: string; snippet: string }>
+    hasMore: boolean
+  }> {
+    const value = await this.callValue<unknown>('session/search', { request: { query } }, signal)
+    if (!isRecord(value) || !Array.isArray(value.items)) {
+      throw new RemoteGatewayError('INVALID_MESSAGE', 'The Host returned an invalid search response.')
+    }
+    const items = value.items.flatMap((item: unknown) => {
+      if (!isRecord(item)) return []
+      const session = isRecord(item.session) ? item.session : undefined
+      const sessionId = item.sessionId ?? item.id ?? session?.sessionId ?? session?.id
+      if (typeof sessionId !== 'string' || !sessionId.trim()) return []
+      return [{ sessionId, snippet: typeof item.snippet === 'string' ? item.snippet : '' }]
+    })
+    return { items, hasMore: value.hasMore === true }
   }
 
   async sessionHistory(sessionId: string, beforeSeq?: number, maxMessages = 60, parentSessionId?: string): Promise<HarnessSessionHistoryPage> {
@@ -1489,6 +1520,7 @@ export class HarnessAlphaClient {
       case 'api-session/added': {
         const session = normalizeSession(args[0])
         if (session === undefined) return
+        this.invalidateSessionListInFlight()
         const known = this.sessionsCache.has(session.sessionId)
         this.sessionsCache.set(session.sessionId, session)
         this.emitFrame({ rpcId: '', payload: { type: 'session/added', session, known } })
@@ -1497,6 +1529,7 @@ export class HarnessAlphaClient {
       case 'api-session/removed': {
         const sessionId = args[0]
         if (typeof sessionId !== 'string' || sessionId.length === 0) return
+        this.invalidateSessionListInFlight()
         const existed = this.sessionsCache.delete(sessionId)
         this.emitFrame({ rpcId: '', payload: { type: 'session/removed', sessionId, existed } })
         return
@@ -1505,6 +1538,7 @@ export class HarnessAlphaClient {
         const sessionId = args[0]
         const running = args[1]
         if (typeof sessionId !== 'string' || sessionId.length === 0 || typeof running !== 'boolean') return
+        this.invalidateSessionListInFlight()
         const cached = this.sessionsCache.get(sessionId)
         if (cached !== undefined && cached.running !== running) {
           this.sessionsCache.set(sessionId, { ...cached, running })
@@ -1516,6 +1550,7 @@ export class HarnessAlphaClient {
         const sessionId = args[0]
         const updatedAt = args[1]
         if (typeof sessionId !== 'string' || sessionId.length === 0 || typeof updatedAt !== 'number' || !Number.isFinite(updatedAt)) return
+        this.invalidateSessionListInFlight()
         const cached = this.sessionsCache.get(sessionId)
         if (cached !== undefined && updatedAt > cached.updatedAt) {
           this.sessionsCache.set(sessionId, { ...cached, updatedAt })
@@ -1646,6 +1681,14 @@ export class HarnessAlphaClient {
     if (!isRecord(block) || !isRecord(block.values)) return
     const seq = typeof block.asOfSeq === 'number' ? block.asOfSeq : undefined
     const values = normalizeProjectionValues(block.values)
+    // Only a complete baseline for this session can clear a missing detail key.
+    // List summaries and unrelated control changes must leave it alone.
+    const detail = this.followOnlyProjection
+    if (detail !== undefined) {
+      const value = Object.hasOwn(values, detail) ? values[detail] : undefined
+      delete values[detail]
+      this.applyProjection(sessionId, detail, value, seq)
+    }
     const cached = this.sessionsCache.get(sessionId)
     if (cached !== undefined) {
       this.sessionsCache.set(sessionId, {
@@ -1657,6 +1700,12 @@ export class HarnessAlphaClient {
   }
 
   private applyProjection(sessionId: string, key: string, value: unknown, seq?: number): void {
+    if (key === this.followOnlyProjection) {
+      if (this.sessionFollow?.sessionId === sessionId) {
+        this.emitFrame({ rpcId: '', payload: { type: 'session/projection', sessionId, key, value, seq } })
+      }
+      return
+    }
     const projectedValue = normalizeProjectionValue(key, value)
     const cached = this.sessionsCache.get(sessionId)
     if (cached !== undefined) {

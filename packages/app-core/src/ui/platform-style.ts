@@ -37,14 +37,6 @@ export function continuousTopRadius(
     : { borderTopLeftRadius: borderRadius, borderTopRightRadius: borderRadius }
 }
 
-export function continuousRightRadius(
-  borderRadius: number,
-): Pick<ViewStyle, 'borderTopRightRadius' | 'borderBottomRightRadius' | 'borderCurve'> {
-  return getPlatform()?.OS === 'ios'
-    ? { borderTopRightRadius: borderRadius, borderBottomRightRadius: borderRadius, borderCurve: 'continuous' }
-    : { borderTopRightRadius: borderRadius, borderBottomRightRadius: borderRadius }
-}
-
 export function elevationStyle(colors: { shadow: string }, level: 0 | 1 | 2 | 3): ViewStyle {
   switch (level) {
     case 0:
