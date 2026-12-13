@@ -118,6 +118,8 @@ interface StoreModule {
     loadConfig(): Promise<typeof activeConfig | undefined>
     loadTransportPreference(): number
     saveTransportPreference(value: number): void
+    loadDraftQuotes(): Record<string, string[]>
+    saveDraftQuotes(draftQuotes: Record<string, string[]>): void
   }
   AppRuntime: new () => {
     store: InstanceType<StoreModule['SecureStore']>
@@ -130,6 +132,11 @@ interface StoreModule {
     qrUrl: string
     startQrLogin(baseUrl: string): Promise<void>
     selectServer(baseUrl: string): Promise<string | undefined>
+    draftOf(sessionId: string): string
+    draftQuotesOf(sessionId: string): string[]
+    hasDraft(sessionId: string): boolean
+    saveDraft(sessionId: string, text: string, quotes?: string[]): void
+    clearLocalPreferences(): void
   }
   RemoteServerApi: { prototype: {
     health(): Promise<void>
@@ -491,5 +498,76 @@ describe('connection mode preference', () => {
     expect(store.loadTransportPreference()).toBe(0)
     prefs().set('dshremote.transportPreference.v1', '-1')
     expect(store.loadTransportPreference()).toBe(0)
+  })
+})
+
+describe('draft quotes persistence', () => {
+  it('round-trips session pending quotes across store restarts and filters empty entries', async () => {
+    const store = new mod.SecureStore()
+    await store.init({})
+    expect(store.loadDraftQuotes()).toEqual({})
+
+    store.saveDraftQuotes({
+      'session-1': ['first quote', 'second\nline'],
+      'session-2': ['  ', 'kept quote'],
+      'session-empty': ['   '],
+    })
+
+    const restarted = new mod.SecureStore()
+    await restarted.init({})
+    expect(restarted.loadDraftQuotes()).toEqual({
+      'session-1': ['first quote', 'second\nline'],
+      'session-2': ['kept quote'],
+    })
+
+    restarted.saveDraftQuotes({})
+    expect(restarted.loadDraftQuotes()).toEqual({})
+  })
+
+  it('recovers cleanly from malformed or non-array draft quote payloads', async () => {
+    const store = new mod.SecureStore()
+    await store.init({})
+    prefs().set('dshremote.draftQuotes.v1', '{not-valid-json')
+    expect(store.loadDraftQuotes()).toEqual({})
+
+    prefs().set('dshremote.draftQuotes.v1', JSON.stringify({
+      bad: 'not-an-array',
+      mixed: [123, '', 'valid quote', null],
+    }))
+    expect(store.loadDraftQuotes()).toEqual({
+      mixed: ['valid quote'],
+    })
+  })
+
+  it('persists and clears session text and quote drafts through AppRuntime', async () => {
+    const runtime = new mod.AppRuntime()
+    await runtime.store.init({})
+
+    runtime.saveDraft('sess-1', 'follow-up question', ['quoted snippet'])
+    runtime.saveDraft('sess-2', '', ['quote-only snippet'])
+
+    expect(runtime.draftOf('sess-1')).toBe('follow-up question')
+    expect(runtime.draftQuotesOf('sess-1')).toEqual(['quoted snippet'])
+    expect(runtime.hasDraft('sess-1')).toBe(true)
+    expect(runtime.hasDraft('sess-2')).toBe(true)
+    expect(runtime.store.loadDraftQuotes()).toEqual({
+      'sess-1': ['quoted snippet'],
+      'sess-2': ['quote-only snippet'],
+    })
+
+    // Updating only text without passing quotes preserves existing pending quotes
+    runtime.saveDraft('sess-1', 'updated question')
+    expect(runtime.draftOf('sess-1')).toBe('updated question')
+    expect(runtime.draftQuotesOf('sess-1')).toEqual(['quoted snippet'])
+
+    // Clearing a single session draft removes both text and quotes
+    runtime.saveDraft('sess-1', '', [])
+    expect(runtime.hasDraft('sess-1')).toBe(false)
+    expect(runtime.hasDraft('sess-2')).toBe(true)
+
+    // clearLocalPreferences wipes all persisted draft quotes
+    runtime.clearLocalPreferences()
+    expect(runtime.hasDraft('sess-2')).toBe(false)
+    expect(runtime.store.loadDraftQuotes()).toEqual({})
   })
 })

@@ -32,6 +32,10 @@ import { PromptImagePart } from '../net/HarnessClient';
 import { RtcBridge } from '../services/RtcBridge';
 import { heartbeatBodyOf } from '../services/Heartbeat';
 import { isVisibleSession } from '../util/SessionVisibility';
+import {
+  appendPendingQuote, canSendComposer, composePromptWithQuotes, extractSelectedQuote,
+  formatQuoteSummary, removeExpandedQuoteIndex, removePendingQuoteAt, toggleExpandedQuoteIndex
+} from '../util/ComposerQuotes';
 import { image } from '@kit.ImageKit';
 import { util } from '@kit.ArkTS';
 import { ServerSetupScreen } from '../ui/ServerSetupScreen';
@@ -46,6 +50,9 @@ import BuildProfile from 'BuildProfile';
 
 const MEMBERSHIP_PRICING_URL: string = 'https://dsh.r2049.cn/pricing';
 const RELEASES_URL: string = 'https://github.com/liguobao/ds-harness-remote/releases/latest';
+const ASK_AGENT_MENU_ID: string = 'dsh_ask_agent';
+const COMPOSER_INPUT_ID: string = 'composer_prompt_input';
+const EXPANDED_COMPOSER_INPUT_ID: string = 'expanded_composer_prompt_input';
 
 class SessionFolder {
   key: string;
@@ -317,6 +324,9 @@ struct Index {
   private passwordChallengeServer: string = '';
   @State attachmentMenuOpen: boolean = false;
   @State promptInput: string = '';
+  @State pendingQuotes: string[] = [];
+  @State expandedQuoteIndices: number[] = [];
+  private activeTextSelection: boolean = false;
   @State qrUrl: string = '';
   @State providers: OAuthProvider[] = [];
   private providersRequested: boolean = false;
@@ -808,11 +818,13 @@ struct Index {
     // 切了会话：先把上一段草稿存回去，再把新会话的草稿捞出来
     if (this.lastSyncedSessionId !== this.currentSessionId) {
       if (this.lastSyncedSessionId.length > 0) {
-        this.runtime.saveDraft(this.lastSyncedSessionId, this.promptInput);
+        this.runtime.saveDraft(this.lastSyncedSessionId, this.promptInput, this.pendingQuotes);
         this.stickBySession[this.lastSyncedSessionId] = this.stickToBottom;
       }
       this.lastSyncedSessionId = this.currentSessionId;
       this.promptInput = this.runtime.draftOf(this.currentSessionId);
+      this.pendingQuotes = this.runtime.draftQuotesOf(this.currentSessionId);
+      this.expandedQuoteIndices = [];
       const restored: boolean | undefined = this.stickBySession[this.currentSessionId];
       this.stickToBottom = restored === undefined ? true : restored;
       if (!this.stickToBottom) {
@@ -935,17 +947,177 @@ struct Index {
     }).catch(() => undefined);
   }
 
+  private focusComposerInput(): void {
+    const targetId: string = this.composerExpanded ? EXPANDED_COMPOSER_INPUT_ID : COMPOSER_INPUT_ID;
+    setTimeout(() => {
+      try {
+        this.getUIContext().getFocusController().requestFocus(targetId);
+      } catch (error) {
+        // Ignore if input is temporarily unmounted during overlay transitions.
+      }
+    }, 50);
+  }
+
+  private attachQuote(rawText: string, showToast: boolean = false): void {
+    const next: string[] = appendPendingQuote(this.pendingQuotes, rawText);
+    if (next === this.pendingQuotes) {
+      return;
+    }
+    this.pendingQuotes = next;
+    this.runtime.saveDraft(this.currentSessionId, this.promptInput, this.pendingQuotes);
+    if (showToast) {
+      promptAction.showToast({ message: this.tr('已引用到输入框') });
+    }
+    this.focusComposerInput();
+  }
+
+  private removePendingQuote(index: number): void {
+    const next: string[] = removePendingQuoteAt(this.pendingQuotes, index);
+    if (next === this.pendingQuotes) {
+      return;
+    }
+    this.pendingQuotes = next;
+    this.expandedQuoteIndices = removeExpandedQuoteIndex(this.expandedQuoteIndices, index);
+    this.runtime.saveDraft(this.currentSessionId, this.promptInput, this.pendingQuotes);
+  }
+
+  private isQuoteExpanded(index: number): boolean {
+    return this.expandedQuoteIndices.includes(index);
+  }
+
+  private toggleQuoteExpanded(index: number): void {
+    this.expandedQuoteIndices = toggleExpandedQuoteIndex(this.expandedQuoteIndices, index);
+  }
+
+  private handleTextSelectionChange(selectionStart: number, selectionEnd: number): void {
+    this.activeTextSelection = selectionStart !== selectionEnd && selectionStart >= 0 && selectionEnd >= 0;
+  }
+
+  private textEditMenuOptions(sourceText: string): EditMenuOptions {
+    return {
+      onCreateMenu: (menuItems: Array<TextMenuItem>): Array<TextMenuItem> => {
+        const askItem: TextMenuItem = {
+          content: this.tr('询问智能体'),
+          id: TextMenuItemId.of(ASK_AGENT_MENU_ID)
+        };
+        return [askItem].concat(menuItems);
+      },
+      onMenuItemClick: (menuItem: TextMenuItem, textRange: TextRange): boolean => {
+        if (!menuItem.id.equals(TextMenuItemId.of(ASK_AGENT_MENU_ID))) {
+          return false;
+        }
+        const start: number = textRange.start !== undefined ? textRange.start : 0;
+        const end: number = textRange.end !== undefined ? textRange.end : sourceText.length;
+        const selected: string = extractSelectedQuote(sourceText, start, end);
+        this.activeTextSelection = false;
+        if (selected.length > 0) {
+          this.attachQuote(selected, false);
+        }
+        return true;
+      }
+    };
+  }
+
+  @Builder
+  QuotePreviewCard(quote: string, index: number, expanded: boolean) {
+    Row({ space: 6 }) {
+      Row({ space: 6 }) {
+        Column()
+          .width(2.5)
+          .height(expanded ? 16 : 14)
+          .borderRadius(1.5)
+          .backgroundColor(this.pal().primary)
+          .margin({ top: expanded ? 2 : 0 })
+        if (expanded) {
+          Text(quote)
+            .fontSize(this.fs(12))
+            .lineHeight(this.fs(18))
+            .fontColor(this.pal().text)
+            .wordBreak(WordBreak.BREAK_WORD)
+            .textAlign(TextAlign.Start)
+            .layoutWeight(1)
+        } else {
+          Text(formatQuoteSummary(quote, this.isWideLayout() ? 140 : 80))
+            .fontSize(this.fs(12))
+            .lineHeight(this.fs(17))
+            .fontColor(this.pal().text2)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .textAlign(TextAlign.Start)
+            .layoutWeight(1)
+        }
+        Image(expanded ? $r('app.media.ic_chevron_up') : $r('app.media.ic_chevron_down'))
+          .width(12)
+          .height(12)
+          .fillColor(this.pal().text3)
+          .margin({ top: expanded ? 3 : 0 })
+      }
+      .layoutWeight(1)
+      .alignItems(expanded ? VerticalAlign.Top : VerticalAlign.Center)
+      .padding({ top: 2, bottom: 2 })
+      .accessibilityText(expanded ? this.tr('收起引用') : this.tr('展开引用'))
+      .onClick(() => {
+        this.toggleQuoteExpanded(index);
+      })
+      Button({ type: ButtonType.Circle }) {
+        Image($r('app.media.ic_close'))
+          .width(12)
+          .height(12)
+          .fillColor(this.pal().text3)
+      }
+      .width(28)
+      .height(28)
+      .padding(0)
+      .backgroundColor(Color.Transparent)
+      .accessibilityText(this.tr('移除引用'))
+      .onClick(() => {
+        this.removePendingQuote(index);
+      })
+    }
+    .width('100%')
+    .alignItems(expanded ? VerticalAlign.Top : VerticalAlign.Center)
+    .padding({ left: 10, right: 4, top: 4, bottom: 4 })
+    .backgroundColor(this.pal().chip)
+    .borderRadius(10)
+    .border({ width: 1, color: this.pal().border })
+  }
+
+  @Builder
+  PendingQuotesTray() {
+    Scroll() {
+      Column({ space: 6 }) {
+        ForEach(this.pendingQuotes, (quote: string, index: number) => {
+          this.QuotePreviewCard(quote, index, this.isQuoteExpanded(index))
+        }, (quote: string, index: number) => index + ':' + (this.isQuoteExpanded(index) ? '1' : '0')
+          + ':' + quote.length + ':' + quote.slice(0, 24))
+      }
+      .width('100%')
+    }
+    .width('100%')
+    .constraintSize({ maxHeight: this.isWideLayout() ? 180 : 128 })
+    .scrollBar(BarState.Auto)
+    .padding({ top: 2, bottom: 2 })
+  }
+
   private sendTap(): void {
     if (this.phase !== PHASE_CHAT || this.reconnecting) {
       promptAction.showToast({ message: this.tr('正在重连，连上后再发') });
       return;
     }
     const text: string = this.promptInput;
+    const quotes: string[] = this.pendingQuotes;
     const picked: PickedImage[] = this.pendingImages;
-    if (text.trim().length === 0 && picked.length === 0) {
+    if (!canSendComposer(text, quotes, picked.length)) {
       return;
     }
+    const outgoing: string = composePromptWithQuotes(quotes, text);
+    if (this.draftSaveTimer >= 0) {
+      clearTimeout(this.draftSaveTimer);
+      this.draftSaveTimer = -1;
+    }
     this.promptInput = '';
+    this.pendingQuotes = [];
+    this.expandedQuoteIndices = [];
     this.pendingImages = [];
     const parts: PromptImagePart[] = [];
     for (const image of picked) {
@@ -956,8 +1128,8 @@ struct Index {
       parts.push(part);
     }
     // 发出去就把草稿清掉：onChange 不会因为代码里清空而触发，不清的话切回来还是这段文字
-    this.runtime.saveDraft(this.currentSessionId, '');
-    this.runtime.sendPrompt(text, parts);
+    this.runtime.saveDraft(this.currentSessionId, '', []);
+    this.runtime.sendPrompt(outgoing, parts);
     // 发送后输入框会从多行缩回单行、坞跟着变矮。必须等这一帧布局落定再滚，
     // 否则滚动是按旧高度算的，收回去之后新消息就矮到坞后面去了。
     this.stickToBottom = true;
@@ -4603,6 +4775,9 @@ struct Index {
           .width('100%')
           .padding({ top: 2, bottom: 2 })
         }
+        if (this.pendingQuotes.length > 0) {
+          this.PendingQuotesTray()
+        }
         Row({ space: this.compactDock() ? 6 : 12 }) {
           // 图片：选相册里的图，压完挂在输入框上方，随下一次发送一起交给主机
           Row() {
@@ -4651,6 +4826,7 @@ struct Index {
                 ? (this.compactDock() ? this.tr('插话发送…') : this.tr('插话发送（长按发送键切换）'))
                 : (this.isWideLayout() ? this.tr('发送消息…（Enter 换行 · Ctrl+Enter 发送）')
                   : this.tr('输入消息…'))) })
+            .id(COMPOSER_INPUT_ID)
             .layoutWeight(1)
             .constraintSize({ minHeight: this.compactDock() ? 44 : 46,
               maxHeight: this.isLandscape ? 160 : (this.isWideLayout() ? 240 : 132) })
@@ -4693,7 +4869,7 @@ struct Index {
               }
               this.draftSaveTimer = setTimeout(() => {
                 this.draftSaveTimer = -1;
-                this.runtime.saveDraft(this.currentSessionId, this.promptInput);
+                this.runtime.saveDraft(this.currentSessionId, this.promptInput, this.pendingQuotes);
               }, 400);
             })
             // 粘贴：剪贴板里是图片就直接挂到待发送区（文本仍按默认插入）
@@ -4728,8 +4904,8 @@ struct Index {
                 this.runtime.stopGeneration();
               })
           }
-          if (this.generating && this.compactDock() && this.promptInput.trim().length === 0
-            && this.pendingImages.length === 0) {
+          if (this.generating && this.compactDock()
+            && !canSendComposer(this.promptInput, this.pendingQuotes, this.pendingImages.length)) {
             // 手机上生成中且没输入：最右边这颗键直接用成「停止」，垂直居中一颗键，不再另占位
             Column() {
               Column()
@@ -4754,13 +4930,13 @@ struct Index {
             Image($r('app.media.ic_send_arrow'))
               .width(this.compactDock() ? 18 : 20)
               .height(this.compactDock() ? 18 : 20)
-              .fillColor(this.promptInput.trim().length > 0 || this.pendingImages.length > 0
+              .fillColor(canSendComposer(this.promptInput, this.pendingQuotes, this.pendingImages.length)
                 ? this.pal().onInverse : this.pal().text2)
           }
           .width(this.compactDock() ? 36 : 42)
           .height(this.compactDock() ? 36 : 42)
           .borderRadius(this.compactDock() ? 18 : 21)
-          .backgroundColor(this.promptInput.trim().length > 0 || this.pendingImages.length > 0
+          .backgroundColor(canSendComposer(this.promptInput, this.pendingQuotes, this.pendingImages.length)
             ? this.pal().inverse : this.pal().chip)
           .justifyContent(FlexAlign.Center)
           .alignItems(HorizontalAlign.Center)
@@ -5317,7 +5493,7 @@ struct Index {
             if (sessionBackendBadge(session.sessionId).length > 0) {
               Text(sessionBackendBadge(session.sessionId)).fontSize(10).fontColor(this.pal().text2)
             }
-            if (this.runtime.draftOf(session.sessionId).length > 0) {
+            if (this.runtime.hasDraft(session.sessionId)) {
               Text(this.tr('草稿')).fontSize(10).fontColor(this.pal().text2)
             }
             Text(this.sessionAge(session.updatedAt))
@@ -6402,6 +6578,11 @@ struct Index {
                   .fontSize(this.fs(this.heartbeatOpen(item) ? 12 : 15))
                   .fontColor(this.pal().text)
                   .textAlign(TextAlign.Start)
+                  .copyOption(CopyOptions.LocalDevice)
+                  .editMenuOptions(this.textEditMenuOptions(this.heartbeatOpen(item) ? item.text : this.heartbeatBody(item)))
+                  .onTextSelectionChange((selectionStart: number, selectionEnd: number) => {
+                    this.handleTextSelectionChange(selectionStart, selectionEnd);
+                  })
                 Text(this.heartbeatOpen(item) ? this.tr('收起巡检原文') : this.tr('查看巡检原文'))
                   .fontSize(this.fs(11))
                   .fontColor('rgba(255,255,255,0.78)')
@@ -6414,6 +6595,11 @@ struct Index {
                   .fontSize(this.fs(15))
                   .fontColor(this.pal().text)
                   .textAlign(TextAlign.Start)
+                  .copyOption(CopyOptions.LocalDevice)
+                  .editMenuOptions(this.textEditMenuOptions(item.text))
+                  .onTextSelectionChange((selectionStart: number, selectionEnd: number) => {
+                    this.handleTextSelectionChange(selectionStart, selectionEnd);
+                  })
               }
             }
             if (item.files.length > 0) {
@@ -6463,7 +6649,7 @@ struct Index {
           this.offerMessageActions(item);
         }))
         .onMouse((event: MouseEvent) => {
-          if (event.action === MouseAction.Press && event.button === MouseButton.Right) {
+          if (event.action === MouseAction.Press && event.button === MouseButton.Right && !this.activeTextSelection) {
             this.offerMessageActions(item);
           }
         })
@@ -6570,6 +6756,10 @@ struct Index {
             .textAlign(TextAlign.Start)
             // 代码行：可选中，也可以长按整行复制（子组件的长按优先于消息菜单）
             .copyOption(CopyOptions.LocalDevice)
+            .editMenuOptions(this.textEditMenuOptions(line.text))
+            .onTextSelectionChange((selectionStart: number, selectionEnd: number) => {
+              this.handleTextSelectionChange(selectionStart, selectionEnd);
+            })
             .gesture(LongPressGesture().onAction(() => {
               const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, line.text);
               pasteboard.getSystemPasteboard().setData(data).then(() => {
@@ -6587,6 +6777,11 @@ struct Index {
               .layoutWeight(1)
               .wordBreak(WordBreak.BREAK_ALL)
               .textAlign(TextAlign.Start)
+              .copyOption(CopyOptions.LocalDevice)
+              .editMenuOptions(this.textEditMenuOptions(line.text))
+              .onTextSelectionChange((selectionStart: number, selectionEnd: number) => {
+                this.handleTextSelectionChange(selectionStart, selectionEnd);
+              })
           }
           .width('100%')
         } else if (line.linkUrl.length > 0) {
@@ -6623,6 +6818,10 @@ struct Index {
             .wordBreak(WordBreak.NORMAL)
             .textAlign(TextAlign.Start)
             .copyOption(CopyOptions.LocalDevice)
+            .editMenuOptions(this.textEditMenuOptions(line.text))
+            .onTextSelectionChange((selectionStart: number, selectionEnd: number) => {
+              this.handleTextSelectionChange(selectionStart, selectionEnd);
+            })
         }
       }, (line: MdLine, index: number) => line.imageSrc.length > 0
         ? 'img:' + index + ':' + this.imageVersion
@@ -6647,6 +6846,10 @@ struct Index {
                 .padding(8)
                 .wordBreak(WordBreak.BREAK_WORD)
                 .copyOption(CopyOptions.LocalDevice)
+                .editMenuOptions(this.textEditMenuOptions(cell))
+                .onTextSelectionChange((selectionStart: number, selectionEnd: number) => {
+                  this.handleTextSelectionChange(selectionStart, selectionEnd);
+                })
             }, (cell: string, columnIndex: number) => columnIndex.toString())
           }
           .alignItems(VerticalAlign.Top)
@@ -7087,11 +7290,7 @@ struct Index {
           .backgroundColor(this.pal().chip)
           .borderRadius(7)
           .onClick(() => {
-            const quoted: string = item.text.split('\n')
-              .map((line: string) => '> ' + line).join('\n') + '\n\n';
-            this.promptInput = quoted + this.promptInput;
-            this.runtime.saveDraft(this.currentSessionId, this.promptInput);
-            promptAction.showToast({ message: this.tr('已引用到输入框') });
+            this.attachQuote(item.text, true);
           })
       }
       if (item.text.length > 0) {
@@ -7286,6 +7485,11 @@ struct Index {
               .maxLines(8)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .textAlign(TextAlign.Start)
+              .copyOption(CopyOptions.LocalDevice)
+              .editMenuOptions(this.textEditMenuOptions(item.reasoning))
+              .onTextSelectionChange((selectionStart: number, selectionEnd: number) => {
+                this.handleTextSelectionChange(selectionStart, selectionEnd);
+              })
           }
           if (item.text.length > 0 && this.heartbeatBody(item).length > 0) {
             // 巡检心跳：默认只显示可读正文，标签原文折叠起来
@@ -7351,7 +7555,7 @@ struct Index {
           this.offerMessageActions(item);
         }))
         .onMouse((event: MouseEvent) => {
-          if (event.action === MouseAction.Press && event.button === MouseButton.Right) {
+          if (event.action === MouseAction.Press && event.button === MouseButton.Right && !this.activeTextSelection) {
             this.offerMessageActions(item);
           }
         })
@@ -7428,11 +7632,8 @@ struct Index {
           })
         }
         this.MessageActionRow('❝', this.tr('引用到输入框'), false, () => {
-          const quoted: string = this.messageActionText.split('\n')
-            .map((line: string) => '> ' + line).join('\n') + '\n\n';
-          this.promptInput = quoted + this.promptInput;
-          this.runtime.saveDraft(this.currentSessionId, this.promptInput);
           this.messageActionsOpen = false;
+          this.attachQuote(this.messageActionText, true);
         })
         if (this.messageActionSeq > 0 && this.runtime.currentSessionId.length > 0) {
           this.MessageActionRow('⑂', this.tr('从这里分叉'), false, () => {
@@ -8317,8 +8518,12 @@ struct Index {
             .onClick(() => { this.composerExpanded = false; })
         }
         .width('100%')
+        if (this.pendingQuotes.length > 0) {
+          this.PendingQuotesTray()
+        }
         TextArea({ text: this.promptInput,
           placeholder: this.tr('输入消息…') })
+          .id(EXPANDED_COMPOSER_INPUT_ID)
           .layoutWeight(1)
           .width('100%')
           .onKeyEvent((event: KeyEvent) => {
@@ -8339,7 +8544,7 @@ struct Index {
           .padding(4)
           .onChange((value: string) => {
             this.promptInput = value;
-            this.runtime.saveDraft(this.currentSessionId, value);
+            this.runtime.saveDraft(this.currentSessionId, value, this.pendingQuotes);
           })
         Row({ space: 10 }) {
           if (this.pendingImages.length > 0) {
@@ -8348,7 +8553,7 @@ struct Index {
               .fontColor(this.pal().text3)
           }
           Blank()
-          if (this.generating && this.promptInput.trim().length === 0 && this.pendingImages.length === 0) {
+          if (this.generating && !canSendComposer(this.promptInput, this.pendingQuotes, this.pendingImages.length)) {
             Button({ type: ButtonType.Circle }) {
               Image($r('app.media.ic_stop'))
                 .width(18)
@@ -8373,7 +8578,7 @@ struct Index {
               .padding(0)
               .backgroundColor(this.pal().primary)
               .accessibilityText(this.tr('发送'))
-              .enabled(this.promptInput.trim().length > 0 || this.pendingImages.length > 0)
+              .enabled(canSendComposer(this.promptInput, this.pendingQuotes, this.pendingImages.length))
               .onClick(() => {
                 this.composerExpanded = false;
                 this.sendTap();
