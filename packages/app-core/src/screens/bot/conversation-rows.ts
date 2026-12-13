@@ -14,16 +14,8 @@ import {
 import { inboxQueuedItems, inboxRpcIds, type ChatSection } from '../../state/message-helpers'
 import type { UiArtifact } from '../../state/ui-artifacts'
 import type { ChatItem, ToolActivity } from '../../types'
-import { processSegments, shouldShowTurnResponseActions } from '../chat-process'
+import { isActiveChatItem, processSegments, shouldShowTurnResponseActions } from '../chat-process'
 import { parseBotReplyPayload, parseRelayRange } from './replies'
-
-function isActiveChatItem(item: ChatItem): boolean {
-  if (item.turnEnd !== undefined) return false
-  if (item.kind === 'message') return item.streaming === true
-  if (item.kind === 'tool') return item.state === 'running'
-  if (item.kind === 'approval' || item.kind === 'question') return item.outcome === undefined
-  return false
-}
 
 export type BotQueueItem = ReturnType<typeof inboxQueuedItems>[number]
 

@@ -23,12 +23,6 @@ type HookInstance<T> = {
   dirty: boolean
 }
 
-async function flushMicrotasks(): Promise<void> {
-  await Promise.resolve()
-  await Promise.resolve()
-  await Promise.resolve()
-}
-
 const reactHarness = vi.hoisted(() => {
   const instances: Array<HookInstance<unknown>> = []
   let activeInstance: HookInstance<unknown> | null = null
@@ -420,13 +414,13 @@ describe('useBotConversationComposer', () => {
     hook.current.setStagedFiles([{ id: 'file-1', name: 'notes.txt', data: 'aGVsbG8=' }])
 
     const sendPromise = hook.current.send()
-    await flushMicrotasks()
-
-    // Draft and staged items are optimistically cleared while in-flight
-    expect(hook.current.draft).toBe('')
-    expect(hook.current.stagedReferences).toEqual([])
-    expect(hook.current.stagedImages).toEqual([])
-    expect(hook.current.stagedFiles).toEqual([])
+    await vi.waitFor(() => {
+      expect(perform).toHaveBeenCalledTimes(1)
+      expect(hook.current.draft).toBe('')
+      expect(hook.current.stagedReferences).toEqual([])
+      expect(hook.current.stagedImages).toEqual([])
+      expect(hook.current.stagedFiles).toEqual([])
+    })
 
     // User types more text while the send is in flight
     hook.current.handleDraftChange('follow-up thought')
@@ -462,7 +456,10 @@ describe('useBotConversationComposer', () => {
     hook.rerender(makeComposerOptions({ perform: slowPerform, requestRef: { current: controller } }))
     hook.current.handleDraftChange('do not restore')
     const inFlight = hook.current.send()
-    await flushMicrotasks()
+    await vi.waitFor(() => {
+      expect(slowPerform).toHaveBeenCalledTimes(1)
+      expect(hook.current.draft).toBe('')
+    })
 
     controller.abort()
     hook.rerender(makeComposerOptions({
@@ -583,7 +580,6 @@ describe('useBotConversationPolling', () => {
 
     // Load an earlier page containing an answering btw card to activate pendingAsidePages polling
     await hook.current.earlierPage()
-    await flushMicrotasks()
 
     // First signal was from earlierPage (requestRef); second is from the pendingAsidePages effect
     expect(asideSignals.length).toBeGreaterThanOrEqual(2)

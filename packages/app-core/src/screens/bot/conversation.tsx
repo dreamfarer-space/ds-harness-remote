@@ -496,6 +496,7 @@ export function BotConversation({ bot, room, state, client, session, busy, activ
             waitNow={polling.waitNow}
             maxHeight={Math.round(height * 0.44)}
             disabled={disabled}
+            onJumpToView={scrollToEndAnimated}
             perform={perform}
           />
           <BotConversationStatusStrips
@@ -503,8 +504,6 @@ export function BotConversation({ bot, room, state, client, session, busy, activ
             room={room}
             state={state}
             sessionId={session.sessionId}
-            view={pending.view}
-            viewId={pending.viewId}
             botRunning={botRunning}
             sessionRunning={sessionRunning}
             connected={store.connected}
@@ -512,7 +511,6 @@ export function BotConversation({ bot, room, state, client, session, busy, activ
             busySendMode={store.busySendMode}
             setBusySendMode={store.setBusySendMode}
             queueItems={queueItems}
-            onJumpToView={scrollToEndAnimated}
             onSelectTask={setSelectedTaskId}
             onOpenSideChat={() => setSideChatOpen(true)}
             onSteerQueueItem={composer.steerQueueItem}

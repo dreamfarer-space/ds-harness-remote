@@ -5,7 +5,6 @@ import {
   objects,
   text,
   type BotEntry,
-  type BotObject,
   type BotRoom,
   type BotState,
 } from '../../services/bot-catalog'
@@ -41,6 +40,7 @@ export interface BotConversationPendingDockProps {
   waitNow: number
   maxHeight: number
   disabled: boolean
+  onJumpToView: () => void
   perform: BotPerform
 }
 
@@ -53,17 +53,34 @@ export function BotConversationPendingDock({
   waitNow,
   maxHeight,
   disabled,
+  onJumpToView,
   perform,
 }: BotConversationPendingDockProps) {
   const styles = useThemedStyles(createBotStyles)
-  if (!pending.hasDockContent) return null
+  if (pending.viewId === '' && !pending.hasDockContent) return null
 
   return (
-    <ScrollView
-      style={{ maxHeight, paddingHorizontal: 14, marginBottom: 6 }}
-      contentContainerStyle={styles.section}
-      keyboardShouldPersistTaps="handled"
-    >
+    <>
+      {pending.viewId !== '' && (
+        <View style={{ paddingHorizontal: 14, paddingBottom: 4 }}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={text(pending.view.title) || s.bots.viewCardJump}
+            onPress={onJumpToView}
+            style={({ pressed }) => [styles.pillPrimary, pressed && styles.pillPressed]}
+          >
+            <Text style={styles.pillText}>
+              {text(pending.view.title) || s.bots.viewCardJump}
+            </Text>
+          </Pressable>
+        </View>
+      )}
+      {pending.hasDockContent && (
+        <ScrollView
+          style={{ maxHeight, paddingHorizontal: 14, marginBottom: 6 }}
+          contentContainerStyle={styles.section}
+          keyboardShouldPersistTaps="handled"
+        >
       {room?.paused && (
         <View style={styles.card}>
           <Text style={styles.body}>{s.bots.roomPaused}</Text>
@@ -173,7 +190,9 @@ export function BotConversationPendingDock({
           <Text style={styles.muted}>{s.bots.desktopActionRequired}</Text>
         </View>
       )}
-    </ScrollView>
+        </ScrollView>
+      )}
+    </>
   )
 }
 
@@ -182,8 +201,6 @@ export interface BotConversationStatusStripsProps {
   room?: BotRoom
   state: BotState
   sessionId: string
-  view: BotObject
-  viewId: string
   botRunning: boolean
   sessionRunning: boolean
   connected: boolean
@@ -191,7 +208,6 @@ export interface BotConversationStatusStripsProps {
   busySendMode: BusySendMode
   setBusySendMode: (mode: BusySendMode) => Promise<void>
   queueItems: BotQueueItem[]
-  onJumpToView: () => void
   onSelectTask: (taskId: string | undefined) => void
   onOpenSideChat: () => void
   onSteerQueueItem: (id: string, rpcId?: string) => Promise<void>
@@ -203,8 +219,6 @@ export function BotConversationStatusStrips({
   room,
   state,
   sessionId,
-  view,
-  viewId,
   botRunning,
   sessionRunning,
   connected,
@@ -212,7 +226,6 @@ export function BotConversationStatusStrips({
   busySendMode,
   setBusySendMode,
   queueItems,
-  onJumpToView,
   onSelectTask,
   onOpenSideChat,
   onSteerQueueItem,
@@ -225,20 +238,6 @@ export function BotConversationStatusStrips({
 
   return (
     <>
-      {viewId !== '' && (
-        <View style={{ paddingHorizontal: 14, paddingBottom: 4 }}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={text(view.title) || s.bots.viewCardJump}
-            onPress={onJumpToView}
-            style={({ pressed }) => [styles.pillPrimary, pressed && styles.pillPressed]}
-          >
-            <Text style={styles.pillText}>
-              {text(view.title) || s.bots.viewCardJump}
-            </Text>
-          </Pressable>
-        </View>
-      )}
       {bot !== undefined && (
         <BotTaskBar
           botId={bot.id}
