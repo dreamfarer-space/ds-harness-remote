@@ -45,7 +45,7 @@ import {
   IconButton,
   SectionTitle,
 } from '../../ui/components'
-import { radius, spacing } from '../../ui/theme'
+import { activityHeatmapScale, chartSeriesPalette, radius, spacing } from '../../ui/theme'
 import { useTheme, type ThemeColors } from '../../ui/theme-context'
 import { useThemedStyles } from '../../ui/use-themed-styles'
 import { ModalSurface } from '../chat/modal'
@@ -56,6 +56,8 @@ import {
   DS_BOT_CONNECTOR_CATEGORIES,
   DS_BOT_IM_PLATFORMS,
   DS_BOT_RECOMMENDED_CONNECTOR_IDS,
+  accessibleBrandBadgeTextColor,
+  brandBadgeBackgroundColor,
   type ActivityYearSummary,
   type ConnectorCatalogItem,
   type ImPlatformCatalogItem,
@@ -75,7 +77,7 @@ export function DsBotConnectorsSubpage({
   busy?: boolean
   perform?: BotPerformFn
 }) {
-  const { colors } = useTheme()
+  const { colors, scheme } = useTheme()
   const styles = useThemedStyles(createSubStyles)
   const sharedStyles = useThemedStyles(createDsBotSettingsSharedStyles)
   const [connectorQuery, setConnectorQuery] = useState('')
@@ -92,8 +94,8 @@ export function DsBotConnectorsSubpage({
     const toolCount = Number(live?.toolCount ?? live?.tools ?? 0)
     return (
       <View key={conn.id} style={[styles.connectorRow, !first && sharedStyles.topHairline]}>
-        <View style={[styles.brandBadge, { backgroundColor: `${conn.color}18` }]}>
-          <Text style={[styles.brandBadgeText, { color: conn.color }]}>
+        <View style={[styles.brandBadge, { backgroundColor: brandBadgeBackgroundColor(conn.color, colors.card) }]}>
+          <Text style={[styles.brandBadgeText, { color: accessibleBrandBadgeTextColor(conn.color, scheme, colors.card) }]}>
             {conn.name.slice(0, 2).toUpperCase()}
           </Text>
         </View>
@@ -129,6 +131,7 @@ export function DsBotConnectorsSubpage({
         <View style={styles.searchBox}>
           <Search size={16} color={colors.muted} />
           <TextInput
+            selectionColor={colors.primary}
             value={connectorQuery}
             onChangeText={setConnectorQuery}
             placeholder={s.dsBotSettings.searchConnectors}
@@ -344,7 +347,7 @@ export function DsBotImSubpage({
   effectiveState: BotState
   mainBotName: string
 }) {
-  const { colors } = useTheme()
+  const { colors, scheme } = useTheme()
   const styles = useThemedStyles(createSubStyles)
   const sharedStyles = useThemedStyles(createDsBotSettingsSharedStyles)
   const [selectedImPlatform, setSelectedImPlatform] = useState<ImPlatformCatalogItem | null>(null)
@@ -387,8 +390,8 @@ export function DsBotImSubpage({
           const configuredCount = connectedImList.filter(b => text(b.platform) === plat.id).length
           return (
             <View key={plat.id} style={[styles.connectorRow, idx > 0 && sharedStyles.topHairline]}>
-              <View style={[styles.brandBadge, { backgroundColor: `${plat.color}18` }]}>
-                <Text style={[styles.brandBadgeText, { color: plat.color }]}>{plat.glyph}</Text>
+              <View style={[styles.brandBadge, { backgroundColor: brandBadgeBackgroundColor(plat.color, colors.card) }]}>
+                <Text style={[styles.brandBadgeText, { color: accessibleBrandBadgeTextColor(plat.color, scheme, colors.card) }]}>{plat.glyph}</Text>
               </View>
               <View style={{ flex: 1, minWidth: 0 }}>
                 <Text style={sharedStyles.rowTitle}>{plat.name}</Text>
@@ -676,10 +679,12 @@ export function DsBotUsageSubpage({
   usageView: UsageViewSummary
   activityYear: ActivityYearSummary
 }) {
-  const { colors } = useTheme()
+  const { colors, scheme } = useTheme()
   const styles = useThemedStyles(createSubStyles)
   const sharedStyles = useThemedStyles(createDsBotSettingsSharedStyles)
   const [usageChartGroup, setUsageChartGroup] = useState<'owner' | 'model'>('owner')
+  const defaultSeriesColor = chartSeriesPalette(scheme)[0] ?? '#2563EB'
+  const heatmapColors = activityHeatmapScale(scheme)
 
   return (
     <>
@@ -819,7 +824,7 @@ export function DsBotUsageSubpage({
                                 style={{
                                   width: '100%',
                                   height: `${Math.max(4, Math.round((segTokens / b.tokens) * 100))}%`,
-                                  backgroundColor: colorByKey.get(segKey) ?? colors.primary,
+                                  backgroundColor: colorByKey.get(segKey) ?? defaultSeriesColor,
                                 }}
                               />
                             ))}
@@ -830,7 +835,7 @@ export function DsBotUsageSubpage({
                               styles.chartBarFill,
                               {
                                 height: `${Math.round(totalRatio * 100)}%`,
-                                backgroundColor: colors.primary,
+                                backgroundColor: defaultSeriesColor,
                               },
                             ]}
                           />
@@ -958,24 +963,15 @@ export function DsBotUsageSubpage({
               <View style={{ flexDirection: 'row', gap: 3 }}>
                 {activityYear.weeks.map((week, wIdx) => (
                   <View key={wIdx} style={{ gap: 3 }}>
-                    {week.map(cell => {
-                      const cellColors = [
-                        colors.grouped,
-                        `${colors.primary}38`,
-                        `${colors.primary}70`,
-                        `${colors.primary}B0`,
-                        colors.primary,
-                      ]
-                      return (
-                        <View
-                          key={cell.date}
-                          style={[
-                            styles.heatCell,
-                            { backgroundColor: cellColors[cell.level] },
-                          ]}
-                        />
-                      )
-                    })}
+                    {week.map(cell => (
+                      <View
+                        key={cell.date}
+                        style={[
+                          styles.heatCell,
+                          { backgroundColor: heatmapColors[cell.level] },
+                        ]}
+                      />
+                    ))}
                   </View>
                 ))}
               </View>
@@ -983,21 +979,12 @@ export function DsBotUsageSubpage({
 
             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 4 }}>
               <Text style={styles.chartAxisLabel}>{s.dsBotSettings.less}</Text>
-              {[0, 1, 2, 3, 4].map(lvl => {
-                const cellColors = [
-                  colors.grouped,
-                  `${colors.primary}38`,
-                  `${colors.primary}70`,
-                  `${colors.primary}B0`,
-                  colors.primary,
-                ]
-                return (
-                  <View
-                    key={lvl}
-                    style={[styles.heatCell, { backgroundColor: cellColors[lvl] }]}
-                  />
-                )
-              })}
+              {[0, 1, 2, 3, 4].map(lvl => (
+                <View
+                  key={lvl}
+                  style={[styles.heatCell, { backgroundColor: heatmapColors[lvl] }]}
+                />
+              ))}
               <Text style={styles.chartAxisLabel}>{s.dsBotSettings.more}</Text>
             </View>
           </GroupCard>

@@ -258,7 +258,7 @@ export function ConnectionScreen({ device, onBack, onConnected, embedded = false
           <View style={styles.connectionError}>
             <Text style={styles.connectionErrorTitle}>{zhCN.devices.connectionInterrupted}</Text>
             <Text style={styles.connectionErrorBody}>{connection.error}</Text>
-            <Button label={zhCN.devices.retryConnection} variant="secondary" onPress={retry} />
+            <Button label={zhCN.devices.retryConnection} onPress={retry} />
           </View>
         )}
         {embedded && showBack && <Button label={zhCN.common.back} variant="secondary" onPress={cancel} />}
@@ -345,7 +345,7 @@ export function DeviceDetailScreen({ device, onBack, onConnect, onWorkspaces, on
               <View style={styles.connectionError}>
                 <Text style={styles.connectionErrorTitle}>{zhCN.devices.connectionInterrupted}</Text>
                 <Text style={styles.connectionErrorBody}>{connection.error}</Text>
-                <Button label={zhCN.common.retry} variant="secondary" onPress={() => void reconnect()} />
+                <Button label={zhCN.common.retry} onPress={() => void reconnect()} />
               </View>
             )}
 

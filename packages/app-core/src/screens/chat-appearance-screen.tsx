@@ -12,13 +12,13 @@ import { SheetModal } from '../ui/sheet'
 import {
   COLOR_PALETTES,
   DEFAULT_CHAT_APPEARANCE,
-  PALETTE_STOPS,
   THEME_PALETTE_IDS,
   TYPOGRAPHY_PRESETS,
   getUserBubblePalettes,
   radius,
   resolveChatMetrics,
   resolveThemeColors,
+  resolveThemePaletteId,
   spacing,
   type,
   type ChatAppearance,
@@ -105,7 +105,7 @@ export function ChatAppearanceScreen({ active = true, onBack, embeddedTitle, sec
   sectionResetKey?: number
   children?: ReactNode
 }) {
-  const { colors, appearance } = useTheme()
+  const { colors, scheme, appearance } = useTheme()
   const themePreference = useAppStore(state => state.themePreference)
   const setThemePreference = useAppStore(state => state.setThemePreference)
   const setChatAppearance = useAppStore(state => state.setChatAppearance)
@@ -230,7 +230,11 @@ export function ChatAppearanceScreen({ active = true, onBack, embeddedTitle, sec
           <View style={styles.paletteGrid} accessibilityRole="radiogroup">
             {THEME_PALETTE_IDS.map(id => {
               const def = COLOR_PALETTES[id]
-              const chosen = id === appearance.accent
+              const chosen = id === resolveThemePaletteId(appearance.accent)
+              const { scale } = def
+              const swatches = scheme === 'dark'
+                ? [scale[900], scale[700], scale[400]]
+                : [scale[50], scale[300], scale[600]]
               return (
                 <Pressable
                   key={id}
@@ -254,8 +258,8 @@ export function ChatAppearanceScreen({ active = true, onBack, embeddedTitle, sec
                     {chosen && <Check size={14} color={colors.primary} strokeWidth={2.5} />}
                   </View>
                   <View style={styles.paletteStrip}>
-                    {PALETTE_STOPS.map(stop => (
-                      <View key={stop} style={[styles.paletteStripStop, { backgroundColor: def.scale[stop] }]} />
+                    {swatches.map((swatch, swatchIdx) => (
+                      <View key={swatchIdx} style={[styles.paletteStripStop, { backgroundColor: swatch }]} />
                     ))}
                   </View>
                 </Pressable>
@@ -445,7 +449,7 @@ export function ChatAppearanceScreen({ active = true, onBack, embeddedTitle, sec
                 <GroupRow
                   icon={Palette}
                   label={zhCN.settings.accentColor}
-                  value={COLOR_PALETTES[appearance.accent].name}
+                  value={COLOR_PALETTES[resolveThemePaletteId(appearance.accent)].name}
                   accessory={<View style={[styles.accentDot, { backgroundColor: colors.primary }]} />}
                   chevron
                   onPress={() => setActivePicker('accent')}
@@ -734,8 +738,8 @@ function createStyles(colors: ThemeColors) {
     },
     paletteStrip: {
       flexDirection: 'row',
-      height: 9,
-      borderRadius: 5,
+      height: 11,
+      borderRadius: 5.5,
       overflow: 'hidden',
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: colors.border,

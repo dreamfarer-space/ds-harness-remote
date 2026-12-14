@@ -43,18 +43,34 @@ export interface ThemeColors {
   primary: string
   primaryPressed: string
   primarySoft: string
+  primaryMuted?: string
+  primaryStrong?: string
+  /** Segmented progress fills from the same scale: completed uses the strong stop, active the mid 500 stop. */
+  progressDone?: string
+  progressActive?: string
   accent: string
-  accentSoft: string
+  /** @deprecated Use `primaryMuted`. */
+  accentSoft?: string
   /** High-contrast fill for the main floating call to action (black in light, white in dark). */
   inverse: string
   onInverse: string
   onlineDot: string
+  brand?: string
+  brandSoft?: string
   success: string
   successSoft: string
+  successBorder?: string
   warning: string
   warningSoft: string
+  warningBorder?: string
   danger: string
   dangerSoft: string
+  dangerBorder?: string
+  /** Search match highlight colors across text, markdown, and user bubbles. */
+  searchMatchBg?: string
+  searchMatchFg?: string
+  searchMatchActiveBg?: string
+  searchMatchActiveFg?: string
   border: string
   separator: string
   disabled: string
@@ -87,21 +103,25 @@ export type PaletteScale = Readonly<Record<PaletteStop, string>>
 export const PALETTE_STOPS = [50, 100, 200, 300, 400, 500, 600, 700, 800, 900] as const satisfies readonly PaletteStop[]
 
 /**
- * User-selectable accent palettes. Only one warm neutral (`paper`) is kept:
- * the former `stone` / `graphite` scales differed from it by at most ~11 RGB
- * units on any highlight token (and by ≤ 6 on the primary / on-primary pair), so
- * they rendered as indistinguishable options and were folded into it. Stored ids
- * are still accepted via `LEGACY_ACCENT_ALIASES`.
+ * Picker order: neutral Paper, then ascending OKLCH hue of each light primary (600).
+ * One warm neutral (`paper`) and one red
+ * (`crimson`) are kept: `stone`, `graphite`, and `slate` differed negligibly
+ * from `paper`, and `coral` overlapped `crimson` on light selection fills and
+ * chat bubbles. Stored ids remain valid via `LEGACY_ACCENT_ALIASES`.
  */
 export const THEME_PALETTE_IDS = [
   'paper',
-  'slate',
-  'indigo',
-  'sky',
-  'coral',
-  'amber',
-  'sage',
   'crimson',
+  'orange',
+  'amber',
+  'olive',
+  'sage',
+  'teal',
+  'sky',
+  'blue',
+  'indigo',
+  'violetPurple', // The legacy 'violet' preference still resolves to Indigo.
+  'pink',
 ] as const
 
 export type ThemePaletteId = (typeof THEME_PALETTE_IDS)[number]
@@ -121,34 +141,16 @@ export const COLOR_PALETTES: Readonly<Record<ThemePaletteId, ColorPaletteDefinit
     role: 'CANVAS',
     anchorStop: 50,
     scale: {
-      50: '#F3F1EC',
-      100: '#EDEBE6',
-      200: '#D9D7D2',
-      300: '#BFBDB9',
-      400: '#A3A19D',
-      500: '#888681',
-      600: '#6D6C67',
-      700: '#54524E',
-      800: '#3C3A36',
-      900: '#252420',
-    },
-  },
-  slate: {
-    id: 'slate',
-    name: 'Slate',
-    role: 'MUTED',
-    anchorStop: 600,
-    scale: {
-      50: '#F3F7FE',
-      100: '#E7EBF3',
-      200: '#D3D8E0',
-      300: '#B9BEC6',
-      400: '#9DA2A9',
-      500: '#82868E',
-      600: '#6B6F76',
-      700: '#4F5359',
-      800: '#373B41',
-      900: '#21242A',
+      50: '#F7F5F0',
+      100: '#E9E6DF',
+      200: '#D1CDC4',
+      300: '#B7B2A7',
+      400: '#9A958A',
+      500: '#807B71',
+      600: '#656158',
+      700: '#4D4A42',
+      800: '#35332E',
+      900: '#1E1D1A',
     },
   },
   indigo: {
@@ -157,16 +159,16 @@ export const COLOR_PALETTES: Readonly<Record<ThemePaletteId, ColorPaletteDefinit
     role: 'PRIMARY',
     anchorStop: 600,
     scale: {
-      50: '#F4F7FF',
-      100: '#E4EBFE',
-      200: '#C9D6FE',
-      300: '#A5BBFF',
-      400: '#7E9AFF',
-      500: '#5B78FA',
-      600: '#3A4FD1',
-      700: '#3245AC',
-      800: '#202E84',
-      900: '#10175F',
+      50: '#F3F4FE',
+      100: '#DFE1F7',
+      200: '#C5CAF6',
+      300: '#AAB2FE',
+      400: '#8E97FE',
+      500: '#6C72F8',
+      600: '#4F50DF',
+      700: '#3C3AB4',
+      800: '#2A2883',
+      900: '#181755',
     },
   },
   sky: {
@@ -175,34 +177,16 @@ export const COLOR_PALETTES: Readonly<Record<ThemePaletteId, ColorPaletteDefinit
     role: 'INFO',
     anchorStop: 500,
     scale: {
-      50: '#F0F8FE',
-      100: '#DBEEFE',
-      200: '#B5DDFF',
-      300: '#8EC4F1',
-      400: '#6BA8D9',
-      500: '#4C93C9',
-      600: '#3071A1',
-      700: '#1E5780',
-      800: '#0A3E60',
-      900: '#01263F',
-    },
-  },
-  coral: {
-    id: 'coral',
-    name: 'Coral',
-    role: 'ACCENT',
-    anchorStop: 500,
-    scale: {
-      50: '#FFF4F1',
-      100: '#FFE4DE',
-      200: '#FEC9BD',
-      300: '#FFA28C',
-      400: '#EC7E65',
-      500: '#E2664B',
-      600: '#B1432C',
-      700: '#8D2E1A',
-      800: '#6A1A08',
-      900: '#470A01',
+      50: '#EDF7FE',
+      100: '#D0E7F4',
+      200: '#A4D5F3',
+      300: '#76C4F1',
+      400: '#47AEE5',
+      500: '#238FC7',
+      600: '#18709F',
+      700: '#0F567C',
+      800: '#0A3D5A',
+      900: '#052639',
     },
   },
   amber: {
@@ -211,16 +195,16 @@ export const COLOR_PALETTES: Readonly<Record<ThemePaletteId, ColorPaletteDefinit
     role: 'WARNING',
     anchorStop: 400,
     scale: {
-      50: '#FFF5E8',
-      100: '#FFE7C7',
-      200: '#FCD090',
-      300: '#E5B46C',
-      400: '#E0A23A',
-      500: '#B27901',
-      600: '#906102',
-      700: '#6F4A03',
-      800: '#503400',
-      900: '#332001',
+      50: '#FEF4E7',
+      100: '#F7DEC0',
+      200: '#F1C58D',
+      300: '#ECAB5C',
+      400: '#DA9030',
+      500: '#BB7216',
+      600: '#96580B',
+      700: '#744309',
+      800: '#542F06',
+      900: '#341D06',
     },
   },
   sage: {
@@ -229,39 +213,147 @@ export const COLOR_PALETTES: Readonly<Record<ThemePaletteId, ColorPaletteDefinit
     role: 'SUCCESS',
     anchorStop: 500,
     scale: {
-      50: '#EBFDE8',
-      100: '#DEF2DB',
-      200: '#CADFC6',
-      300: '#AEC5AB',
-      400: '#90AA8D',
-      500: '#6E8A6A',
-      600: '#5B7457',
-      700: '#445941',
-      800: '#2E402C',
-      900: '#1A2818',
+      50: '#EEF8F0',
+      100: '#D5E8D9',
+      200: '#B6D7BD',
+      300: '#97C8A2',
+      400: '#79B287',
+      500: '#5C956A',
+      600: '#437651',
+      700: '#325B3D',
+      800: '#22412B',
+      900: '#14281A',
     },
   },
   crimson: {
     id: 'crimson',
     name: 'Crimson',
-    role: 'DANGER',
+    role: 'ACCENT',
     anchorStop: 600,
     scale: {
-      50: '#FEF4F3',
-      100: '#FFE4E1',
-      200: '#FFC8C3',
-      300: '#FFA099',
-      400: '#F17771',
-      500: '#D95450',
-      600: '#C23B3B',
-      700: '#912727',
-      800: '#6D1216',
-      900: '#4A0107',
+      50: '#FFF1F5',
+      100: '#F8D9E3',
+      200: '#F6BACE',
+      300: '#F997BA',
+      400: '#F2709E',
+      500: '#DE4279',
+      600: '#BA2058',
+      700: '#931043',
+      800: '#690E31',
+      900: '#42091F',
+    },
+  },
+  orange: {
+    id: 'orange',
+    name: 'Orange',
+    role: 'ACCENT',
+    anchorStop: 600,
+    scale: {
+      50: '#FFF2ED',
+      100: '#FADBCF',
+      200: '#F8BEA6',
+      300: '#F9A07A',
+      400: '#F78049',
+      500: '#D85805',
+      600: '#AC4300',
+      700: '#863301',
+      800: '#612301',
+      900: '#3E1400',
+    },
+  },
+  teal: {
+    id: 'teal',
+    name: 'Teal',
+    role: 'ACCENT',
+    anchorStop: 600,
+    scale: {
+      50: '#E8F9F9',
+      100: '#C7EBEA',
+      200: '#92DDDC',
+      300: '#43D1D0',
+      400: '#08BAB8',
+      500: '#049998',
+      600: '#047878',
+      700: '#035D5C',
+      800: '#024242',
+      900: '#002929',
+    },
+  },
+  violetPurple: {
+    id: 'violetPurple',
+    name: 'Violet',
+    role: 'ACCENT',
+    anchorStop: 600,
+    scale: {
+      50: '#F6F3FF',
+      100: '#E5DEF9',
+      200: '#D3C4F9',
+      300: '#C3A9FB',
+      400: '#B48CFF',
+      500: '#9665E7',
+      600: '#7945C5',
+      700: '#5D349A',
+      800: '#42266E',
+      900: '#281744',
+    },
+  },
+  pink: {
+    id: 'pink',
+    name: 'Pink',
+    role: 'ACCENT',
+    anchorStop: 600,
+    scale: {
+      50: '#FFF1F8',
+      100: '#F6D9E9',
+      200: '#F2BADA',
+      300: '#EF9ACC',
+      400: '#EB78BF',
+      500: '#CC50A0',
+      600: '#AA2F82',
+      700: '#842364',
+      800: '#5F1A47',
+      900: '#3B102C',
+    },
+  },
+  olive: {
+    id: 'olive',
+    name: 'Olive',
+    role: 'ACCENT',
+    anchorStop: 600,
+    scale: {
+      50: '#F6F6E9',
+      100: '#E4E5C8',
+      200: '#D2D299',
+      300: '#C1BF60',
+      400: '#ABA836',
+      500: '#8E8B05',
+      600: '#706D04',
+      700: '#565401',
+      800: '#3D3C00',
+      900: '#262400',
+    },
+  },
+  blue: {
+    id: 'blue',
+    name: 'Blue',
+    role: 'ACCENT',
+    anchorStop: 600,
+    scale: {
+      50: '#EFF6FF',
+      100: '#D2E3FB',
+      200: '#B1D0FF',
+      300: '#8FBCFF',
+      400: '#6CA7FE',
+      500: '#4186EA',
+      600: '#0162D4',
+      700: '#004CA7',
+      800: '#03377A',
+      900: '#05234D',
     },
   },
 }
 
-export const DEFAULT_THEME_PALETTE: ThemePaletteId = 'indigo'
+export const DEFAULT_THEME_PALETTE: ThemePaletteId = 'blue'
 
 /**
  * Semantic health green (online dots, success states). Fixed across schemes and
@@ -273,6 +365,172 @@ export const DEFAULT_THEME_PALETTE: ThemePaletteId = 'indigo'
 export const STATUS_GREEN = '#16A34A'
 export const STATUS_GREEN_STRONG = '#15803D'
 
+export interface SemanticDangerTokens {
+  readonly danger: string
+  readonly dangerSoft: string
+  readonly dangerBorder: string
+  readonly onDanger: string
+  readonly inboxFg: string
+  readonly inboxBg: string
+  readonly inboxBorder: string
+  readonly inboxDot: string
+}
+
+/**
+ * Semantic danger palette decoupled from user-selectable `COLOR_PALETTES.crimson`
+ * so customizing or selecting Crimson never alters destructive or error semantics.
+ */
+export const SEMANTIC_DANGER_TOKENS: Readonly<Record<ColorScheme, SemanticDangerTokens>> = {
+  light: {
+    danger: '#C81E1E',
+    dangerSoft: '#FDE8E8',
+    dangerBorder: '#D95353',
+    onDanger: '#FFFFFF',
+    inboxFg: '#C81E1E',
+    inboxBg: '#FDE8E8',
+    inboxBorder: '#D95353',
+    inboxDot: '#C81E1E',
+  },
+  dark: {
+    danger: '#F87171',
+    dangerSoft: '#3B1515',
+    dangerBorder: '#DC4C4C',
+    onDanger: '#2B0808',
+    inboxFg: '#F87171',
+    inboxBg: '#3B1515',
+    inboxBorder: '#DC4C4C',
+    inboxDot: '#F87171',
+  },
+}
+
+export interface SemanticSuccessTokens {
+  readonly success: string
+  readonly successSoft: string
+  readonly successBorder: string
+  readonly onSuccess: string
+  readonly onlineDot: string
+}
+
+/** Semantic success/healthy palette decoupled from user-selectable `COLOR_PALETTES.sage`. */
+export const SEMANTIC_SUCCESS_TOKENS: Readonly<Record<ColorScheme, SemanticSuccessTokens>> = {
+  light: {
+    success: STATUS_GREEN_STRONG,
+    successSoft: '#ECFDF3',
+    successBorder: STATUS_GREEN,
+    onSuccess: '#FFFFFF',
+    onlineDot: STATUS_GREEN,
+  },
+  dark: {
+    success: '#22C55E',
+    successSoft: '#0E2A19',
+    successBorder: STATUS_GREEN,
+    onSuccess: '#052E16',
+    onlineDot: '#22C55E',
+  },
+}
+
+export interface SemanticWarningTokens {
+  readonly warning: string
+  readonly warningSoft: string
+  readonly warningBorder: string
+  readonly onWarning: string
+  readonly dot: string
+}
+
+/** Semantic warning/approval palette decoupled from user-selectable `COLOR_PALETTES.amber`. */
+export const SEMANTIC_WARNING_TOKENS: Readonly<Record<ColorScheme, SemanticWarningTokens>> = {
+  light: {
+    warning: '#B45309',
+    warningSoft: '#FFFBEB',
+    warningBorder: '#CC6E05',
+    onWarning: '#FFFFFF',
+    dot: '#CC6E05',
+  },
+  dark: {
+    warning: '#F59E0B',
+    warningSoft: '#331A04',
+    warningBorder: '#D97706',
+    onWarning: '#291202',
+    dot: '#F59E0B',
+  },
+}
+
+export interface SemanticInfoTokens {
+  readonly fg: string
+  readonly bg: string
+  readonly border: string
+  readonly dot: string
+}
+
+/** Semantic informational/question palette decoupled from user-selectable `COLOR_PALETTES.sky`. */
+export const SEMANTIC_INFO_TOKENS: Readonly<Record<ColorScheme, SemanticInfoTokens>> = {
+  light: {
+    fg: '#0369A1',
+    bg: '#E0F2FE',
+    border: '#0284C7',
+    dot: '#0284C7',
+  },
+  dark: {
+    fg: '#38BDF8',
+    bg: '#0C354D',
+    border: '#0284C7',
+    dot: '#38BDF8',
+  },
+}
+
+export interface SearchHighlightTokens {
+  readonly bg: string
+  readonly fg: string
+  readonly activeBg: string
+  readonly activeFg: string
+}
+
+/** Unified search match highlight colors per scheme. */
+export const SEARCH_HIGHLIGHT_TOKENS: Readonly<Record<ColorScheme, SearchHighlightTokens>> = {
+  light: {
+    bg: '#FDE047',
+    fg: '#1C1917',
+    activeBg: '#F59E0B',
+    activeFg: '#1C1917',
+  },
+  dark: {
+    bg: 'rgba(245, 158, 11, 0.30)',
+    fg: '#F5F5F5',
+    activeBg: '#FBBF24',
+    activeFg: '#1C1917',
+  },
+}
+
+/** Fixed brand colors for the DeepSeek whale identity independent of user theme accent. */
+export const BRAND_COLORS: Readonly<Record<ColorScheme, { readonly fg: string; readonly soft: string }>> = {
+  light: { fg: '#3B5AFE', soft: '#EEF2FF' },
+  dark: { fg: '#799BFF', soft: '#161F42' },
+}
+
+/** Independent categorical chart series palettes per scheme (>= 3:1 on card/background). */
+export const CHART_SERIES_PALETTES: Readonly<Record<ColorScheme, readonly string[]>> = {
+  light: ['#2563EB', '#15803D', '#C27803', '#7C3AED', '#DB2777', '#0E7490', '#EA580C', '#475569'],
+  dark: ['#60A5FA', '#4ADE80', '#FBBF24', '#A78BFA', '#F472B6', '#2DD4BF', '#FB923C', '#94A3B8'],
+}
+
+export function chartSeriesPalette(scheme: ColorScheme): readonly string[] {
+  return CHART_SERIES_PALETTES[scheme]
+}
+
+/** Independent 5-step sequential green heatmap scale per scheme (0..4). */
+export const ACTIVITY_HEATMAP_SCALES: Readonly<
+  Record<ColorScheme, readonly [string, string, string, string, string]>
+> = {
+  light: ['#EBEDF0', '#9BE9A8', '#40C463', '#30A14E', '#216E39'],
+  dark: ['#2B2E33', '#0E4429', '#006D32', '#26A641', '#39D353'],
+}
+
+export function activityHeatmapScale(
+  scheme: ColorScheme,
+): readonly [string, string, string, string, string] {
+  return ACTIVITY_HEATMAP_SCALES[scheme]
+}
+
 /** Accent ids that older builds persisted; each maps to the palette that replaced it. */
 export const LEGACY_ACCENT_ALIASES: Readonly<Record<string, ThemePaletteId>> = {
   deepseek: 'paper',
@@ -281,6 +539,8 @@ export const LEGACY_ACCENT_ALIASES: Readonly<Record<string, ThemePaletteId>> = {
   amber: 'amber',
   stone: 'paper',
   graphite: 'paper',
+  slate: 'paper',
+  coral: 'crimson',
 }
 
 export function isThemePaletteId(value: unknown): value is ThemePaletteId {
@@ -293,6 +553,10 @@ export function parseThemePaletteId(value: unknown): ThemePaletteId | undefined 
     return LEGACY_ACCENT_ALIASES[value]
   }
   return undefined
+}
+
+export function resolveThemePaletteId(value: unknown): ThemePaletteId {
+  return parseThemePaletteId(value) ?? DEFAULT_THEME_PALETTE
 }
 
 function parseHexRgb(hex: string): [number, number, number] | undefined {
@@ -343,18 +607,18 @@ export const LIGHT_NEUTRAL_SURFACE = {
   card: '#FFFFFF',
   cardOpaque: '#FFFFFF',
   elevated: '#FFFFFF',
-  grouped: '#F7F7F8',
-  surfaceStrong: '#F4F4F5',
-  surfaceMuted: '#F5F5F7',
-  toolSurface: '#F6F6F8',
-  codeSurface: '#F7F7F8',
-  codeHeader: '#EEEEF0',
+  grouped: '#F7F7F7',
+  surfaceStrong: '#F3F3F3',
+  surfaceMuted: '#F3F3F3',
+  toolSurface: '#F7F7F7',
+  codeSurface: '#F7F7F7',
+  codeHeader: '#EBEBEB',
   ink: '#0D0D0D',
   muted: '#525252',
-  subtle: '#636366',
-  border: '#D4D4D8',
-  separator: '#E5E5EA',
-  disabled: '#8E8E93',
+  subtle: '#666666',
+  border: '#D4D4D4',
+  separator: '#E5E5E5',
+  disabled: '#8E8E8E',
   inverse: '#0D0D0D',
   onInverse: '#FFFFFF',
   white: '#FFFFFF',
@@ -365,25 +629,25 @@ export const LIGHT_NEUTRAL_SURFACE = {
 } as const
 
 export const DARK_NEUTRAL_SURFACE = {
-  // Near-black canvas plus a monotonically brightening surface ladder (see issue #735):
+  // Near-black canvas plus a monotonically brightening pure-neutral surface ladder (see issue #735):
   // background < grouped < codeSurface < card < toolSurface/codeHeader < surfaceMuted <
   // surfaceStrong < elevated. Pure black is avoided to prevent halation and layer collapse.
   background: '#121212',
   surface: '#1E1E1E',
   card: '#1E1E1E',
   cardOpaque: '#1E1E1E',
-  grouped: '#141416',
-  elevated: '#2A2D31',
-  surfaceStrong: '#282A2E',
-  surfaceMuted: '#24262A',
-  toolSurface: '#222428',
-  codeSurface: '#181A1E',
-  codeHeader: '#222428',
+  grouped: '#161616',
+  elevated: '#333333',
+  surfaceStrong: '#2D2D2D',
+  surfaceMuted: '#282828',
+  toolSurface: '#242424',
+  codeSurface: '#1A1A1A',
+  codeHeader: '#242424',
   ink: '#F5F5F5',
   muted: '#B4B4B4',
-  subtle: '#9A9A9A',
-  border: '#3A3A3C',
-  separator: '#2C2C2E',
+  subtle: '#9E9E9E',
+  border: '#3F3F3F',
+  separator: '#2E2E2E',
   disabled: '#737373',
   inverse: '#F5F5F5',
   onInverse: '#000000',
@@ -395,34 +659,76 @@ export const DARK_NEUTRAL_SURFACE = {
 } as const
 
 export interface PaletteHighlightTokens {
-  primary: string
-  primaryPressed: string
   primarySoft: string
+  primaryMuted: string
+  primary: string
+  primaryStrong: string
+  primaryPressed: string
   accent: string
   accentSoft: string
   onPrimary: string
   userBubble: string
+  progressDone: string
+  progressActive: string
 }
 
 export function paletteHighlightTokens(
   paletteId: ThemePaletteId,
   scheme: ColorScheme,
 ): PaletteHighlightTokens {
-  const scale = COLOR_PALETTES[paletteId].scale
+  const resolvedId = resolveThemePaletteId(paletteId)
+  const scale = COLOR_PALETTES[resolvedId].scale
+  if (resolvedId === 'paper') {
+    return scheme === 'dark'
+      ? {
+          primarySoft: scale[900],
+          primaryMuted: scale[800],
+          primary: scale[100],
+          primaryStrong: scale[50],
+          primaryPressed: scale[200],
+          progressDone: scale[50],
+          progressActive: scale[500],
+          accent: scale[50],
+          accentSoft: scale[800],
+          onPrimary: scale[900],
+          userBubble: scale[800],
+        }
+      : {
+          primarySoft: scale[50],
+          primaryMuted: scale[100],
+          primary: scale[900],
+          primaryStrong: scale[800],
+          primaryPressed: scale[800],
+          progressDone: scale[800],
+          progressActive: scale[500],
+          accent: scale[800],
+          accentSoft: scale[100],
+          onPrimary: '#FFFFFF',
+          userBubble: scale[100],
+        }
+  }
   return scheme === 'dark'
     ? {
-        primary: scale[400],
-        primaryPressed: scale[300],
         primarySoft: scale[900],
+        primaryMuted: scale[800],
+        primary: scale[400],
+        primaryStrong: scale[300],
+        primaryPressed: scale[300],
+        progressDone: scale[300],
+        progressActive: scale[500],
         accent: scale[300],
         accentSoft: scale[800],
         onPrimary: scale[900],
         userBubble: scale[800],
       }
     : {
-        primary: scale[600],
-        primaryPressed: scale[700],
         primarySoft: scale[50],
+        primaryMuted: scale[100],
+        primary: scale[600],
+        primaryStrong: scale[700],
+        primaryPressed: scale[700],
+        progressDone: scale[700],
+        progressActive: scale[500],
         accent: scale[700],
         accentSoft: scale[100],
         onPrimary: '#FFFFFF',
@@ -432,49 +738,48 @@ export function paletteHighlightTokens(
 
 /**
  * Builds the full page `ThemeColors` by pairing a near-black (dark) or white (light) neutral canvas and chrome
- * (`LIGHT_NEUTRAL_SURFACE` / `DARK_NEUTRAL_SURFACE`) with palette highlights & `userBubble`
- * derived from the selected 10-stop palette (`50..900`) and Sage / Amber / Crimson semantic
- * status tokens; memoized by `(paletteId, scheme)`.
+ * (`LIGHT_NEUTRAL_SURFACE` / `DARK_NEUTRAL_SURFACE`) with 4-tier palette highlights (`50/100/600/700` light,
+ * `900/800/400/300` dark, plus progress strong/`500` stops; high-contrast monochrome stops for `paper`) and independent semantic status / danger / brand tokens;
+ * memoized by resolved `(paletteId, scheme)`.
  */
 export function buildThemeFromPalette(
   paletteId: ThemePaletteId = DEFAULT_THEME_PALETTE,
   scheme: ColorScheme = 'light',
 ): ThemeColors {
-  const cacheKey = `${paletteId}:${scheme}`
+  const resolvedId = resolveThemePaletteId(paletteId)
+  const cacheKey = `${resolvedId}:${scheme}`
   const cached = builtThemeCache.get(cacheKey)
   if (cached !== undefined) return cached
 
-  const sage = COLOR_PALETTES.sage.scale
-  const amber = COLOR_PALETTES.amber.scale
-  const crimson = COLOR_PALETTES.crimson.scale
+  const successTokens = SEMANTIC_SUCCESS_TOKENS[scheme]
+  const warningTokens = SEMANTIC_WARNING_TOKENS[scheme]
+  const dangerTokens = SEMANTIC_DANGER_TOKENS[scheme]
+  const searchTokens = SEARCH_HIGHLIGHT_TOKENS[scheme]
+  const brandTokens = BRAND_COLORS[scheme]
   const neutral = scheme === 'dark' ? DARK_NEUTRAL_SURFACE : LIGHT_NEUTRAL_SURFACE
-  const highlight = paletteHighlightTokens(paletteId, scheme)
+  const highlight = paletteHighlightTokens(resolvedId, scheme)
 
-  const semantic = scheme === 'dark'
-    ? {
-        onlineDot: STATUS_GREEN,
-        success: STATUS_GREEN,
-        successSoft: sage[900],
-        onSuccess: sage[900],
-        warning: amber[400],
-        warningSoft: amber[900],
-        onWarning: amber[900],
-        danger: crimson[400],
-        dangerSoft: crimson[900],
-        onDanger: crimson[900],
-      }
-    : {
-        onlineDot: STATUS_GREEN,
-        success: STATUS_GREEN_STRONG,
-        successSoft: sage[50],
-        onSuccess: '#FFFFFF',
-        warning: amber[700],
-        warningSoft: amber[50],
-        onWarning: '#FFFFFF',
-        danger: crimson[700],
-        dangerSoft: crimson[50],
-        onDanger: '#FFFFFF',
-      }
+  const semantic = {
+    onlineDot: successTokens.onlineDot,
+    brand: brandTokens.fg,
+    brandSoft: brandTokens.soft,
+    success: successTokens.success,
+    successSoft: successTokens.successSoft,
+    successBorder: successTokens.successBorder,
+    onSuccess: successTokens.onSuccess,
+    warning: warningTokens.warning,
+    warningSoft: warningTokens.warningSoft,
+    warningBorder: warningTokens.warningBorder,
+    onWarning: warningTokens.onWarning,
+    danger: dangerTokens.danger,
+    dangerSoft: dangerTokens.dangerSoft,
+    dangerBorder: dangerTokens.dangerBorder,
+    onDanger: dangerTokens.onDanger,
+    searchMatchBg: searchTokens.bg,
+    searchMatchFg: searchTokens.fg,
+    searchMatchActiveBg: searchTokens.activeBg,
+    searchMatchActiveFg: searchTokens.activeFg,
+  }
 
   const built: ThemeColors = {
     ...neutral,
@@ -507,13 +812,80 @@ export function getUserBubblePalettes(colors: ThemeColors): UserBubblePalettes {
   const cached = userBubblePaletteCache.get(colors)
   if (cached !== undefined) return cached
   const solidText = colors.onPrimary ?? colors.white
+  const solidTextDark = isDarkHex(solidText)
+  // Shift overlays away from `solidText` (lighten on light fills with dark ink; darken on saturated fills with white ink).
+  const solidChipBg = solidTextDark ? hexToRgba('#FFFFFF', 0.28) : hexToRgba('#000000', 0.22)
+  const solidQuoteBg = solidTextDark ? hexToRgba('#FFFFFF', 0.20) : hexToRgba('#000000', 0.16)
+  const solidBorder = hexToRgba(solidText, 0.36)
+
+  const invText = colors.onInverse
+  const invTextDark = isDarkHex(invText)
+  // Inverse bubbles sit on near-black or near-white, so overlays shift inward for surface separation.
+  const invChipBg = invTextDark ? hexToRgba('#000000', 0.08) : hexToRgba('#FFFFFF', 0.14)
+  const invQuoteBg = invTextDark ? hexToRgba('#000000', 0.06) : hexToRgba('#FFFFFF', 0.10)
+  const invBorder = hexToRgba(invText, 0.32)
+  const bubbleSearch = invTextDark ? SEARCH_HIGHLIGHT_TOKENS.light : SEARCH_HIGHLIGHT_TOKENS.dark
+
   const softSurfaceStrong = isDarkHex(colors.background)
     ? hexToRgba(colors.shadow, 0.28)
     : hexToRgba(colors.ink, 0.08)
   const palettes: UserBubblePalettes = {
-    bubble: { ...colors, ink: colors.onInverse, muted: colors.onInverse, subtle: colors.onInverse, surfaceStrong: colors.inverse },
-    solid: { ...colors, ink: solidText, muted: solidText, subtle: solidText, primary: solidText, surfaceStrong: hexToRgba(solidText, 0.14) },
-    soft: { ...colors, primary: colors.accent, surfaceStrong: softSurfaceStrong },
+    bubble: {
+      ...colors,
+      ink: invText,
+      muted: invText,
+      subtle: invText,
+      primary: invText,
+      primaryStrong: invText,
+      accent: invText,
+      onPrimary: colors.inverse,
+      primarySoft: invChipBg,
+      surfaceStrong: invChipBg,
+      toolSurface: invQuoteBg,
+      border: invBorder,
+      separator: invBorder,
+      warning: invText,
+      warningSoft: invQuoteBg,
+      onWarning: colors.inverse,
+      success: invText,
+      successSoft: invQuoteBg,
+      onSuccess: colors.inverse,
+      searchMatchBg: bubbleSearch.bg,
+      searchMatchFg: bubbleSearch.fg,
+      searchMatchActiveBg: bubbleSearch.activeBg,
+      searchMatchActiveFg: bubbleSearch.activeFg,
+    },
+    solid: {
+      ...colors,
+      ink: solidText,
+      muted: solidText,
+      subtle: solidText,
+      primary: solidText,
+      primaryStrong: solidText,
+      accent: solidText,
+      onPrimary: colors.primary,
+      primarySoft: solidChipBg,
+      surfaceStrong: solidChipBg,
+      toolSurface: solidQuoteBg,
+      border: solidBorder,
+      separator: solidBorder,
+      warning: solidText,
+      warningSoft: solidQuoteBg,
+      onWarning: colors.primary,
+      success: solidText,
+      successSoft: solidQuoteBg,
+      onSuccess: colors.primary,
+      searchMatchBg: solidTextDark ? '#78350F' : '#FDE047',
+      searchMatchFg: solidTextDark ? '#FFFFFF' : '#1C1917',
+      searchMatchActiveBg: solidTextDark ? '#1C1917' : '#FFFFFF',
+      searchMatchActiveFg: solidTextDark ? '#FFFFFF' : '#1C1917',
+    },
+    soft: {
+      ...colors,
+      primary: colors.primaryStrong ?? colors.accent,
+      primarySoft: softSurfaceStrong,
+      surfaceStrong: softSurfaceStrong,
+    },
   }
   userBubblePaletteCache.set(colors, palettes)
   return palettes
@@ -564,7 +936,7 @@ export function normalizeChatAppearance(raw: unknown): ChatAppearance {
 }
 
 export function resolveThemeColors(scheme: ColorScheme, accent: ChatAccentPreset = DEFAULT_THEME_PALETTE): ThemeColors {
-  const paletteId = parseThemePaletteId(accent) ?? DEFAULT_THEME_PALETTE
+  const paletteId = resolveThemePaletteId(accent)
   if (paletteId === DEFAULT_THEME_PALETTE) return colorsForScheme(scheme)
   return buildThemeFromPalette(paletteId, scheme)
 }
