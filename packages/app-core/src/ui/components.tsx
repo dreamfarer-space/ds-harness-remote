@@ -22,6 +22,7 @@ import { useTheme, type ThemeColors } from './theme-context'
 import { useThemedStyles } from './use-themed-styles'
 import { resolveTopInset } from './responsive'
 import { strings as zhCN } from '../locales/i18n'
+import { AnimatedEllipsisLabel } from './animated-ellipsis'
 
 export function Screen({ children, scroll = true, refreshing = false, onRefresh, scrollRef, fill = false }: {
   children: ReactNode
@@ -422,17 +423,20 @@ export function IconButton({ label, icon: Icon, onPress, disabled = false, tint,
   )
 }
 
-export function Button({ label, onPress, icon: Icon, variant = 'primary', loading = false, disabled = false }: {
+export function Button({ label, onPress, icon: Icon, variant = 'primary', loading = false, loadingLabel, disabled = false }: {
   label: string
   onPress: () => void
   icon?: LucideIcon
   variant?: 'primary' | 'secondary' | 'tinted' | 'danger' | 'quiet' | 'inverse'
   loading?: boolean
+  /** Show this label with animated dots in place of the spinner. */
+  loadingLabel?: string
   disabled?: boolean
 }) {
   const { colors } = useTheme()
   const styles = useThemedStyles(createStyles)
   const isDisabled = disabled || loading
+  const showLoadingLabel = loading && !!loadingLabel
   const variantStyle = {
     primary: styles.buttonPrimary,
     secondary: styles.buttonSecondary,
@@ -444,12 +448,12 @@ export function Button({ label, onPress, icon: Icon, variant = 'primary', loadin
   const foregroundColor =
     variant === 'inverse' ? colors.onInverse
       : variant === 'primary' ? (colors.onPrimary ?? colors.white)
-        : variant === 'danger' ? (colors.onDanger ?? colors.white)
+        : variant === 'danger' ? colors.danger
           : variant === 'tinted' ? colors.primary : colors.ink
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={label}
+      accessibilityLabel={showLoadingLabel ? loadingLabel : label}
       accessibilityState={{ disabled: isDisabled, busy: loading }}
       disabled={isDisabled}
       onPress={onPress}
@@ -457,13 +461,20 @@ export function Button({ label, onPress, icon: Icon, variant = 'primary', loadin
         styles.button,
         variantStyle,
         pressed && !isDisabled && styles.buttonPressed,
-        isDisabled && styles.disabled,
+        isDisabled && !showLoadingLabel && styles.disabled,
       ]}
     >
-      {loading
+      {loading && !showLoadingLabel
         ? <ActivityIndicator size="small" color={foregroundColor} />
-        : Icon !== undefined && <Icon size={19} color={foregroundColor} />}
-      <Text style={[styles.buttonText, { color: foregroundColor }]}>{label}</Text>
+        : Icon !== undefined && <Icon size={19} color={showLoadingLabel ? 'transparent' : foregroundColor} />}
+      <Text style={[styles.buttonText, { color: foregroundColor }, showLoadingLabel && styles.hiddenLabel]}>{label}</Text>
+      {showLoadingLabel && (
+        <View style={styles.loadingLabel}>
+          <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.buttonText, { color: foregroundColor }]}>
+            <AnimatedEllipsisLabel label={loadingLabel} />
+          </Text>
+        </View>
+      )}
     </Pressable>
   )
 }
@@ -737,11 +748,13 @@ function createStyles(colors: ThemeColors) {
     buttonPrimary: { backgroundColor: colors.primary },
     buttonTinted: { backgroundColor: colors.primarySoft },
     buttonSecondary: { backgroundColor: colors.surfaceStrong },
-    buttonDanger: { backgroundColor: colors.danger },
+    buttonDanger: { backgroundColor: colors.dangerSoft, borderWidth: 1, borderColor: colors.dangerBorder ?? hexToRgba(colors.danger, 0.65) },
     buttonQuiet: { backgroundColor: 'transparent' },
     buttonInverse: { backgroundColor: colors.inverse },
     buttonPressed: { opacity: 0.82 },
     buttonText: { ...type.bodyStrong, color: colors.ink },
+    hiddenLabel: { opacity: 0 },
+    loadingLabel: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.sm },
     buttonTextOnColor: { color: colors.white },
     disabled: { opacity: 0.52 },
     field: { gap: 7 },
@@ -760,7 +773,7 @@ function createStyles(colors: ThemeColors) {
       paddingVertical: spacing.sm,
       backgroundColor: colors.dangerSoft,
       borderWidth: StyleSheet.hairlineWidth,
-      borderColor: `${colors.danger}33`,
+      borderColor: colors.dangerBorder ?? colors.danger,
     },
     errorBannerInline: {
       flexDirection: 'row',
@@ -806,7 +819,7 @@ function createStyles(colors: ThemeColors) {
     errorRetryButton: {
       backgroundColor: colors.surface,
       borderWidth: StyleSheet.hairlineWidth,
-      borderColor: `${colors.danger}44`,
+      borderColor: colors.dangerBorder ?? colors.danger,
     },
     errorDismissButton: {
       paddingHorizontal: spacing.sm,

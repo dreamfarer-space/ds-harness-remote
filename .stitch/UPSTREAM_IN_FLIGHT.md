@@ -20,16 +20,19 @@
 | `fixtures/pbt-traceability.json` | #862 |
 | `package.json` | #862 |
 | `packages/app-core/src/lib` | #858 |
-| `packages/app-core/src/screens` | #858 |
+| `packages/app-core/src/screens` | #957, #858 |
 | `packages/app-core/src/services` | #858, #856 |
 | `packages/app-core/src/state` | #858 |
+| `packages/app-core/src/ui` | #957 |
 | `packages/client-core/src` | #861, #856 |
 | `packages/crypto/src` | #857 |
-| `packages/plugin` | #862 |
-| `packages/plugin/src` | #861, #859, #856, #776 |
+| `packages/plugin` | #990, #862 |
+| `packages/plugin/src` | #995, #990, #861, #859, #856, #776 |
 | `packages/plugin/src/acp` | #859 |
-| `packages/plugin/src/client` | #861 |
+| `packages/plugin/src/client` | #990, #861 |
 | `packages/protocol/src` | #857 |
+| `packages/tui` | #862 |
+| `packages/tui-plugin` | #862 |
 | `packages/webrtc/src` | #857, #856 |
 | `scripts/check-pbt-traceability.mjs` | #862 |
 | `scripts/check-repository-contracts.d.mts` | #862 |
@@ -38,11 +41,23 @@
 | `scripts/pbt.d.mts` | #862 |
 | `scripts/pbt.mjs` | #862 |
 
-## Active Upstream Open PRs (8)
+## Active Upstream Open PRs (11)
+
+### #995: fix(webrtc): keep the Hyper-V external switch as a physical LAN uplink
+- Author: `@gongfpp` | Branch: `fix/993-vethernet-bridge`
+- Touched files: `packages/plugin/src/native-rtc-helper.ts`, `packages/plugin/src/werift-rtc.ts`, `packages/plugin/tests/werift-rtc.test.ts`
+
+### #990: fix(plugin): 对齐远程工作台登录、配对与主机目录选择界面
+- Author: `@hairyfbot` | Branch: `dsh/rework-remote-workbench-ui`
+- Touched files: `packages/plugin/package.json`, `packages/plugin/scripts/build-bundles.mjs`, `packages/plugin/src/client-locale.ts`, `packages/plugin/src/client/login.ts`, `packages/plugin/src/client/pairing.ts`, `packages/plugin/src/client/settings.ts`, `packages/plugin/src/client/shell.ts`, `packages/plugin/src/client/workspaces.ts`
+
+### #957: style(app-core): unify hairline borders, continuous corners, and inline elevation
+- Author: `@dreamfarer-space` | Branch: `upstream/unify-borders-corners-elevation`
+- Touched files: `packages/app-core/src/screens/chat-appearance-screen.tsx`, `packages/app-core/src/screens/chat/styles.ts`, `packages/app-core/src/ui/code-block.tsx`, `packages/app-core/src/ui/components.tsx`, `packages/app-core/src/ui/file-card.tsx`, `packages/app-core/src/ui/platform-style.ts`, `packages/app-core/src/ui/quote-preview.tsx`, `packages/app-core/src/ui/review-card.tsx`
 
 ### #862: test: 增加 PBT 家族与形式化状态机验证
 - Author: `@Aa728848` | Branch: `test/pbt-formal-infra`
-- Touched files: `README.ja.md`, `README.md`, `README.zh.md`, `apps/browser/tests/browser.pbt.test.ts`, `apps/harmony/tests/harmony.pbt.test.ts`, `apps/server/tests/server.pbt.test.ts`, `docs/CHANGELOG.md`, `docs/TODO.md`, `docs/compatibility.md`, `docs/compatibility.zh.md`, `fixtures/pbt-traceability.json`, `package.json`, `packages/app-core/tests/app-core.pbt.test.ts`, `packages/client-core/tests/client-core.pbt.test.ts`, `packages/crypto/tests/crypto.pbt.test.ts`, _(+14 more)_
+- Touched files: `README.ja.md`, `README.md`, `README.zh.md`, `apps/browser/tests/browser.pbt.test.ts`, `apps/harmony/tests/harmony.pbt.test.ts`, `apps/server/tests/server.pbt.test.ts`, `docs/CHANGELOG.md`, `docs/TODO.md`, `docs/compatibility.md`, `docs/compatibility.zh.md`, `fixtures/pbt-traceability.json`, `package.json`, `packages/app-core/tests/app-core.pbt.test.ts`, `packages/client-core/tests/client-core.pbt.test.ts`, `packages/crypto/tests/crypto.pbt.test.ts`, _(+18 more)_
 
 ### #861: refactor(client): 复用分块传输循环与客户端 UI 辅助
 - Author: `@Aa728848` | Branch: `refactor/client-transfer-ui`
@@ -72,7 +87,7 @@
 - Author: `@sailtrack410` | Branch: `fix/issue-587`
 - Touched files: `packages/plugin/src/remote-session-tools.ts`, `packages/plugin/src/remote-tools.ts`, `packages/plugin/tests/remote-session-tools.test.ts`
 
-## Hot-Zone Source Files (57)
+## Hot-Zone Source Files (74)
 
 - `apps/server/src/gateway.ts` (#856)
 - `apps/server/src/server.ts` (#856)
@@ -80,11 +95,19 @@
 - `fixtures/pbt-traceability.json` (#862)
 - `package.json` (#862)
 - `packages/app-core/src/lib/workspace-tree.ts` (#858)
+- `packages/app-core/src/screens/chat-appearance-screen.tsx` (#957)
 - `packages/app-core/src/screens/chat/chat-search.ts` (#858)
+- `packages/app-core/src/screens/chat/styles.ts` (#957)
 - `packages/app-core/src/services/cursor.ts` (#858)
 - `packages/app-core/src/services/native-chacha-poly.ts` (#856)
 - `packages/app-core/src/state/event-reducer.ts` (#858)
 - `packages/app-core/src/state/session-runtime.ts` (#858)
+- `packages/app-core/src/ui/code-block.tsx` (#957)
+- `packages/app-core/src/ui/components.tsx` (#957)
+- `packages/app-core/src/ui/file-card.tsx` (#957)
+- `packages/app-core/src/ui/platform-style.ts` (#957)
+- `packages/app-core/src/ui/quote-preview.tsx` (#957)
+- `packages/app-core/src/ui/review-card.tsx` (#957)
 - `packages/client-core/src/acp-client.ts` (#861)
 - `packages/client-core/src/chunked-transfer.ts` (#861)
 - `packages/client-core/src/codex-client.ts` (#861)
@@ -92,7 +115,8 @@
 - `packages/crypto/src/index.ts` (#857)
 - `packages/crypto/src/node-chacha-poly.ts` (#857)
 - `packages/crypto/src/noise.ts` (#857)
-- `packages/plugin/package.json` (#862)
+- `packages/plugin/package.json` (#990, #862)
+- `packages/plugin/scripts/build-bundles.mjs` (#990)
 - `packages/plugin/src/acp/adapters/antigravity-process.ts` (#859)
 - `packages/plugin/src/acp/adapters/antigravity/transcript-watcher.ts` (#859)
 - `packages/plugin/src/acp/adapters/claude-process.ts` (#859)
@@ -100,13 +124,18 @@
 - `packages/plugin/src/acp/adapters/isolated-process.ts` (#859)
 - `packages/plugin/src/acp/adapters/opencode-process.ts` (#859)
 - `packages/plugin/src/acp/adapters/stdio-jsonrpc.ts` (#859)
+- `packages/plugin/src/client-locale.ts` (#990)
+- `packages/plugin/src/client/login.ts` (#990)
 - `packages/plugin/src/client/oauth-qr.ts` (#861)
-- `packages/plugin/src/client/settings.ts` (#861)
-- `packages/plugin/src/client/workspaces.ts` (#861)
+- `packages/plugin/src/client/pairing.ts` (#990)
+- `packages/plugin/src/client/settings.ts` (#990, #861)
+- `packages/plugin/src/client/shell.ts` (#990)
+- `packages/plugin/src/client/workspaces.ts` (#990, #861)
 - `packages/plugin/src/control-route.ts` (#856)
 - `packages/plugin/src/harness-remote-bridge.ts` (#856)
 - `packages/plugin/src/host-pairing.ts` (#856)
 - `packages/plugin/src/loopback-host.ts` (#856)
+- `packages/plugin/src/native-rtc-helper.ts` (#995)
 - `packages/plugin/src/remote-directory-browser.ts` (#856)
 - `packages/plugin/src/remote-file-download.ts` (#856)
 - `packages/plugin/src/remote-session-tools.ts` (#776)
@@ -114,6 +143,7 @@
 - `packages/plugin/src/server-connection.ts` (#856)
 - `packages/plugin/src/server-credentials.ts` (#856)
 - `packages/plugin/src/virtual-peer-transfer.ts` (#861)
+- `packages/plugin/src/werift-rtc.ts` (#995)
 - `packages/plugin/src/workspace-git.ts` (#859)
 - `packages/plugin/src/workspace-path-guard.ts` (#856)
 - `packages/plugin/src/workspace-turn-diff.ts` (#859)
@@ -121,6 +151,8 @@
 - `packages/protocol/src/base64.ts` (#857)
 - `packages/protocol/src/index.ts` (#857)
 - `packages/protocol/src/wire-json.ts` (#857)
+- `packages/tui-plugin/package.json` (#862)
+- `packages/tui/package.json` (#862)
 - `packages/webrtc/src/adaptive-transport.ts` (#856)
 - `packages/webrtc/src/control-lease.ts` (#856)
 - `packages/webrtc/src/rtc-chunking.ts` (#857)
@@ -134,33 +166,33 @@
 
 ## Recent Open Upstream Issues (Top 30)
 
-- #949: [Bug]: 移动端（Android / iOS）在使用 Codex 或 ACP 后端时，AI 回复中的图片无法显示 [area: host, area: plugins, area: ui, bug, platform: android, platform: ios]
-- #945: [Feature]: 建立移动端 UX 设计规范：DESIGN.md 单一事实源 + token 导出 + 渐进式门禁 [accessibility, area: ui, documentation, enhancement, platform: android, platform: ios]
+- #996: [性能]: Host 与 React Native 客户端高频热路径排查（按触发频率排序） [area: connection, area: host, area: plugins, area: ui, enhancement, performance, platform: android, platform: ios]
+- #993: [Bug]: Windows vEthernet (External Switch) 被 ^veth 正则过滤导致同局域网无法直连 [area: connection, area: host, bug, compatibility]
+- #989: [Bug]: DSH 桌面本地模式下每次 DS Bot 请求都触发 /__remote/lan-status 404，控制台持续刷屏 [area: host, area: plugins, bug]
+- #980: [Bug]: 远程工作台 UI 全面排查与修复：统一各页面的视觉层级、布局与交互反馈 [area: host, area: plugins, area: ui, bug]
+- #979: [Feature] 建议将 Remote 移到侧栏底部用户按钮右侧，避免撑大「返回 DS Bot」按钮 [area: host, area: plugins, area: ui, compatibility, enhancement]
+- #977: [Feature]: 安卓震动反馈 [area: ui, enhancement, platform: android]
+- #965: ICE 配置获取失败时会静默兜底到 stun.l.google.com（国内不可达），而不是明确失败 [area: connection, area: host, bug, compatibility, enhancement, status: upstream]
+- #960: [Bug]: 0.6.11 在 DSH 0.3.0-rc.1 上桌面侧边栏无入口——客户端注册的 sidebar.footer 槽位不存在 [area: host, area: plugins, area: ui, bug, compatibility, status: needs-info]
+- #956: [Feature]: RN 活动坞显示 AGY 和 Codex 的结构化待办，重开会话时恢复 AGY、Kimi 清单 [area: plugins, area: ui, enhancement, platform: android, platform: ios]
 - #937: Mobile client loops on 'rpc call close': 5s health probe kills a carrier that still delivers, and the relay-downgrade memory never applies on Wi-Fi [area: connection, bug, platform: android, platform: ios]
 - #873: [Bug]: ACP 与 AGY (Antigravity) 在移动端 App 使用体验现状问题梳理 [area: host, area: plugins, area: ui, bug, platform: android, platform: ios]
 - #871: [Bug]: HarmonyOS PC (HMFS)：凭据锁硬链接被 EPERM 拒绝、私钥 0600 校验无法满足，Remote 无法初始化 [area: host, bug, compatibility]
 - #865: [Feature]: @dsh-remote/webrtc这个包能发布出来吗 [area: connection, enhancement]
 - #864: [Bug] 崩溃/断电后凭据文件被零填充：atomicWritePrivate 在 rename 前缺少 fsync [area: host, bug]
 - #850: [Feature]: 为 remote_* 工具补充模型选择能力（remote_list_models / remote_select_model） [area: host, area: plugins, enhancement]
-- #836: [Bug] 仅能经 HTTP 代理出网的 Linux / 容器环境：Host 控制连接（ws）不使用 HTTPS_PROXY，设备永久离线（0.6.9） [area: connection, area: host, bug, compatibility]
 - #832: [Bug] 移动端 ask_user_question 卡片：「提交回答」很难点中——待答卡片被挤进 400pt 嵌套滚动区 [area: ui, bug, platform: android, platform: ios]
-- #831: bundle-in-use 使已启用 bundle 的更新必然失败：remove 被拒、错误不可操作、无诊断 [area: host, area: plugins, bug, compatibility, status: upstream]
 - #830: [Bug]: remote_* 工具无法操作 Codex 工作区：backend=codex 被输入校验拒绝（Invalid input），与 remote_list_workspaces 的返回矛盾 [area: host, area: plugins, bug, compatibility]
 - #829: [Bug]: Windows 上 Store（MSIX）安装的 Codex 探测不到，Codex 域一直 CODEX_BINARY_UNAVAILABLE [area: host, area: plugins, bug, compatibility]
 - #827: [Bug]: [Android][0.6.9] 拍照返回后提示重新连接，刚拍的照片从输入框丢失（主机侧观测到 7 次 CONNECTION_REPLACED） [area: connection, area: ui, bug, compatibility, platform: android]
 - #826: [Bug][v0.6.9] Host↔Server 控制连接心跳精确 3×25s 超时（silentMs 75014~75019），credential_refresh 重试把恢复拖到 196 秒 [area: connection, area: host, bug, performance]
 - #812: [Bug]: Windows 局域网(LAN)传输断开后不会自动重连，必须手动点击 [area: connection, area: host, bug, compatibility, status: upstream]
-- #789: [Proposal] 评估将 Pi 后端指向 @openma/pi-acp（进程内 SDK、fork/delegation、完整历史回放）——邀请讨论 [area: host, area: plugins, compatibility, enhancement]
-- #783: [Feature]: Web 端可配置 Enter 发送 / Shift+Enter 换行，并增加 Enter 换行、Ctrl+Enter 换行等选项 [area: ui, enhancement, platform: web]
-- #782: [Feature]: Web 端应显示当前会话运行模式（PTC / 标准等），避免 MCP 上下文占用失控 [area: ui, enhancement, platform: web]
-- #781: [Feature]: 是否考虑引入跨端模型借出 / 借用功能（已在我自己的fork上实现） [area: connection, area: host, area: plugins, enhancement]
 - #769: [Feature]: 远程通信与 Relay 传输系统性优化建议（会话分页增量、优先级队列、二进制压缩协议与多网卡直连治理） [area: connection, area: host, area: server, compatibility, enhancement, performance, platform: android, platform: ios, platform: web]
 - #746: Hosted installer fails with user-managed Node and mixed pnpm stores [area: host, area: server, bug, compatibility, documentation]
 - #739: [Bug]: 事件序列模型失效 [area: connection, area: host, area: ui, bug, compatibility, platform: android]
-- #736: [Bug][Android] 回复中的段落/列表项无法跨块选择，只能一段一段复制（RN 选区绑定单个 Text；电脑端正常） [area: ui, bug, enhancement, platform: android, platform: ios]
 - #698: [Bug][Android] 切后台/息屏即断：WebRTC 数据通道被系统冻结，主机侧确认为对端主动关闭（821 次全为 WebRTC data channel closed.） [area: connection, bug, platform: android, status: needs-info]
+- #676: feat: 支持从远程客户端创建 git worktree 会话（避免同 workspace 并发改文件） [area: host, area: plugins, enhancement, platform: android, platform: web]
 - #666: [Bug]: DSH Go移动端扫码授权失败 [area: connection, area: host, bug, compatibility, platform: android, status: needs-info]
-- #587: [Bug] Host-side session/message & session/list RPC loses target fields → zod error, while session/read with identical target works [area: host, bug]
-- #186: [Proposal] 建立 ds-harness-remote 自有的 Remote Plugin 体系 [area: host, area: plugins, area: ui, enhancement, platform: android, platform: web]
-- #119: DS Harness Remote 内测群招募 / Beta Testing Group [announcement]
+- #632: [Bug]: P2P 会话存活恰好 300.4 秒后被断开，命中 WEBRTC_LEASE_MS=3e5，connection.lease.ack 续租未生效 [area: connection, area: host, bug]
+- #546: [Bug]: HarmonyOS 真机连接必现断开：Host 在 WebRTC selected-path 探测未完成时拒绝回包并掐断整条隧道 [area: connection, bug, platform: harmony]
 - #20: iOS 版本内测招募 / iOS Beta Testing [announcement, platform: ios]

@@ -26,6 +26,7 @@ import {
 import { Alert } from '../ui/alert'
 import { shouldConfirmSwipeRightOpen, shouldStartSwipeRightToOpen } from '../lib/gesture-swipe-rules'
 import { formatHandoffPayload, type PendingHandoffDraft } from '../lib/handoff-context'
+import { codexParentSession } from '../services/codex-subagents'
 import { isSubagentSession } from '../lib/session-kind'
 import { applyChangeQuoteDraft, type DiffReviewComment } from '../lib/unified-diff'
 import type { WorkspaceGitTurnSummary } from '@ds-harness-remote/protocol'
@@ -161,6 +162,7 @@ import { FileViewerModal } from './workspace-file-viewer'
 
 import { browseKey, browseScope, updateBrowseEntry, useBrowseMemory } from '../services/browse-memory'
 import { formatQuoteText, QuotePreview } from '../ui/quote-preview'
+import { TextSelectionAskAgentContext } from '../ui/selectable-text'
 const EMPTY_QUOTES: string[] = []
 const EMPTY_IMAGES: PromptImage[] = []
 const EMPTY_CHAT_ITEMS: ChatItem[] = []
@@ -979,35 +981,39 @@ const ChatConversationPane = memo(function ChatConversationPane({
       if (closeMentionRef.current === closeMention) closeMentionRef.current = undefined
     }
   }, [closeMentionRef, closeMention])
-  const lastQuoteCountRef = useRef(quotes.length)
+  const lastQuoteStateRef = useRef({ key: memoryKey, count: quotes.length })
   useEffect(() => {
-    if (quotes.length > lastQuoteCountRef.current) {
-      composerInputRef.current?.focus()
+    const previous = lastQuoteStateRef.current
+    lastQuoteStateRef.current = { key: memoryKey, count: quotes.length }
+    if (previous.key === memoryKey && quotes.length > previous.count) {
+      const frame = requestAnimationFrame(() => composerInputRef.current?.focus())
+      return () => cancelAnimationFrame(frame)
     }
-    lastQuoteCountRef.current = quotes.length
-  }, [quotes.length, composerInputRef])
+    return undefined
+  }, [memoryKey, quotes.length, composerInputRef])
 
+  const acpReadOnlyRef = useRef(acpReadOnly)
+  acpReadOnlyRef.current = acpReadOnly
   useEffect(() => {
+    if (Platform.OS !== 'android') return
+    const applyProcessText = (text: string | null | undefined) => {
+      if (acpReadOnlyRef.current || !text) return
+      const trimmed = text.trim()
+      if (trimmed.length === 0) return
+      setTrajectory(false)
+      setSearchOpen(false)
+      setQuotes(current => [...current, trimmed])
+    }
     if (NativeModules.DshProcessText?.getInitialText) {
-      NativeModules.DshProcessText.getInitialText().then((text: string | null) => {
-        if (text && text.trim().length > 0) {
-          setQuotes(current => [...current, text.trim()])
-          composerInputRef.current?.focus()
-        }
-      }).catch(() => {})
+      NativeModules.DshProcessText.getInitialText().then(applyProcessText).catch(() => {})
     }
 
-    const sub = DeviceEventEmitter.addListener('onProcessText', (text: string) => {
-      if (text && text.trim().length > 0) {
-        setQuotes(current => [...current, text.trim()])
-        composerInputRef.current?.focus()
-      }
-    })
+    const sub = DeviceEventEmitter.addListener('onProcessText', applyProcessText)
 
     return () => {
       sub.remove()
     }
-  }, [setQuotes, composerInputRef])
+  }, [setQuotes])
   const [stagedFiles, setStagedFiles] = useState<StagedFile[]>([])
   const [uploadingFiles, setUploadingFiles] = useState(false)
   const [uploadProgress, setUploadProgress] = useState<UploadProgress>()
@@ -1393,6 +1399,14 @@ const ChatConversationPane = memo(function ChatConversationPane({
     setActiveMatchIndex(-1)
   }
 
+  const handleAskAgentSelection = useCallback((selectedText: string) => {
+    const trimmed = selectedText.trim()
+    if (trimmed.length === 0) return
+    setTrajectory(false)
+    setSearchOpen(false)
+    setQuotes(current => [...current, trimmed])
+  }, [setQuotes])
+
   const stepSearch = (direction: 'prev' | 'next') => {
     if (searchIndex === undefined || searchIndex.matches.length === 0) return
     const nextIdx = resolveNextSearchIndex(activeMatchIndex, searchIndex.matches.length, direction)
@@ -1486,9 +1500,11 @@ const ChatConversationPane = memo(function ChatConversationPane({
     if (!splitNav && drawerOpenRef.current) {
       return drawerBackRef.current?.() ?? false
     }
-    const parent = session !== undefined && isSubagentSession(session)
-      ? sessions.find(item => item.sessionId === session.parentSessionId)
-      : undefined
+    const parent = session?.backend === 'codex'
+      ? codexParentSession(session, sessions)
+      : session !== undefined && isSubagentSession(session)
+        ? sessions.find(item => item.sessionId === session.parentSessionId)
+        : undefined
     if (parent !== undefined) {
       Keyboard.dismiss()
       void openSession(parent)
@@ -2100,7 +2116,11 @@ const ChatConversationPane = memo(function ChatConversationPane({
   const supportsModeSelection = (session.backend ?? 'harness') === 'harness'
     || (session.backend !== 'codex' && agentPresetOptions !== undefined && agentPresetOptions.length > 0)
   const currentAgentPresetId = session.agentPreset ?? agentPresetOptions?.find(option => option.isDefault)?.id
+  const codexChild = session.backend === 'codex' && isSubagentSession(session)
   const currentWorkspace = workspaces.find(workspace => workspace.sessionIds.includes(session.sessionId))
+    ?? (codexChild ? workspaces.find(workspace => workspace.backend === 'codex'
+      && workspace.sessionIds.includes(session.parentSessionId)) : undefined)
+  const missingCodexWorkspace = session.backend === 'codex' && currentWorkspace === undefined
   const workspaceLabel = currentWorkspace?.title ?? strings.chat.workspaceNone
   const currentPresetRow = agentPresetOptions?.find(option => option.id === currentAgentPresetId)
   const modeLabel = currentAgentPresetId === undefined
@@ -2188,7 +2208,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
     }
     const now = Date.now()
     if (now - lastNewSessionTimeRef.current < 800) return
-    if (creatingSessionRef.current || newSessionPending || busy !== undefined) return
+    if (missingCodexWorkspace || creatingSessionRef.current || newSessionPending || busy !== undefined) return
 
     if (sessionBlank) {
       Keyboard.dismiss()
@@ -2202,7 +2222,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
     lastNewSessionTimeRef.current = now
     setNewSessionPending(true)
     try {
-      const created = await createSession(currentWorkspace?.workspaceId)
+      const created = await createSession(currentWorkspace?.workspaceId, session.backend)
       if (created) {
         const selected = useAppStore.getState().selectedSession
         if (selected !== undefined) {
@@ -2312,6 +2332,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
   }
 
   const sessionBackend = session.backend ?? 'harness'
+  const showBackArrow = trajectory || codexChild
   const canPinCurrentSession = !isSubagentSession(session)
     && (sessionBackend === 'harness' || isAcpManagedBackend(sessionBackend))
   const sessionPinned = canPinCurrentSession && pinnedSessionIds.includes(session.sessionId)
@@ -2434,7 +2455,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
                 onPress={() => setImages(current => current.filter((_, imageIndex) => imageIndex !== index))}
                 style={styles.removeImageButton}
               >
-                <X size={12} color={colors.white} />
+                <X size={12} color={colors.onInverse} />
               </Pressable>
             </View>
           ))}
@@ -2535,9 +2556,9 @@ const ChatConversationPane = memo(function ChatConversationPane({
           onSubtitlePress={sessionModels !== undefined ? () => { Keyboard.dismiss(); setMentionType(null); setModelPickerOpen(true) } : undefined}
           titleLines={1}
           titleAlign="between"
-          onBack={trajectory ? handleBack : (splitNav ? undefined : onOpenSessionsDrawer)}
-          backIcon={trajectory ? ArrowLeft : Menu}
-          backLabel={trajectory ? strings.common.back : strings.chat.openHostSessions}
+          onBack={showBackArrow ? handleBack : (splitNav ? undefined : onOpenSessionsDrawer)}
+          backIcon={showBackArrow ? ArrowLeft : Menu}
+          backLabel={showBackArrow ? strings.common.back : strings.chat.openHostSessions}
           action={<>
             {trajectory
               ? (
@@ -2555,7 +2576,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
                   icon={OfficialMenuIcons.newChat}
                   dense
                   onPress={() => void startNewSession()}
-                  disabled={(sessionBlank && !hasComposerContent) || newSessionPending || busy !== undefined}
+                  disabled={missingCodexWorkspace || (sessionBlank && !hasComposerContent) || newSessionPending || busy !== undefined}
                 />
               )}
             <IconButton
@@ -2602,6 +2623,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
       <TurnDiffProvider turns={currentSessionTurnDiffs} onOpenTurnDiff={hostWorkspaceGit && hostWorkspaceGitTurns && connected ? openTurnDiff : undefined}>
       <View style={styles.splitMain} {...swipeRightTouchProps}>
         {/* Messages scroll beneath the frosted header; the trajectory view keeps its own fixed search bar below it. */}
+        <TextSelectionAskAgentContext.Provider value={acpReadOnly ? undefined : handleAskAgentSelection}>
         <BlurHeaderFrame header={header} inset={trajectory}>{headerHeight => <ChatErrorBoundary resetKey={session.sessionId}><Animated.View style={[{ flex: 1 }, { opacity: trajectoryMotion, transform: [{ translateY: trajectoryMotion.interpolate({ inputRange: [0, 1], outputRange: [resolveMotion('fullscreen', reduceMotion).translate, 0] }) }] }]}>{trajectory ? <ChatTrajectory key={session.sessionId} items={messages} renderImages={images => <ChatImages images={images} />} hasMore={historyHasMore} loading={historyLoadingOlder} loadOlder={() => void loadOlderHistory()} renderItem={item => <ChatItemView item={item} compact={false} busyAction={busy} onApproval={respondApproval} onQuestion={respondQuestion} />} /> : <>
         <BlurTargetView ref={conversationGlassTarget} collapsable={false} style={{ flex: 1 }}>
         <>
@@ -2689,6 +2711,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
           </View>
         )}
       </>}</Animated.View></ChatErrorBoundary>}</BlurHeaderFrame>
+        </TextSelectionAskAgentContext.Provider>
 
 
       {mentionType !== null && (
