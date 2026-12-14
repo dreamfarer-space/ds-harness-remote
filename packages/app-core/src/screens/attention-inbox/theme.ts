@@ -8,7 +8,15 @@ import {
 import type { AttentionStatus } from '@ds-harness-remote/protocol'
 import { strings } from '../../locales/i18n'
 import type { HostAttentionOverview } from '../../state/attention-store'
-import { COLOR_PALETTES, hexToRgba, type ColorScheme, type ThemeColors } from '../../ui/theme'
+import {
+  SEMANTIC_DANGER_TOKENS,
+  SEMANTIC_INFO_TOKENS,
+  SEMANTIC_SUCCESS_TOKENS,
+  SEMANTIC_WARNING_TOKENS,
+  hexToRgba,
+  type ColorScheme,
+  type ThemeColors,
+} from '../../ui/theme'
 
 export interface AttentionToneTokens {
   fg: string
@@ -30,75 +38,41 @@ export function attentionSurfacePalette(
   colors: ThemeColors,
   scheme: ColorScheme = 'light',
 ): AttentionSurfacePalette {
-  const amber = COLOR_PALETTES.amber.scale
-  const sky = COLOR_PALETTES.sky.scale
-  const sage = COLOR_PALETTES.sage.scale
-  const crimson = COLOR_PALETTES.crimson.scale
+  const warning = SEMANTIC_WARNING_TOKENS[scheme]
+  const info = SEMANTIC_INFO_TOKENS[scheme]
+  const success = SEMANTIC_SUCCESS_TOKENS[scheme]
+  const danger = SEMANTIC_DANGER_TOKENS[scheme]
 
-  if (scheme === 'dark') {
-    return {
-      approval: {
-        fg: amber[300],
-        bg: amber[800],
-        border: amber[600],
-        dot: amber[400],
-      },
-      question: {
-        fg: sky[300],
-        bg: sky[800],
-        border: sky[600],
-        dot: sky[400],
-      },
-      running: {
-        fg: colors.muted,
-        bg: colors.surfaceStrong,
-        border: hexToRgba(colors.muted, 0.36),
-        dot: colors.muted,
-      },
-      completed: {
-        fg: sage[300],
-        bg: sage[800],
-        border: sage[600],
-        dot: sage[400],
-      },
-      failed: {
-        fg: crimson[300],
-        bg: crimson[800],
-        border: crimson[600],
-        dot: crimson[400],
-      },
-    }
-  }
   return {
     approval: {
-      fg: amber[700],
-      bg: amber[100],
-      border: amber[300],
-      dot: amber[600],
+      fg: warning.warning,
+      bg: warning.warningSoft,
+      border: warning.warningBorder,
+      dot: warning.dot,
     },
     question: {
-      fg: sky[700],
-      bg: sky[100],
-      border: sky[300],
-      dot: sky[600],
+      fg: info.fg,
+      bg: info.bg,
+      border: info.border,
+      dot: info.dot,
     },
     running: {
       fg: colors.muted,
       bg: colors.surfaceStrong,
-      border: colors.border,
+      border: scheme === 'dark' ? hexToRgba(colors.muted, 0.36) : colors.border,
       dot: colors.muted,
     },
     completed: {
-      fg: sage[700],
-      bg: sage[100],
-      border: sage[300],
-      dot: sage[600],
+      fg: success.success,
+      bg: success.successSoft,
+      border: success.successBorder,
+      dot: success.onlineDot,
     },
     failed: {
-      fg: crimson[700],
-      bg: crimson[100],
-      border: crimson[300],
-      dot: crimson[600],
+      fg: danger.inboxFg,
+      bg: danger.inboxBg,
+      border: danger.inboxBorder,
+      dot: danger.inboxDot,
     },
   }
 }

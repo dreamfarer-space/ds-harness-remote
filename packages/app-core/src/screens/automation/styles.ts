@@ -1,5 +1,5 @@
 import { StyleSheet } from 'react-native'
-import { floatingShadow, radius, spacing, type } from '../../ui/theme'
+import { floatingShadow, hexToRgba, radius, spacing, type } from '../../ui/theme'
 import { continuousRadius } from '../../ui/platform-style'
 import type { ThemeColors } from '../../ui/theme-context'
 
@@ -65,7 +65,7 @@ export function createStyles(colors: ThemeColors) {
       ...floatingShadow(colors),
     },
     segmentText: { ...type.small, fontSize: 14, color: colors.muted, fontWeight: '600' },
-    segmentTextActive: { color: colors.ink, fontWeight: '600' },
+    segmentTextActive: { color: colors.primary, fontWeight: '600' },
     emptyScroll: {
       flexGrow: 1,
       alignItems: 'center',
@@ -113,7 +113,7 @@ export function createStyles(colors: ThemeColors) {
       borderRadius: 10,
       alignItems: 'center',
       justifyContent: 'center',
-      backgroundColor: colors.primarySoft,
+      backgroundColor: colors.surfaceStrong,
     },
     taskContent: { flex: 1 },
     taskTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
@@ -183,9 +183,9 @@ export function createStyles(colors: ThemeColors) {
       borderBottomWidth: 2,
       borderBottomColor: 'transparent',
     },
-    tabItemActive: { borderBottomColor: colors.ink },
+    tabItemActive: { borderBottomColor: colors.primary },
     tabText: { ...type.body, color: colors.muted },
-    tabTextActive: { ...type.bodyStrong, color: colors.ink },
+    tabTextActive: { ...type.bodyStrong, color: colors.primary },
     detailContent: { padding: spacing.md, paddingBottom: spacing.xxl },
     card: {
       backgroundColor: colors.card,
@@ -246,11 +246,9 @@ export function createStyles(colors: ThemeColors) {
       gap: spacing.xs,
       paddingVertical: spacing.sm + 2,
       borderRadius: radius.pill,
-      backgroundColor: colors.primarySoft,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: colors.primary,
+      backgroundColor: colors.primary,
     },
-    editRuleBtnText: { ...type.bodyStrong, color: colors.primary },
+    editRuleBtnText: { ...type.bodyStrong, color: colors.onPrimary ?? colors.white },
     deleteBtn: {
       flexDirection: 'row',
       alignItems: 'center',
@@ -259,6 +257,8 @@ export function createStyles(colors: ThemeColors) {
       paddingVertical: spacing.sm + 2,
       borderRadius: radius.pill,
       backgroundColor: colors.dangerSoft,
+      borderWidth: 1,
+      borderColor: colors.dangerBorder ?? hexToRgba(colors.danger, 0.65),
       marginTop: spacing.sm,
     },
     deleteBtnText: { ...type.bodyStrong, color: colors.danger },
@@ -477,7 +477,7 @@ export function createStyles(colors: ThemeColors) {
       color: colors.muted,
     },
     triggerSegmentTextActive: {
-      color: colors.ink,
+      color: colors.primary,
       fontWeight: '600',
     },
     weekdayRow: {
@@ -509,7 +509,7 @@ export function createStyles(colors: ThemeColors) {
     },
     pickerBackdrop: {
       flex: 1,
-      backgroundColor: 'rgba(15, 15, 15, 0.12)',
+      backgroundColor: colors.menuDismiss,
     },
     pickerCard: {
       maxHeight: 260,

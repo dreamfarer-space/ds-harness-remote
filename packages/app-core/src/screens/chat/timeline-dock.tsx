@@ -36,7 +36,10 @@ function phase(status: TimelineTask['status']) {
 function Meter({ measure }: { measure: Measure }) {
   const { colors } = useTheme()
   const styles = useThemedStyles(createStyles)
-  const palette = { done: colors.success, active: colors.primary, blocked: colors.warning, pending: colors.border }
+  // Progress stays in the selected accent's scale: done takes the strong stop and
+  // active the mid 500 stop, solid colors two stops apart in one hue. Only blocked
+  // keeps its warning semantics.
+  const palette = { done: colors.progressDone ?? colors.primaryStrong ?? colors.primary, active: colors.progressActive ?? colors.primary, blocked: colors.warning, pending: colors.border }
   return <View style={styles.track} accessible accessibilityRole="progressbar"
     accessibilityLabel={strings.timeline.progress} accessibilityValue={{ text: percent(measure.done) }}>
     {(['done', 'active', 'blocked', 'pending'] as const).map(key => measure[key] > 0
@@ -107,7 +110,7 @@ function Panel({ view, activePlan, close }: { view: TimelineView; activePlan: Pl
             const selected = reportsTab === (index === 1)
             return <Pressable accessibilityRole="tab" accessibilityState={{ selected }} key={label}
               style={[styles.tab, selected && styles.selected]} onPress={() => { back(); setReportsTab(index === 1) }}>
-              <Text style={styles.bold}>{label}</Text>
+              <Text style={selected ? styles.tabTextSelected : styles.tabText}>{label}</Text>
             </Pressable>
           })}
         </View>
@@ -146,7 +149,7 @@ function Choices({ items, selected, choose, revealSelected = false }: {
       } : undefined}
       accessibilityState={{ selected: item.id === selected }} onPress={() => choose(item.id)}
       style={[styles.chip, item.id === selected && styles.chosen]}>
-      <Text style={styles.small} numberOfLines={2}>{item.title}</Text>
+      <Text style={[styles.small, item.id === selected && styles.chosenText]} numberOfLines={2}>{item.title}</Text>
     </Pressable>)}
   </ScrollView>
 }
@@ -323,7 +326,10 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   tabs: { flexDirection: 'row', backgroundColor: colors.surfaceStrong, padding: spacing.xxs, borderRadius: radius.md },
   tab: { flex: 1, minHeight: 40, alignItems: 'center', justifyContent: 'center', borderRadius: radius.sm },
   selected: { backgroundColor: colors.surface },
+  tabText: { ...font.small, color: colors.muted },
+  tabTextSelected: { ...font.smallStrong, color: colors.primary },
   section: { gap: spacing.xs, paddingVertical: spacing.xs },
   chip: { maxWidth: 220, borderRadius: radius.md, justifyContent: 'center', paddingHorizontal: spacing.sm, minHeight: 44 },
-  chosen: { backgroundColor: colors.surfaceStrong },
+  chosen: { backgroundColor: colors.primarySoft },
+  chosenText: { color: colors.primaryStrong ?? colors.primary, fontWeight: '600' },
 })
