@@ -20,16 +20,15 @@
 | `fixtures/pbt-traceability.json` | #862 |
 | `package.json` | #862 |
 | `packages/app-core/src/lib` | #858 |
-| `packages/app-core/src/screens` | #958, #957, #858 |
+| `packages/app-core/src/screens` | #978, #957, #858 |
 | `packages/app-core/src/services` | #858, #856 |
 | `packages/app-core/src/state` | #858 |
 | `packages/app-core/src/ui` | #957 |
 | `packages/client-core/src` | #861, #856 |
 | `packages/crypto/src` | #857 |
-| `packages/p2p/src` | #954 |
 | `packages/plugin` | #862 |
 | `packages/plugin/src` | #861, #859, #856, #776 |
-| `packages/plugin/src/acp` | #955, #859 |
+| `packages/plugin/src/acp` | #859 |
 | `packages/plugin/src/client` | #861 |
 | `packages/protocol/src` | #857 |
 | `packages/webrtc/src` | #857, #856 |
@@ -40,23 +39,15 @@
 | `scripts/pbt.d.mts` | #862 |
 | `scripts/pbt.mjs` | #862 |
 
-## Active Upstream Open PRs (12)
+## Active Upstream Open PRs (10)
 
-### #958: refactor(app-core): extract BotConversation hooks, pending dock, and overlays
-- Author: `@dreamfarer-space` | Branch: `upstream/extract-bot-conversation-submodules`
-- Touched files: `packages/app-core/src/screens/bot/conversation-list.tsx`, `packages/app-core/src/screens/bot/conversation-overlays.tsx`, `packages/app-core/src/screens/bot/conversation-pending-dock.tsx`, `packages/app-core/src/screens/bot/conversation-rows.ts`, `packages/app-core/src/screens/bot/conversation.tsx`, `packages/app-core/src/screens/bot/use-bot-conversation-composer.tsx`, `packages/app-core/src/screens/bot/use-bot-conversation-polling.ts`, `packages/app-core/src/screens/chat-process.ts`, `packages/app-core/src/screens/chat/messages.tsx`, `packages/app-core/tests/bot-conversation-hooks.test.ts`, `packages/app-core/tests/bot-conversation-rows.test.ts`
+### #978: fix(app-core): keep gesture control between drag end and momentum begin
+- Author: `@zzalancelot` | Branch: `fix/app-core-chat-fling-momentum-grace`
+- Touched files: `packages/app-core/src/screens/chat/use-chat-scroll.ts`
 
 ### #957: style(app-core): unify hairline borders, continuous corners, and inline elevation
 - Author: `@dreamfarer-space` | Branch: `upstream/unify-borders-corners-elevation`
 - Touched files: `packages/app-core/src/screens/chat-appearance-screen.tsx`, `packages/app-core/src/screens/chat/styles.ts`, `packages/app-core/src/ui/code-block.tsx`, `packages/app-core/src/ui/components.tsx`, `packages/app-core/src/ui/file-card.tsx`, `packages/app-core/src/ui/platform-style.ts`, `packages/app-core/src/ui/quote-preview.tsx`, `packages/app-core/src/ui/review-card.tsx`
-
-### #955: refactor(plugin): extract ACP virtual subsystems and declarative RPC router
-- Author: `@dreamfarer-space` | Branch: `upstream/extract-acp-virtual-subsystems`
-- Touched files: `packages/plugin/src/acp/virtual-harness.ts`, `packages/plugin/src/acp/virtual-history.ts`, `packages/plugin/src/acp/virtual-prompt-commands.ts`, `packages/plugin/src/acp/virtual-rpc-router.ts`, `packages/plugin/src/acp/virtual-workspace-sessions.ts`, `packages/plugin/tests/acp-virtual-subsystems.test.ts`
-
-### #954: perf(p2p): stop retrying getStats for confirmed P2P pairs
-- Author: `@dreamfarer-space` | Branch: `upstream/skip-confirmed-p2p-getstats-retry`
-- Touched files: `packages/p2p/src/rtc-data-channel.ts`, `packages/p2p/tests/rtc-data-channel.test.ts`
 
 ### #862: test: 增加 PBT 家族与形式化状态机验证
 - Author: `@Aa728848` | Branch: `test/pbt-formal-infra`
@@ -90,7 +81,7 @@
 - Author: `@sailtrack410` | Branch: `fix/issue-587`
 - Touched files: `packages/plugin/src/remote-session-tools.ts`, `packages/plugin/src/remote-tools.ts`, `packages/plugin/tests/remote-session-tools.test.ts`
 
-## Hot-Zone Source Files (80)
+## Hot-Zone Source Files (66)
 
 - `apps/server/src/gateway.ts` (#856)
 - `apps/server/src/server.ts` (#856)
@@ -98,18 +89,10 @@
 - `fixtures/pbt-traceability.json` (#862)
 - `package.json` (#862)
 - `packages/app-core/src/lib/workspace-tree.ts` (#858)
-- `packages/app-core/src/screens/bot/conversation-list.tsx` (#958)
-- `packages/app-core/src/screens/bot/conversation-overlays.tsx` (#958)
-- `packages/app-core/src/screens/bot/conversation-pending-dock.tsx` (#958)
-- `packages/app-core/src/screens/bot/conversation-rows.ts` (#958)
-- `packages/app-core/src/screens/bot/conversation.tsx` (#958)
-- `packages/app-core/src/screens/bot/use-bot-conversation-composer.tsx` (#958)
-- `packages/app-core/src/screens/bot/use-bot-conversation-polling.ts` (#958)
 - `packages/app-core/src/screens/chat-appearance-screen.tsx` (#957)
-- `packages/app-core/src/screens/chat-process.ts` (#958)
 - `packages/app-core/src/screens/chat/chat-search.ts` (#858)
-- `packages/app-core/src/screens/chat/messages.tsx` (#958)
 - `packages/app-core/src/screens/chat/styles.ts` (#957)
+- `packages/app-core/src/screens/chat/use-chat-scroll.ts` (#978)
 - `packages/app-core/src/services/cursor.ts` (#858)
 - `packages/app-core/src/services/native-chacha-poly.ts` (#856)
 - `packages/app-core/src/state/event-reducer.ts` (#858)
@@ -127,7 +110,6 @@
 - `packages/crypto/src/index.ts` (#857)
 - `packages/crypto/src/node-chacha-poly.ts` (#857)
 - `packages/crypto/src/noise.ts` (#857)
-- `packages/p2p/src/rtc-data-channel.ts` (#954)
 - `packages/plugin/package.json` (#862)
 - `packages/plugin/src/acp/adapters/antigravity-process.ts` (#859)
 - `packages/plugin/src/acp/adapters/antigravity/transcript-watcher.ts` (#859)
@@ -136,11 +118,6 @@
 - `packages/plugin/src/acp/adapters/isolated-process.ts` (#859)
 - `packages/plugin/src/acp/adapters/opencode-process.ts` (#859)
 - `packages/plugin/src/acp/adapters/stdio-jsonrpc.ts` (#859)
-- `packages/plugin/src/acp/virtual-harness.ts` (#955)
-- `packages/plugin/src/acp/virtual-history.ts` (#955)
-- `packages/plugin/src/acp/virtual-prompt-commands.ts` (#955)
-- `packages/plugin/src/acp/virtual-rpc-router.ts` (#955)
-- `packages/plugin/src/acp/virtual-workspace-sessions.ts` (#955)
 - `packages/plugin/src/client/oauth-qr.ts` (#861)
 - `packages/plugin/src/client/settings.ts` (#861)
 - `packages/plugin/src/client/workspaces.ts` (#861)
@@ -175,8 +152,10 @@
 
 ## Recent Open Upstream Issues (Top 30)
 
-- #956: [Feature]: RN 活动坞显示 AGY 和 Codex 的结构化待办，重开会话时恢复 AGY、Kimi 清单 [enhancement]
-- #949: [Bug]: 移动端（Android / iOS）在使用 Codex 或 ACP 后端时，AI 回复中的图片无法显示 [area: host, area: plugins, area: ui, bug, platform: android, platform: ios]
+- #977: [Feature]: 安卓震动反馈 [area: ui, enhancement, platform: android]
+- #965: ICE 配置获取失败时会静默兜底到 stun.l.google.com（国内不可达），而不是明确失败 [area: connection, area: host, bug, compatibility, enhancement, status: upstream]
+- #960: [Bug]: 0.6.11 在 DSH 0.3.0-rc.1 上桌面侧边栏无入口——客户端注册的 sidebar.footer 槽位不存在 [area: host, area: plugins, area: ui, bug, compatibility, status: needs-info]
+- #956: [Feature]: RN 活动坞显示 AGY 和 Codex 的结构化待办，重开会话时恢复 AGY、Kimi 清单 [area: plugins, area: ui, enhancement, platform: android, platform: ios]
 - #945: [Feature]: 建立移动端 UX 设计规范：DESIGN.md 单一事实源 + token 导出 + 渐进式门禁 [accessibility, area: ui, documentation, enhancement, platform: android, platform: ios]
 - #937: Mobile client loops on 'rpc call close': 5s health probe kills a carrier that still delivers, and the relay-downgrade memory never applies on Wi-Fi [area: connection, bug, platform: android, platform: ios]
 - #873: [Bug]: ACP 与 AGY (Antigravity) 在移动端 App 使用体验现状问题梳理 [area: host, area: plugins, area: ui, bug, platform: android, platform: ios]
@@ -186,19 +165,17 @@
 - #850: [Feature]: 为 remote_* 工具补充模型选择能力（remote_list_models / remote_select_model） [area: host, area: plugins, enhancement]
 - #836: [Bug] 仅能经 HTTP 代理出网的 Linux / 容器环境：Host 控制连接（ws）不使用 HTTPS_PROXY，设备永久离线（0.6.9） [area: connection, area: host, bug, compatibility]
 - #832: [Bug] 移动端 ask_user_question 卡片：「提交回答」很难点中——待答卡片被挤进 400pt 嵌套滚动区 [area: ui, bug, platform: android, platform: ios]
-- #831: bundle-in-use 使已启用 bundle 的更新必然失败：remove 被拒、错误不可操作、无诊断 [area: host, area: plugins, bug, compatibility, status: upstream]
 - #830: [Bug]: remote_* 工具无法操作 Codex 工作区：backend=codex 被输入校验拒绝（Invalid input），与 remote_list_workspaces 的返回矛盾 [area: host, area: plugins, bug, compatibility]
 - #829: [Bug]: Windows 上 Store（MSIX）安装的 Codex 探测不到，Codex 域一直 CODEX_BINARY_UNAVAILABLE [area: host, area: plugins, bug, compatibility]
 - #827: [Bug]: [Android][0.6.9] 拍照返回后提示重新连接，刚拍的照片从输入框丢失（主机侧观测到 7 次 CONNECTION_REPLACED） [area: connection, area: ui, bug, compatibility, platform: android]
 - #826: [Bug][v0.6.9] Host↔Server 控制连接心跳精确 3×25s 超时（silentMs 75014~75019），credential_refresh 重试把恢复拖到 196 秒 [area: connection, area: host, bug, performance]
 - #812: [Bug]: Windows 局域网(LAN)传输断开后不会自动重连，必须手动点击 [area: connection, area: host, bug, compatibility, status: upstream]
-- #789: [Proposal] 评估将 Pi 后端指向 @openma/pi-acp（进程内 SDK、fork/delegation、完整历史回放）——邀请讨论 [area: host, area: plugins, compatibility, enhancement]
-- #783: [Feature]: Web 端可配置 Enter 发送 / Shift+Enter 换行，并增加 Enter 换行、Ctrl+Enter 换行等选项 [area: ui, enhancement, platform: web]
-- #782: [Feature]: Web 端应显示当前会话运行模式（PTC / 标准等），避免 MCP 上下文占用失控 [area: ui, enhancement, platform: web]
-- #781: [Feature]: 是否考虑引入跨端模型借出 / 借用功能（已在我自己的fork上实现） [area: connection, area: host, area: plugins, enhancement]
+- #769: [Feature]: 远程通信与 Relay 传输系统性优化建议（会话分页增量、优先级队列、二进制压缩协议与多网卡直连治理） [area: connection, area: host, area: server, compatibility, enhancement, performance, platform: android, platform: ios, platform: web]
+- #746: Hosted installer fails with user-managed Node and mixed pnpm stores [area: host, area: server, bug, compatibility, documentation]
 - #739: [Bug]: 事件序列模型失效 [area: connection, area: host, area: ui, bug, compatibility, platform: android]
 - #736: [Bug][Android] 回复中的段落/列表项无法跨块选择，只能一段一段复制（RN 选区绑定单个 Text；电脑端正常） [area: ui, bug, enhancement, platform: android, platform: ios]
 - #698: [Bug][Android] 切后台/息屏即断：WebRTC 数据通道被系统冻结，主机侧确认为对端主动关闭（821 次全为 WebRTC data channel closed.） [area: connection, bug, platform: android, status: needs-info]
+- #676: feat: 支持从远程客户端创建 git worktree 会话（避免同 workspace 并发改文件） [area: host, area: plugins, enhancement, platform: android, platform: web]
 - #666: [Bug]: DSH Go移动端扫码授权失败 [area: connection, area: host, bug, compatibility, platform: android, status: needs-info]
 - #632: [Bug]: P2P 会话存活恰好 300.4 秒后被断开，命中 WEBRTC_LEASE_MS=3e5，connection.lease.ack 续租未生效 [area: connection, area: host, bug]
 - #587: [Bug] Host-side session/message & session/list RPC loses target fields → zod error, while session/read with identical target works [area: host, bug]
