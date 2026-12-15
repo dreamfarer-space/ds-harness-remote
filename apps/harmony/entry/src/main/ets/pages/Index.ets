@@ -33,8 +33,9 @@ import { RtcBridge } from '../services/RtcBridge';
 import { heartbeatBodyOf } from '../services/Heartbeat';
 import { isVisibleSession } from '../util/SessionVisibility';
 import {
-  appendPendingQuote, canSendComposer, composePromptWithQuotes, extractSelectedQuote,
-  formatQuoteSummary, removeExpandedQuoteIndex, removePendingQuoteAt, toggleExpandedQuoteIndex
+  STREAMING_CURSOR, appendPendingQuote, canSendComposer, composePromptWithQuotes, extractSelectedQuote,
+  formatQuoteSummary, pendingQuoteCardKey, removeExpandedQuoteIndex, removePendingQuoteAt,
+  stripTrailingStreamingCursor, toggleExpandedQuoteIndex
 } from '../util/ComposerQuotes';
 import { image } from '@kit.ImageKit';
 import { util } from '@kit.ArkTS';
@@ -265,6 +266,7 @@ struct Index {
   @State promptDraftInput: string = '';
   /** 上一次同步到的会话 id，用来判断「切了会话」并搬运草稿。 */
   private lastSyncedSessionId: string = '';
+  private lastSyncedDraftRevision: number = 0;
   private draftSaveTimer: number = -1;
   /** 每个会话自己的「是否跟随底部」：切走再回来不强行把你拽到底部。 */
   private stickBySession: Record<string, boolean> = {};
@@ -326,7 +328,7 @@ struct Index {
   @State promptInput: string = '';
   @State pendingQuotes: string[] = [];
   @State expandedQuoteIndices: number[] = [];
-  private activeTextSelection: boolean = false;
+  private activeSelectionMessageId: string = '';
   @State qrUrl: string = '';
   @State providers: OAuthProvider[] = [];
   private providersRequested: boolean = false;
@@ -390,6 +392,7 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.cancelDraftSaveTimer();
     this.images.cancelPending();
     if (this.mainWindow !== undefined) {
       this.mainWindow.off('avoidAreaChange');
@@ -815,8 +818,19 @@ struct Index {
       const found: HarnessRemoteSession[] | undefined = this.runtime.searchResults;
       this.sessionSearchResults = found !== undefined ? found : [];
     }
+    // 本地草稿被清空（如设置页清空本地数据）：直接重载，不把旧 UI 状态写回
+    if (this.lastSyncedDraftRevision !== this.runtime.draftRevision) {
+      this.cancelDraftSaveTimer();
+      this.lastSyncedDraftRevision = this.runtime.draftRevision;
+      this.lastSyncedSessionId = this.currentSessionId;
+      this.promptInput = this.runtime.draftOf(this.currentSessionId);
+      this.pendingQuotes = this.runtime.draftQuotesOf(this.currentSessionId);
+      this.expandedQuoteIndices = [];
+    }
     // 切了会话：先把上一段草稿存回去，再把新会话的草稿捞出来
     if (this.lastSyncedSessionId !== this.currentSessionId) {
+      this.cancelDraftSaveTimer();
+      this.activeSelectionMessageId = '';
       if (this.lastSyncedSessionId.length > 0) {
         this.runtime.saveDraft(this.lastSyncedSessionId, this.promptInput, this.pendingQuotes);
         this.stickBySession[this.lastSyncedSessionId] = this.stickToBottom;
@@ -947,6 +961,13 @@ struct Index {
     }).catch(() => undefined);
   }
 
+  private cancelDraftSaveTimer(): void {
+    if (this.draftSaveTimer >= 0) {
+      clearTimeout(this.draftSaveTimer);
+      this.draftSaveTimer = -1;
+    }
+  }
+
   private focusComposerInput(): void {
     const targetId: string = this.composerExpanded ? EXPANDED_COMPOSER_INPUT_ID : COMPOSER_INPUT_ID;
     setTimeout(() => {
@@ -963,6 +984,7 @@ struct Index {
     if (next === this.pendingQuotes) {
       return;
     }
+    this.cancelDraftSaveTimer();
     this.pendingQuotes = next;
     this.runtime.saveDraft(this.currentSessionId, this.promptInput, this.pendingQuotes);
     if (showToast) {
@@ -976,6 +998,7 @@ struct Index {
     if (next === this.pendingQuotes) {
       return;
     }
+    this.cancelDraftSaveTimer();
     this.pendingQuotes = next;
     this.expandedQuoteIndices = removeExpandedQuoteIndex(this.expandedQuoteIndices, index);
     this.runtime.saveDraft(this.currentSessionId, this.promptInput, this.pendingQuotes);
@@ -989,11 +1012,16 @@ struct Index {
     this.expandedQuoteIndices = toggleExpandedQuoteIndex(this.expandedQuoteIndices, index);
   }
 
-  private handleTextSelectionChange(selectionStart: number, selectionEnd: number): void {
-    this.activeTextSelection = selectionStart !== selectionEnd && selectionStart >= 0 && selectionEnd >= 0;
+  private handleTextSelectionChange(messageId: string, selectionStart: number, selectionEnd: number): void {
+    const hasSelection: boolean = selectionStart !== selectionEnd && selectionStart >= 0 && selectionEnd >= 0;
+    if (hasSelection) {
+      this.activeSelectionMessageId = messageId;
+    } else if (this.activeSelectionMessageId === messageId) {
+      this.activeSelectionMessageId = '';
+    }
   }
 
-  private textEditMenuOptions(sourceText: string): EditMenuOptions {
+  private textEditMenuOptions(sourceText: string, stripTrailingCursor: boolean = false): EditMenuOptions {
     return {
       onCreateMenu: (menuItems: Array<TextMenuItem>): Array<TextMenuItem> => {
         const askItem: TextMenuItem = {
@@ -1008,8 +1036,8 @@ struct Index {
         }
         const start: number = textRange.start !== undefined ? textRange.start : 0;
         const end: number = textRange.end !== undefined ? textRange.end : sourceText.length;
-        const selected: string = extractSelectedQuote(sourceText, start, end);
-        this.activeTextSelection = false;
+        const selected: string = extractSelectedQuote(sourceText, start, end, stripTrailingCursor);
+        this.activeSelectionMessageId = '';
         if (selected.length > 0) {
           this.attachQuote(selected, false);
         }
@@ -1088,8 +1116,7 @@ struct Index {
       Column({ space: 6 }) {
         ForEach(this.pendingQuotes, (quote: string, index: number) => {
           this.QuotePreviewCard(quote, index, this.isQuoteExpanded(index))
-        }, (quote: string, index: number) => index + ':' + (this.isQuoteExpanded(index) ? '1' : '0')
-          + ':' + quote.length + ':' + quote.slice(0, 24))
+        }, (quote: string, index: number) => pendingQuoteCardKey(quote, index, this.isQuoteExpanded(index)))
       }
       .width('100%')
     }
@@ -1111,10 +1138,7 @@ struct Index {
       return;
     }
     const outgoing: string = composePromptWithQuotes(quotes, text);
-    if (this.draftSaveTimer >= 0) {
-      clearTimeout(this.draftSaveTimer);
-      this.draftSaveTimer = -1;
-    }
+    this.cancelDraftSaveTimer();
     this.promptInput = '';
     this.pendingQuotes = [];
     this.expandedQuoteIndices = [];
@@ -1619,6 +1643,9 @@ struct Index {
   }
 
   private toggleHeartbeat(item: ChatItem): void {
+    if (this.activeSelectionMessageId === item.id) {
+      this.activeSelectionMessageId = '';
+    }
     if (this.heartbeatOpen(item)) {
       this.heartbeatExpanded = this.heartbeatExpanded.filter((id: string) => id !== item.id);
       return;
@@ -2841,6 +2868,10 @@ struct Index {
                     value: this.tr('清空'),
                     fontColor: this.pal().danger,
                     action: () => {
+                      this.cancelDraftSaveTimer();
+                      this.promptInput = '';
+                      this.pendingQuotes = [];
+                      this.expandedQuoteIndices = [];
                       this.runtime.clearLocalPreferences();
                       promptAction.showToast({ message: this.tr('已清空本地数据') });
                     }
@@ -4864,12 +4895,10 @@ struct Index {
                 this.runtime.loadSlashCommands();
               }
               // 草稿落盘做个 400ms 防抖，别每敲一个字就写一次 preferences
-              if (this.draftSaveTimer >= 0) {
-                clearTimeout(this.draftSaveTimer);
-              }
+              this.cancelDraftSaveTimer();
               this.draftSaveTimer = setTimeout(() => {
                 this.draftSaveTimer = -1;
-                this.runtime.saveDraft(this.currentSessionId, this.promptInput, this.pendingQuotes);
+                this.runtime.saveDraft(this.currentSessionId, this.promptInput);
               }, 400);
             })
             // 粘贴：剪贴板里是图片就直接挂到待发送区（文本仍按默认插入）
@@ -6581,7 +6610,7 @@ struct Index {
                   .copyOption(CopyOptions.LocalDevice)
                   .editMenuOptions(this.textEditMenuOptions(this.heartbeatOpen(item) ? item.text : this.heartbeatBody(item)))
                   .onTextSelectionChange((selectionStart: number, selectionEnd: number) => {
-                    this.handleTextSelectionChange(selectionStart, selectionEnd);
+                    this.handleTextSelectionChange(item.id, selectionStart, selectionEnd);
                   })
                 Text(this.heartbeatOpen(item) ? this.tr('收起巡检原文') : this.tr('查看巡检原文'))
                   .fontSize(this.fs(11))
@@ -6598,7 +6627,7 @@ struct Index {
                   .copyOption(CopyOptions.LocalDevice)
                   .editMenuOptions(this.textEditMenuOptions(item.text))
                   .onTextSelectionChange((selectionStart: number, selectionEnd: number) => {
-                    this.handleTextSelectionChange(selectionStart, selectionEnd);
+                    this.handleTextSelectionChange(item.id, selectionStart, selectionEnd);
                   })
               }
             }
@@ -6649,7 +6678,8 @@ struct Index {
           this.offerMessageActions(item);
         }))
         .onMouse((event: MouseEvent) => {
-          if (event.action === MouseAction.Press && event.button === MouseButton.Right && !this.activeTextSelection) {
+          if (event.action === MouseAction.Press && event.button === MouseButton.Right
+            && this.activeSelectionMessageId !== item.id) {
             this.offerMessageActions(item);
           }
         })
@@ -6734,13 +6764,13 @@ struct Index {
 
   /** 轻量 Markdown 渲染：代码块、标题、行内代码与粗体标记不再裸露。 */
   @Builder
-  MarkdownText(text: string, streaming: boolean) {
+  MarkdownText(text: string, streaming: boolean, messageId: string = '') {
     Column({ space: 5 }) {
-      ForEach(markdownLines(streaming ? text + '▍' : text), (line: MdLine, index: number) => {
+      ForEach(markdownLines(text, streaming), (line: MdLine, index: number) => {
         if (line.fileCard) {
           this.FileCardRow(line)
         } else if (line.table.length > 0) {
-          this.MarkdownTable(line.table, line.columnWidths)
+          this.MarkdownTable(line.table, line.columnWidths, messageId, line.hasStreamingCursor)
         } else if (line.imageSrc.length > 0) {
           this.MdImage(line)
         } else if (line.code) {
@@ -6756,12 +6786,14 @@ struct Index {
             .textAlign(TextAlign.Start)
             // 代码行：可选中，也可以长按整行复制（子组件的长按优先于消息菜单）
             .copyOption(CopyOptions.LocalDevice)
-            .editMenuOptions(this.textEditMenuOptions(line.text))
+            .editMenuOptions(this.textEditMenuOptions(line.text, line.hasStreamingCursor))
             .onTextSelectionChange((selectionStart: number, selectionEnd: number) => {
-              this.handleTextSelectionChange(selectionStart, selectionEnd);
+              this.handleTextSelectionChange(messageId, selectionStart, selectionEnd);
             })
             .gesture(LongPressGesture().onAction(() => {
-              const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, line.text);
+              const copiedText: string = line.hasStreamingCursor
+                ? stripTrailingStreamingCursor(line.text) : line.text;
+              const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, copiedText);
               pasteboard.getSystemPasteboard().setData(data).then(() => {
                 promptAction.showToast({ message: this.tr('已复制该行') });
               }).catch(() => undefined);
@@ -6778,9 +6810,9 @@ struct Index {
               .wordBreak(WordBreak.BREAK_ALL)
               .textAlign(TextAlign.Start)
               .copyOption(CopyOptions.LocalDevice)
-              .editMenuOptions(this.textEditMenuOptions(line.text))
+              .editMenuOptions(this.textEditMenuOptions(line.text, line.hasStreamingCursor))
               .onTextSelectionChange((selectionStart: number, selectionEnd: number) => {
-                this.handleTextSelectionChange(selectionStart, selectionEnd);
+                this.handleTextSelectionChange(messageId, selectionStart, selectionEnd);
               })
           }
           .width('100%')
@@ -6818,21 +6850,24 @@ struct Index {
             .wordBreak(WordBreak.NORMAL)
             .textAlign(TextAlign.Start)
             .copyOption(CopyOptions.LocalDevice)
-            .editMenuOptions(this.textEditMenuOptions(line.text))
+            .editMenuOptions(this.textEditMenuOptions(line.text, line.hasStreamingCursor))
             .onTextSelectionChange((selectionStart: number, selectionEnd: number) => {
-              this.handleTextSelectionChange(selectionStart, selectionEnd);
+              this.handleTextSelectionChange(messageId, selectionStart, selectionEnd);
             })
         }
       }, (line: MdLine, index: number) => line.imageSrc.length > 0
         ? 'img:' + index + ':' + this.imageVersion
-        : (line.table.length > 0 ? index + ':' + JSON.stringify(line.table) : index.toString()))
+        : (line.table.length > 0
+          ? 'tbl:' + index + ':' + (line.hasStreamingCursor ? '1' : '0') + ':' + JSON.stringify(line.table)
+          : index + ':' + (line.code ? 'c' : (line.bullet ? 'b' : (line.heading ? 'h' : 'p')))
+            + ':' + (line.hasStreamingCursor ? '1' : '0') + ':' + line.text))
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
   }
 
   @Builder
-  MarkdownTable(rows: string[][], widths: number[]) {
+  MarkdownTable(rows: string[][], widths: number[], messageId: string = '', streamingTail: boolean = false) {
     Scroll() {
       Column() {
         ForEach(rows, (cells: string[], rowIndex: number) => {
@@ -6846,16 +6881,19 @@ struct Index {
                 .padding(8)
                 .wordBreak(WordBreak.BREAK_WORD)
                 .copyOption(CopyOptions.LocalDevice)
-                .editMenuOptions(this.textEditMenuOptions(cell))
+                .editMenuOptions(this.textEditMenuOptions(cell,
+                  streamingTail && rowIndex === rows.length - 1 && columnIndex === cells.length - 1))
                 .onTextSelectionChange((selectionStart: number, selectionEnd: number) => {
-                  this.handleTextSelectionChange(selectionStart, selectionEnd);
+                  this.handleTextSelectionChange(messageId, selectionStart, selectionEnd);
                 })
-            }, (cell: string, columnIndex: number) => columnIndex.toString())
+            }, (cell: string, columnIndex: number) => columnIndex + ':'
+              + (streamingTail && rowIndex === rows.length - 1 && columnIndex === cells.length - 1 ? '1' : '0')
+              + ':' + cell)
           }
           .alignItems(VerticalAlign.Top)
           .backgroundColor(rowIndex === 0 ? this.pal().inputBg : Color.Transparent)
           .border({ width: { bottom: 1 }, color: this.pal().border })
-        }, (cells: string[], rowIndex: number) => rowIndex.toString())
+        }, (cells: string[], rowIndex: number) => rowIndex + ':' + JSON.stringify(cells))
       }
     }
     .width('100%')
@@ -7323,6 +7361,7 @@ struct Index {
 
   /** 长按消息：复制正文 / 从这里分叉（分叉不再占用长按默认动作）。 */
   private offerMessageActions(item: ChatItem): void {
+    this.activeSelectionMessageId = '';
     this.messageActionText = item.text.length > 0 ? item.text : item.summary;
     this.messageActionKind = item.kind;
     this.messageActionSeq = item.seq;
@@ -7488,13 +7527,13 @@ struct Index {
               .copyOption(CopyOptions.LocalDevice)
               .editMenuOptions(this.textEditMenuOptions(item.reasoning))
               .onTextSelectionChange((selectionStart: number, selectionEnd: number) => {
-                this.handleTextSelectionChange(selectionStart, selectionEnd);
+                this.handleTextSelectionChange(item.id, selectionStart, selectionEnd);
               })
           }
           if (item.text.length > 0 && this.heartbeatBody(item).length > 0) {
             // 巡检心跳：默认只显示可读正文，标签原文折叠起来
             this.MarkdownText(this.heartbeatOpen(item) ? item.text : this.heartbeatBody(item),
-              item.streaming)
+              item.streaming, item.id)
             Text(this.heartbeatOpen(item) ? this.tr('收起巡检原文') : this.tr('查看巡检原文'))
               .fontSize(this.fs(11))
               .fontColor(this.pal().primary)
@@ -7510,21 +7549,27 @@ struct Index {
                 .fontColor(this.pal().primary)
                 .padding({ top: 2, bottom: 2 })
                 .onClick(() => {
+                  if (this.activeSelectionMessageId === item.id) {
+                    this.activeSelectionMessageId = '';
+                  }
                   this.revealedSecrets = this.revealedSecrets.concat([item.id]);
                 })
             }
             // 长回复先折叠到 18 行，避免一条消息把整屏占满
             if (this.isLongCollapsed(item)) {
-              this.MarkdownText(this.collapseText(this.bubbleText(item)), item.streaming)
+              this.MarkdownText(this.collapseText(this.bubbleText(item)), item.streaming, item.id)
               Text(this.tr('展开全文') + ' · ' + this.textLineCount(item.text) + this.tr(' 行'))
                 .fontSize(this.fs(11))
                 .fontColor(this.pal().primary)
                 .padding({ top: 2, bottom: 2 })
                 .onClick(() => {
+                  if (this.activeSelectionMessageId === item.id) {
+                    this.activeSelectionMessageId = '';
+                  }
                   this.expandedMessages = this.expandedMessages.concat([item.id]);
                 })
             } else {
-              this.MarkdownText(this.bubbleText(item), item.streaming)
+              this.MarkdownText(this.bubbleText(item), item.streaming, item.id)
             }
           }
           if (!item.streaming && item.text.length > 0) {
@@ -7555,7 +7600,8 @@ struct Index {
           this.offerMessageActions(item);
         }))
         .onMouse((event: MouseEvent) => {
-          if (event.action === MouseAction.Press && event.button === MouseButton.Right && !this.activeTextSelection) {
+          if (event.action === MouseAction.Press && event.button === MouseButton.Right
+            && this.activeSelectionMessageId !== item.id) {
             this.offerMessageActions(item);
           }
         })
@@ -8543,8 +8589,9 @@ struct Index {
           .fontSize(this.fs(16))
           .padding(4)
           .onChange((value: string) => {
+            this.cancelDraftSaveTimer();
             this.promptInput = value;
-            this.runtime.saveDraft(this.currentSessionId, value, this.pendingQuotes);
+            this.runtime.saveDraft(this.currentSessionId, value);
           })
         Row({ space: 10 }) {
           if (this.pendingImages.length > 0) {
@@ -9815,6 +9862,7 @@ class MdLine {
   fileCard: boolean = false;
   table: string[][] = [];
   columnWidths: number[] = [];
+  hasStreamingCursor: boolean = false;
 }
 
 /** 一行里切出来的片段：要么是文字，要么是一张图。 */
@@ -9887,9 +9935,11 @@ function appendMarkdownTableRow(table: MdLine, cells: string[]): void {
 }
 
 /** 把 Markdown 拆成可渲染的行，并去掉会裸露的标记符号。 */
-function markdownLines(source: string): MdLine[] {
+function markdownLines(source: string, streaming: boolean = false): MdLine[] {
   const out: MdLine[] = [];
-  const raw: string[] = source.split(String.fromCharCode(10));
+  const effectiveSource: string = streaming ? source + STREAMING_CURSOR : source;
+  const raw: string[] = effectiveSource.split(String.fromCharCode(10));
+  const lastRawIndex: number = raw.length - 1;
   let inCode: boolean = false;
   for (let index: number = 0; index < raw.length; index++) {
     const line: string = raw[index].trimEnd();
@@ -9902,6 +9952,7 @@ function markdownLines(source: string): MdLine[] {
         const code: MdLine = new MdLine();
         code.text = line;
         code.code = true;
+        code.hasStreamingCursor = streaming && index === lastRawIndex;
         out.push(code);
       }
       continue;
@@ -9922,6 +9973,7 @@ function markdownLines(source: string): MdLine[] {
           index++;
           appendMarkdownTableRow(table, markdownTableCells(raw[index]));
         }
+        table.hasStreamingCursor = streaming && index === lastRawIndex;
         out.push(table);
         continue;
       }
@@ -9949,6 +10001,7 @@ function markdownLines(source: string): MdLine[] {
     if (segments.length === 0) {
       continue;
     }
+    const pushedStart: number = out.length;
     for (const segment of segments) {
       if (segment.isImage) {
         const imageLine: MdLine = new MdLine();
@@ -9994,6 +10047,9 @@ function markdownLines(source: string): MdLine[] {
       if (textLine.text.length > 0) {
         out.push(textLine);
       }
+    }
+    if (streaming && index === lastRawIndex && out.length > pushedStart) {
+      out[out.length - 1].hasStreamingCursor = true;
     }
   }
   return out;

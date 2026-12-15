@@ -380,6 +380,7 @@ export class AppRuntime {
   /** 会话输入草稿（sessionId -> 文本 / 待发送引用）。 */
   drafts: Record<string, string> = {};
   draftQuotes: Record<string, string[]> = {};
+  draftRevision: number = 0;
   private draftStore: SessionDraftStore = new SessionDraftStore();
   /** 本地提示词库。 */
   prompts: string[] = [];
@@ -1791,6 +1792,7 @@ export class AppRuntime {
     this.draftStore.clear();
     this.drafts = {};
     this.draftQuotes = {};
+    this.draftRevision += 1;
     this.prompts = [];
     this.favoriteSessions = [];
     this.recentSessions = [];

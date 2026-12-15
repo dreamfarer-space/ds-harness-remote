@@ -796,9 +796,13 @@ export class SecureStore {
     }
     const out: Record<string, string[]> = {};
     try {
-      const parsed: Record<string, Object> = JSON.parse(raw) as Record<string, Object>;
-      for (const key of Object.keys(parsed)) {
-        const value: Object = parsed[key];
+      const parsed: Object | null = JSON.parse(raw) as Object | null;
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return out;
+      }
+      const record: Record<string, Object> = parsed as Record<string, Object>;
+      for (const key of Object.keys(record)) {
+        const value: Object = record[key];
         if (Array.isArray(value)) {
           const items: string[] = [];
           const list: Object[] = value as Object[];

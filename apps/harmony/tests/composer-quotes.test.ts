@@ -30,8 +30,11 @@ interface SessionDraftStoreInstance {
 }
 
 interface ComposerQuotesModule {
+  STREAMING_CURSOR: string
   normalizeQuoteText(text: string): string
-  extractSelectedQuote(source: string, start: number, end: number): string
+  stripTrailingStreamingCursor(text: string): string
+  extractSelectedQuote(source: string, start: number, end: number, stripTrailingCursor?: boolean): string
+  pendingQuoteCardKey(quote: string, index: number, expanded: boolean): string
   normalizeQuoteList(quotes: string[]): string[]
   appendPendingQuote(quotes: string[], rawText: string): string[]
   removePendingQuoteAt(quotes: string[], index: number): string[]
@@ -108,6 +111,21 @@ describe('selection quote extraction', () => {
           expect(quotes.extractSelectedQuote('', 0, 4)).toBe('')
         },
       },
+      {
+        name: 'strips synthetic trailing streaming cursor without touching genuine body cursor',
+        run: () => {
+          const cursor = quotes.STREAMING_CURSOR
+          // Selecting all or tail during streaming strips synthetic cursor
+          expect(quotes.extractSelectedQuote(`Hello world${cursor}`, 0, 12, true)).toBe('Hello world')
+          expect(quotes.extractSelectedQuote(`Hello world${cursor}`, 6, 12, true)).toBe('world')
+          // Selecting only the synthetic cursor yields empty
+          expect(quotes.extractSelectedQuote(`Hello world${cursor}`, 11, 12, true)).toBe('')
+          // Genuine trailing cursor in body is preserved when streaming appends another synthetic cursor
+          expect(quotes.extractSelectedQuote(`progress ${cursor}${cursor}`, 0, 11, true)).toBe(`progress ${cursor}`)
+          // Non-streaming genuine cursor is never stripped
+          expect(quotes.extractSelectedQuote(`progress ${cursor}`, 0, 10, false)).toBe(`progress ${cursor}`)
+        },
+      },
     ])
   })
 })
@@ -138,6 +156,23 @@ describe('structured pendingQuotes state', () => {
     expect(quotes.removeExpandedQuoteIndex(expanded, 1)).toEqual([2])
     // Toggling index 2 collapses it
     expect(quotes.toggleExpandedQuoteIndex([2], 2)).toEqual([])
+  })
+
+  it('generates distinct PendingQuotesTray keys for same-length same-prefix quotes after deletion', () => {
+    const first = 'packages/app-core/src/screens/foo.ts'
+    const second = 'packages/app-core/src/screens/bar.ts'
+    expect(first.length).toBe(second.length)
+    expect(first.slice(0, 24)).toBe(second.slice(0, 24))
+
+    const keyBeforeDelete = quotes.pendingQuoteCardKey(first, 0, false)
+    const remaining = quotes.removePendingQuoteAt([first, second], 0)
+    expect(remaining).toEqual([second])
+    const keyAfterDelete = quotes.pendingQuoteCardKey(remaining[0], 0, false)
+
+    expect(keyAfterDelete).not.toBe(keyBeforeDelete)
+    expect(quotes.pendingQuoteCardKey(second, 0, true)).not.toBe(keyAfterDelete)
+    // Duplicate quotes at different indices also remain distinct
+    expect(quotes.pendingQuoteCardKey(second, 0, false)).not.toBe(quotes.pendingQuoteCardKey(second, 1, false))
   })
 
   it('evaluates sendability across body, quotes, and images', async () => {
@@ -255,5 +290,26 @@ describe('SessionDraftStore persistence & session switching', () => {
     expect(restored.textSnapshot()).toEqual({})
     expect(restored.quotesSnapshot()).toEqual({})
     expect(restored.hasDraft('session-b')).toBe(false)
+  })
+
+  it('handles Object.prototype property names safely without throwing or leaking functions', () => {
+    const store = new quotes.SessionDraftStore()
+    for (const key of ['toString', 'constructor', 'valueOf', 'hasOwnProperty', '__proto__']) {
+      expect(store.textOf(key)).toBe('')
+      expect(store.quotesOf(key)).toEqual([])
+      expect(store.hasDraft(key)).toBe(false)
+    }
+
+    store.saveText('constructor', 'draft for constructor')
+    store.saveQuotes('toString', ['quote for toString'])
+    expect(store.textOf('constructor')).toBe('draft for constructor')
+    expect(store.hasDraft('constructor')).toBe(true)
+    expect(store.quotesOf('toString')).toEqual(['quote for toString'])
+    expect(store.hasDraft('toString')).toBe(true)
+    expect(store.hasDraft('valueOf')).toBe(false)
+
+    store.clear()
+    expect(store.hasDraft('constructor')).toBe(false)
+    expect(store.hasDraft('toString')).toBe(false)
   })
 })

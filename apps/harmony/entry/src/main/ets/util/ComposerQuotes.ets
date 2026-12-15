@@ -6,26 +6,47 @@
  * alongside HarmonyOS runtime and UI layers.
  */
 
+export const STREAMING_CURSOR: string = '▍';
+
 export function normalizeQuoteText(text: string): string {
   return text.replace(/\r\n?/g, '\n').trim();
+}
+
+export function stripTrailingStreamingCursor(text: string): string {
+  if (text.endsWith(STREAMING_CURSOR)) {
+    return text.slice(0, text.length - STREAMING_CURSOR.length);
+  }
+  return text;
 }
 
 /**
  * Extract a trimmed quote from a text selection range.
  * Handles reversed drag ranges (start > end) and out-of-bounds indices safely.
+ * When `stripTrailingCursor` is true, strips only the single synthetic trailing
+ * streaming cursor ('▍') appended for display without touching user content.
  */
-export function extractSelectedQuote(source: string, start: number, end: number): string {
-  if (source.length === 0) {
+export function extractSelectedQuote(
+  source: string,
+  start: number,
+  end: number,
+  stripTrailingCursor: boolean = false
+): string {
+  const effectiveSource: string = stripTrailingCursor ? stripTrailingStreamingCursor(source) : source;
+  if (effectiveSource.length === 0) {
     return '';
   }
   const safeStart: number = Number.isFinite(start) ? Math.floor(start) : 0;
-  const safeEnd: number = Number.isFinite(end) ? Math.floor(end) : source.length;
-  const lo: number = Math.max(0, Math.min(source.length, Math.min(safeStart, safeEnd)));
-  const hi: number = Math.max(0, Math.min(source.length, Math.max(safeStart, safeEnd)));
+  const safeEnd: number = Number.isFinite(end) ? Math.floor(end) : effectiveSource.length;
+  const lo: number = Math.max(0, Math.min(effectiveSource.length, Math.min(safeStart, safeEnd)));
+  const hi: number = Math.max(0, Math.min(effectiveSource.length, Math.max(safeStart, safeEnd)));
   if (lo >= hi) {
     return '';
   }
-  return normalizeQuoteText(source.slice(lo, hi));
+  return normalizeQuoteText(effectiveSource.slice(lo, hi));
+}
+
+export function pendingQuoteCardKey(quote: string, index: number, expanded: boolean): string {
+  return index + ':' + (expanded ? '1' : '0') + ':' + quote.length + ':' + quote;
 }
 
 export function normalizeQuoteList(quotes: string[]): string[] {
@@ -153,26 +174,29 @@ export function canSendComposer(body: string, quotes: string[], imageCount: numb
  * Session-keyed draft store for both plain text and structured pending quotes.
  */
 export class SessionDraftStore {
-  private texts: Record<string, string> = {};
-  private quotes: Record<string, string[]> = {};
+  private texts: Map<string, string> = new Map<string, string>();
+  private quotes: Map<string, string[]> = new Map<string, string[]>();
 
   load(texts: Record<string, string>, quotes: Record<string, string[]>): void {
-    const nextTexts: Record<string, string> = {};
+    const nextTexts: Map<string, string> = new Map<string, string>();
     const textKeys: string[] = Object.keys(texts);
     for (let i: number = 0; i < textKeys.length; i += 1) {
       const key: string = textKeys[i];
       const value: string = texts[key];
-      if (key.length > 0 && value.trim().length > 0) {
-        nextTexts[key] = value;
+      if (key.length > 0 && typeof value === 'string' && value.trim().length > 0) {
+        nextTexts.set(key, value);
       }
     }
-    const nextQuotes: Record<string, string[]> = {};
+    const nextQuotes: Map<string, string[]> = new Map<string, string[]>();
     const quoteKeys: string[] = Object.keys(quotes);
     for (let i: number = 0; i < quoteKeys.length; i += 1) {
       const key: string = quoteKeys[i];
-      const normalized: string[] = normalizeQuoteList(quotes[key]);
-      if (key.length > 0 && normalized.length > 0) {
-        nextQuotes[key] = normalized;
+      const rawList: string[] = quotes[key];
+      if (key.length > 0 && Array.isArray(rawList)) {
+        const normalized: string[] = normalizeQuoteList(rawList);
+        if (normalized.length > 0) {
+          nextQuotes.set(key, normalized);
+        }
       }
     }
     this.texts = nextTexts;
@@ -180,12 +204,12 @@ export class SessionDraftStore {
   }
 
   textOf(sessionId: string): string {
-    const value: string | undefined = this.texts[sessionId];
+    const value: string | undefined = this.texts.get(sessionId);
     return value === undefined ? '' : value;
   }
 
   quotesOf(sessionId: string): string[] {
-    const list: string[] | undefined = this.quotes[sessionId];
+    const list: string[] | undefined = this.quotes.get(sessionId);
     return list === undefined ? [] : list.slice();
   }
 
@@ -197,18 +221,11 @@ export class SessionDraftStore {
     if (sessionId.length === 0) {
       return this.textSnapshot();
     }
-    const next: Record<string, string> = {};
-    const keys: string[] = Object.keys(this.texts);
-    for (let i: number = 0; i < keys.length; i += 1) {
-      const key: string = keys[i];
-      if (key !== sessionId) {
-        next[key] = this.texts[key];
-      }
-    }
     if (text.trim().length > 0) {
-      next[sessionId] = text;
+      this.texts.set(sessionId, text);
+    } else {
+      this.texts.delete(sessionId);
     }
-    this.texts = next;
     return this.textSnapshot();
   }
 
@@ -216,44 +233,33 @@ export class SessionDraftStore {
     if (sessionId.length === 0) {
       return this.quotesSnapshot();
     }
-    const next: Record<string, string[]> = {};
-    const keys: string[] = Object.keys(this.quotes);
-    for (let i: number = 0; i < keys.length; i += 1) {
-      const key: string = keys[i];
-      if (key !== sessionId) {
-        next[key] = this.quotes[key].slice();
-      }
-    }
     const normalized: string[] = normalizeQuoteList(quotes);
     if (normalized.length > 0) {
-      next[sessionId] = normalized;
+      this.quotes.set(sessionId, normalized);
+    } else {
+      this.quotes.delete(sessionId);
     }
-    this.quotes = next;
     return this.quotesSnapshot();
   }
 
   clear(): void {
-    this.texts = {};
-    this.quotes = {};
+    this.texts.clear();
+    this.quotes.clear();
   }
 
   textSnapshot(): Record<string, string> {
     const out: Record<string, string> = {};
-    const keys: string[] = Object.keys(this.texts);
-    for (let i: number = 0; i < keys.length; i += 1) {
-      const key: string = keys[i];
-      out[key] = this.texts[key];
-    }
+    this.texts.forEach((value: string, key: string) => {
+      out[key] = value;
+    });
     return out;
   }
 
   quotesSnapshot(): Record<string, string[]> {
     const out: Record<string, string[]> = {};
-    const keys: string[] = Object.keys(this.quotes);
-    for (let i: number = 0; i < keys.length; i += 1) {
-      const key: string = keys[i];
-      out[key] = this.quotes[key].slice();
-    }
+    this.quotes.forEach((value: string[], key: string) => {
+      out[key] = value.slice();
+    });
     return out;
   }
 }

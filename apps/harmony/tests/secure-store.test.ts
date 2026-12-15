@@ -524,10 +524,19 @@ describe('draft quotes persistence', () => {
     expect(restarted.loadDraftQuotes()).toEqual({})
   })
 
-  it('recovers cleanly from malformed or non-array draft quote payloads', async () => {
+  it('recovers cleanly from malformed, array, primitive, or non-array draft quote payloads', async () => {
     const store = new mod.SecureStore()
     await store.init({})
     prefs().set('dshremote.draftQuotes.v1', '{not-valid-json')
+    expect(store.loadDraftQuotes()).toEqual({})
+
+    prefs().set('dshremote.draftQuotes.v1', JSON.stringify([['array-entry']]))
+    expect(store.loadDraftQuotes()).toEqual({})
+
+    prefs().set('dshremote.draftQuotes.v1', 'null')
+    expect(store.loadDraftQuotes()).toEqual({})
+
+    prefs().set('dshremote.draftQuotes.v1', JSON.stringify('plain-string'))
     expect(store.loadDraftQuotes()).toEqual({})
 
     prefs().set('dshremote.draftQuotes.v1', JSON.stringify({
@@ -556,17 +565,23 @@ describe('draft quotes persistence', () => {
     })
 
     // Updating only text without passing quotes preserves existing pending quotes
+    // and avoids re-writing draftQuotes to SecureStore.
+    const saveDraftQuotesSpy = vi.spyOn(runtime.store, 'saveDraftQuotes')
     runtime.saveDraft('sess-1', 'updated question')
+    expect(saveDraftQuotesSpy).not.toHaveBeenCalled()
     expect(runtime.draftOf('sess-1')).toBe('updated question')
     expect(runtime.draftQuotesOf('sess-1')).toEqual(['quoted snippet'])
+    saveDraftQuotesSpy.mockRestore()
 
     // Clearing a single session draft removes both text and quotes
     runtime.saveDraft('sess-1', '', [])
     expect(runtime.hasDraft('sess-1')).toBe(false)
     expect(runtime.hasDraft('sess-2')).toBe(true)
 
-    // clearLocalPreferences wipes all persisted draft quotes
+    // clearLocalPreferences wipes all persisted draft quotes and bumps draftRevision
+    const revisionBeforeClear = runtime.draftRevision
     runtime.clearLocalPreferences()
+    expect(runtime.draftRevision).toBe(revisionBeforeClear + 1)
     expect(runtime.hasDraft('sess-2')).toBe(false)
     expect(runtime.store.loadDraftQuotes()).toEqual({})
   })
