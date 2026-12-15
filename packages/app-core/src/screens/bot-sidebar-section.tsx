@@ -359,6 +359,7 @@ export function BotSidebarSection({
           <View style={[styles.topSearchCapsule, { backgroundColor: filterPillBg }]}>
             <Search size={15} color={colors.muted} strokeWidth={2} />
             <TextInput
+              selectionColor={colors.primary}
               value={searchQuery}
               onChangeText={onSearchChange}
               placeholder={s.bots.search}
@@ -1145,7 +1146,7 @@ function createStyles(colors: ThemeColors) {
       flexShrink: 0,
       alignItems: 'center',
       justifyContent: 'center',
-      shadowColor: '#000',
+      shadowColor: colors.shadow,
       shadowOpacity: 0.08,
       shadowRadius: 8,
       shadowOffset: { width: 0, height: 2 },
@@ -1172,7 +1173,7 @@ function createStyles(colors: ThemeColors) {
       borderRadius: 18,
     },
     rowSelected: {
-      backgroundColor: colors.surfaceStrong,
+      backgroundColor: colors.primarySoft,
     },
     rowPressed: {
       backgroundColor: colors.grouped,
@@ -1211,6 +1212,7 @@ function createStyles(colors: ThemeColors) {
     },
     rowNameSelected: {
       color: colors.primary,
+      fontWeight: '700',
     },
     inboxDate: {
       fontSize: 13,
@@ -1254,7 +1256,7 @@ function createStyles(colors: ThemeColors) {
       borderRadius: 15,
       alignItems: 'center',
       justifyContent: 'center',
-      shadowColor: '#000',
+      shadowColor: colors.shadow,
       shadowOpacity: 0.06,
       shadowRadius: 10,
       shadowOffset: { width: 0, height: 3 },
@@ -1270,7 +1272,7 @@ function createStyles(colors: ThemeColors) {
       height: 44,
       paddingHorizontal: 14,
       borderRadius: 22,
-      shadowColor: '#000',
+      shadowColor: colors.shadow,
       shadowOpacity: 0.06,
       shadowRadius: 10,
       shadowOffset: { width: 0, height: 3 },
