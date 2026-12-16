@@ -162,7 +162,7 @@ export function WorkspaceFileViewer({
   railOpen?: boolean
   onRailOpenChange?: (open: boolean) => void
 }) {
-  const { colors, scheme } = useTheme()
+  const { colors, scheme, highContrast } = useTheme()
   const insets = useSafeAreaInsets()
   const { width: windowWidth, fontScale } = useWindowDimensions()
   const [text, setText] = useState<string>()
@@ -482,9 +482,8 @@ export function WorkspaceFileViewer({
     }
     const exported = await currentAndroidExport(ref, currentStat, signal)
     if (signal.aborted) return
-    // Older installs did not record the Host version. A matching name and size alone
-    // cannot authorize opening a system file or silently downloading a second copy.
-    if (!exported && (saving || (!video && !local)) && downloads?.supported && downloads.hasPriorExport) {
+    // External previews create no public copy. Only warn before saving a possible duplicate.
+    if (saving && !exported && downloads?.supported && downloads.hasPriorExport) {
       const size = (await currentStat()).bytes
       if (size !== undefined && await downloads.hasPriorExport(filename, size)) {
         if (signal.aborted) return
@@ -748,7 +747,7 @@ export function WorkspaceFileViewer({
                   paddingBottom: Math.max(spacing.xl, insets.bottom),
                 }]}
               >
-                <DshFileTypeIcon path={file} size={42} scheme={scheme} />
+                <DshFileTypeIcon path={file} size={42} scheme={scheme} highContrast={highContrast} />
                 <Text style={[styles.unsupportedTitle, { color: colors.ink }]} numberOfLines={2}>
                   {filename}
                 </Text>
@@ -798,7 +797,7 @@ export function WorkspaceFileViewer({
                 </Text>
                 {selectingText ? (
                   <TextInput
-                    selectionColor={colors.primary}
+                    selectionColor={colors.selectionBg}
                     key={`${sessionId}:${file}:${revision}`}
                     accessibilityLabel={filename}
                     value={text}
@@ -908,7 +907,7 @@ export function WorkspaceFileViewer({
           >
             <View style={styles.menuFileHeader}>
               <View style={[styles.menuFileIconBox, { backgroundColor: colors.surfaceMuted ?? colors.surfaceStrong }]}>
-                <DshFileTypeIcon path={file} size={24} scheme={scheme} />
+                <DshFileTypeIcon path={file} size={24} scheme={scheme} highContrast={highContrast} />
               </View>
               <View style={styles.menuFileCopy}>
                 <Text numberOfLines={2} style={[styles.menuFileName, { color: colors.ink }]}>
