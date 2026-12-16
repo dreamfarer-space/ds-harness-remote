@@ -19,23 +19,29 @@
 | `apps/harmony` | #1013, #1004 |
 | `apps/server` | #1009 |
 | `apps/server/src` | #1009, #856 |
+| `cordis.patch.yml` | #1030 |
 | `fixtures/pbt-traceability.json` | #862 |
 | `package.json` | #1000, #862 |
-| `packages/app-core/src/lib` | #858 |
-| `packages/app-core/src/screens` | #1009, #957, #858 |
-| `packages/app-core/src/services` | #1009, #858, #856 |
-| `packages/app-core/src/state` | #858 |
+| `packages/app-core/src/app` | #1029 |
+| `packages/app-core/src/lib` | #1029, #858 |
+| `packages/app-core/src/locales` | #1028 |
+| `packages/app-core/src/screens` | #1028, #1009, #957, #858 |
+| `packages/app-core/src/services` | #1029, #1009, #858, #856 |
+| `packages/app-core/src/state` | #1029, #1028, #858 |
 | `packages/app-core/src/ui` | #957 |
 | `packages/client-core/src` | #1009, #861, #856 |
 | `packages/crypto/src` | #857 |
-| `packages/plugin` | #990, #862 |
-| `packages/plugin/src` | #1020, #1017, #1011, #1009, #1000, #999, #995, #990, #861, #859, #856, #776 |
+| `packages/p2p` | #1029 |
+| `packages/p2p/src` | #1029 |
+| `packages/plugin` | #1030, #990, #862 |
+| `packages/plugin/src` | #1032, #1030, #1027, #1020, #1017, #1011, #1009, #1000, #999, #995, #990, #861, #859, #856, #776 |
 | `packages/plugin/src/acp` | #859 |
 | `packages/plugin/src/client` | #1020, #1017, #1011, #999, #990, #861 |
+| `packages/plugin/src/model-share` | #1032, #1031, #1027 |
 | `packages/protocol` | #1009 |
 | `packages/protocol/src` | #1009, #857 |
 | `packages/tui` | #862 |
-| `packages/tui-plugin` | #862 |
+| `packages/tui-plugin` | #1030, #862 |
 | `packages/webrtc/src` | #857, #856 |
 | `patches/werift@0.26.0.patch` | #1000 |
 | `scripts/check-pbt-traceability.mjs` | #862 |
@@ -47,7 +53,31 @@
 | `scripts/pbt.mjs` | #862 |
 | `scripts/verify-install-migration.sh` | #1001 |
 
-## Active Upstream Open PRs (20)
+## Active Upstream Open PRs (26)
+
+### #1032: fix(plugin): restore legacy remote-host replayState on Host using localHostId
+- Author: `@luojiyin1987` | Draft: yes | Branch: `fix/model-share-host-legacy-replay-state-1025`
+- Touched files: `packages/plugin/src/index.ts`, `packages/plugin/src/model-share/host.ts`, `packages/plugin/src/service.ts`, `packages/plugin/tests/model-share-e2e.test.ts`, `packages/plugin/tests/model-share.test.ts`
+
+### #1031: fix(plugin): unwrap same-Host model-share sources on borrower to preserve replayState
+- Author: `@luojiyin1987` | Draft: yes | Branch: `fix/model-share-borrower-replay-state-1025`
+- Touched files: `packages/plugin/src/model-share/adapter.ts`, `packages/plugin/tests/model-share-e2e.test.ts`, `packages/plugin/tests/model-share.test.ts`
+
+### #1030: fix: keep agent backends disabled by default
+- Author: `@luojiyin1987` | Draft: yes | Branch: `fix/agent-backends-opt-in`
+- Touched files: `README.md`, `cordis.patch.yml`, `docs/acp-remote.md`, `docs/codex-remote.md`, `docs/design/PRODUCT.md`, `docs/design/plugin/functional-design.md`, `packages/plugin/cordis.patch.yml`, `packages/plugin/src/config.ts`, `packages/plugin/tests/acp-gateway.test.ts`, `packages/plugin/tests/config.test.ts`, `packages/tui-plugin/cordis.patch.yml`
+
+### #1029: Codex/p2p lan
+- Author: `@liguobao` | Branch: `codex/p2p-lan`
+- Touched files: `packages/app-core/src/app/use-app-lifecycle.ts`, `packages/app-core/src/lib/network-route.ts`, `packages/app-core/src/services/connection-log.ts`, `packages/app-core/src/services/connection-recovery.ts`, `packages/app-core/src/services/connection.ts`, `packages/app-core/src/services/network-route.ts`, `packages/app-core/src/services/relay-upgrade.ts`, `packages/app-core/src/services/remote-runtime.ts`, `packages/app-core/src/services/secure-transport.ts`, `packages/app-core/src/state/connection-actions.ts`, `packages/app-core/src/state/store-state.ts`, `packages/app-core/tests/app-lifecycle-hooks.test.ts`, `packages/app-core/tests/connection-log.test.ts`, `packages/app-core/tests/connection-recovery.test.ts`, `packages/app-core/tests/connection.test.ts`, _(+12 more)_
+
+### #1028: fix(app-core): 显示模型重试进度并修复会话失败提示的样式和排序
+- Author: `@canghai666x` | Branch: `fix/mobile-model-retry-and-failure-order`
+- Touched files: `packages/app-core/src/locales/de-DE.ts`, `packages/app-core/src/locales/en-US.ts`, `packages/app-core/src/locales/es-ES.ts`, `packages/app-core/src/locales/fr-FR.ts`, `packages/app-core/src/locales/ja-JP.ts`, `packages/app-core/src/locales/ru-RU.ts`, `packages/app-core/src/locales/uk-UA.ts`, `packages/app-core/src/locales/zh-CN.ts`, `packages/app-core/src/locales/zh-TW.ts`, `packages/app-core/src/screens/chat-screen.tsx`, `packages/app-core/src/screens/chat/messages.tsx`, `packages/app-core/src/state/event-reducer.ts`, `packages/app-core/src/state/session-actions.ts`, `packages/app-core/src/state/session-event-actions.ts`, `packages/app-core/src/state/session-state.ts`, _(+4 more)_
+
+### #1027: fix(plugin): preserve model-share replayState across borrower/Host boundary
+- Author: `@luojiyin1987` | Branch: `fix/model-share-replay-state-1025`
+- Touched files: `packages/plugin/src/index.ts`, `packages/plugin/src/model-share/adapter.ts`, `packages/plugin/src/model-share/host.ts`, `packages/plugin/src/model-share/replay-source.ts`, `packages/plugin/src/service.ts`, `packages/plugin/tests/model-share-e2e.test.ts`, `packages/plugin/tests/model-share.test.ts`
 
 ### #1020: feat(plugin): alert Desktop when a connected Remote task finishes
 - Author: `@zzalancelot` | Branch: `feat/desktop-task-notifications`
@@ -129,7 +159,7 @@
 - Author: `@sailtrack410` | Branch: `fix/issue-587`
 - Touched files: `packages/plugin/src/remote-session-tools.ts`, `packages/plugin/src/remote-tools.ts`, `packages/plugin/tests/remote-session-tools.test.ts`
 
-## Hot-Zone Source Files (121)
+## Hot-Zone Source Files (156)
 
 - `apps/harmony/entry/src/main/ets/pages/Index.ets` (#1004)
 - `apps/harmony/entry/src/main/ets/services/AppRuntime.ets` (#1004)
@@ -144,23 +174,47 @@
 - `apps/server/src/main.ts` (#1009)
 - `apps/server/src/server.ts` (#1009, #856)
 - `apps/server/src/store.ts` (#856)
+- `cordis.patch.yml` (#1030)
 - `fixtures/pbt-traceability.json` (#862)
 - `package.json` (#1000, #862)
+- `packages/app-core/src/app/use-app-lifecycle.ts` (#1029)
+- `packages/app-core/src/lib/network-route.ts` (#1029)
 - `packages/app-core/src/lib/workspace-tree.ts` (#858)
+- `packages/app-core/src/locales/de-DE.ts` (#1028)
+- `packages/app-core/src/locales/en-US.ts` (#1028)
+- `packages/app-core/src/locales/es-ES.ts` (#1028)
+- `packages/app-core/src/locales/fr-FR.ts` (#1028)
+- `packages/app-core/src/locales/ja-JP.ts` (#1028)
+- `packages/app-core/src/locales/ru-RU.ts` (#1028)
+- `packages/app-core/src/locales/uk-UA.ts` (#1028)
+- `packages/app-core/src/locales/zh-CN.ts` (#1028)
+- `packages/app-core/src/locales/zh-TW.ts` (#1028)
 - `packages/app-core/src/screens/chat-appearance-screen.tsx` (#957)
 - `packages/app-core/src/screens/chat-files.ts` (#1009)
-- `packages/app-core/src/screens/chat-screen.tsx` (#1009)
+- `packages/app-core/src/screens/chat-screen.tsx` (#1028, #1009)
 - `packages/app-core/src/screens/chat/chat-search.ts` (#858)
+- `packages/app-core/src/screens/chat/messages.tsx` (#1028)
 - `packages/app-core/src/screens/chat/styles.ts` (#957)
 - `packages/app-core/src/screens/chat/use-chat-attachments.ts` (#1009)
 - `packages/app-core/src/screens/workspace-file-viewer.tsx` (#1009)
 - `packages/app-core/src/screens/workspace-files-panel.tsx` (#1009)
-- `packages/app-core/src/services/connection.ts` (#1009)
+- `packages/app-core/src/services/connection-log.ts` (#1029)
+- `packages/app-core/src/services/connection-recovery.ts` (#1029)
+- `packages/app-core/src/services/connection.ts` (#1029, #1009)
 - `packages/app-core/src/services/cursor.ts` (#858)
 - `packages/app-core/src/services/inbound-share-apply.ts` (#1009)
 - `packages/app-core/src/services/native-chacha-poly.ts` (#856)
-- `packages/app-core/src/state/event-reducer.ts` (#858)
+- `packages/app-core/src/services/network-route.ts` (#1029)
+- `packages/app-core/src/services/relay-upgrade.ts` (#1029)
+- `packages/app-core/src/services/remote-runtime.ts` (#1029)
+- `packages/app-core/src/services/secure-transport.ts` (#1029)
+- `packages/app-core/src/state/connection-actions.ts` (#1029)
+- `packages/app-core/src/state/event-reducer.ts` (#1028, #858)
+- `packages/app-core/src/state/session-actions.ts` (#1028)
+- `packages/app-core/src/state/session-event-actions.ts` (#1028)
 - `packages/app-core/src/state/session-runtime.ts` (#858)
+- `packages/app-core/src/state/session-state.ts` (#1028)
+- `packages/app-core/src/state/store-state.ts` (#1029, #1028)
 - `packages/app-core/src/ui/code-block.tsx` (#957)
 - `packages/app-core/src/ui/components.tsx` (#957)
 - `packages/app-core/src/ui/file-card.tsx` (#957)
@@ -176,6 +230,12 @@
 - `packages/crypto/src/index.ts` (#857)
 - `packages/crypto/src/node-chacha-poly.ts` (#857)
 - `packages/crypto/src/noise.ts` (#857)
+- `packages/p2p/src/connect-p2p.ts` (#1029)
+- `packages/p2p/src/lan.ts` (#1029)
+- `packages/p2p/src/node.ts` (#1029)
+- `packages/p2p/src/shared-key.ts` (#1029)
+- `packages/p2p/tsconfig.json` (#1029)
+- `packages/plugin/cordis.patch.yml` (#1030)
 - `packages/plugin/package.json` (#990, #862)
 - `packages/plugin/scripts/build-bundles.mjs` (#990)
 - `packages/plugin/src/acp/adapters/antigravity-process.ts` (#859)
@@ -205,14 +265,18 @@
 - `packages/plugin/src/client/task-notifications.ts` (#1020)
 - `packages/plugin/src/client/types.ts` (#1020)
 - `packages/plugin/src/client/workspaces.ts` (#1011, #990, #861)
-- `packages/plugin/src/config.ts` (#1020)
+- `packages/plugin/src/config.ts` (#1030, #1020)
 - `packages/plugin/src/connection-controller.ts` (#1009)
 - `packages/plugin/src/control-route.ts` (#856)
 - `packages/plugin/src/control-runtime.ts` (#1020)
 - `packages/plugin/src/harness-remote-bridge.ts` (#1009, #856)
 - `packages/plugin/src/host-pairing.ts` (#856)
 - `packages/plugin/src/ice-servers.ts` (#1000)
+- `packages/plugin/src/index.ts` (#1032, #1027)
 - `packages/plugin/src/loopback-host.ts` (#856)
+- `packages/plugin/src/model-share/adapter.ts` (#1031, #1027)
+- `packages/plugin/src/model-share/host.ts` (#1032, #1027)
+- `packages/plugin/src/model-share/replay-source.ts` (#1027)
 - `packages/plugin/src/native-rtc-helper.ts` (#995)
 - `packages/plugin/src/remote-directory-browser.ts` (#856)
 - `packages/plugin/src/remote-file-download.ts` (#856)
@@ -222,7 +286,7 @@
 - `packages/plugin/src/remote-upload-client.ts` (#1009)
 - `packages/plugin/src/server-connection.ts` (#1009, #1000, #856)
 - `packages/plugin/src/server-credentials.ts` (#856)
-- `packages/plugin/src/service.ts` (#1020, #1009)
+- `packages/plugin/src/service.ts` (#1032, #1027, #1020, #1009)
 - `packages/plugin/src/transport-upgrade.ts` (#1000)
 - `packages/plugin/src/types.ts` (#1009)
 - `packages/plugin/src/virtual-peer-transfer.ts` (#861)
@@ -237,6 +301,7 @@
 - `packages/protocol/src/format.ts` (#1009)
 - `packages/protocol/src/index.ts` (#1009, #857)
 - `packages/protocol/src/wire-json.ts` (#857)
+- `packages/tui-plugin/cordis.patch.yml` (#1030)
 - `packages/tui-plugin/package.json` (#862)
 - `packages/tui/package.json` (#862)
 - `packages/webrtc/src/adaptive-transport.ts` (#856)
@@ -255,6 +320,13 @@
 
 ## Recent Open Upstream Issues (Top 30)
 
+- #1036: [Bug]: RN 待处理收件箱遗漏电脑端发起的 Harness 会话，重启 app 也无法恢复
+- #1035: [Feature]: 统一移动端 Agent 与 Bot 的运行中发送交互，单条消息可临时排队或插话且不改默认偏好 [accessibility, area: plugins, area: ui, enhancement, platform: android, platform: ios]
+- #1034: [Feature]: Android / iOS Bot 模式跟进 DS-Bot 0.4.13，优先补齐群目标控制、DeepView 卡片和附件分块上传 [area: host, area: plugins, area: ui, bug, compatibility, enhancement, platform: android, platform: ios]
+- #1026: [Bug]: 跨设备模型共享流缓冲上限（512 chunk）过低，thinking 模型突发输出时触发 MODEL_SHARE_BUFFER_LIMIT [area: connection, area: host, area: plugins, bug, performance]
+- #1025: [Bug]: 跨设备模型共享丢失 pi-ai replayState，Responses thinking 模型工具调用后 400 reasoning_text [area: host, area: plugins, bug, compatibility]
+- #1024: [Bug]: /ds-harness-remote/settings.get 与 /status 各重复请求 2 次，4 次累计 17.1s [area: host, area: plugins, area: ui, bug, performance]
+- #1023: [Feature]: Self-hosted Server: reauthorize a headless Host without allowing new enrollment [area: host, area: server, enhancement, question, security]
 - #1018: [Bug]: 建议连接三方 agent 功能默认关闭，agy acp 存在被封禁风险 [area: host, area: plugins, bug, compatibility, enhancement]
 - #1008: [Feature]: 移动端显示 DeepSeek 官方账户余额 [area: host, area: ui, enhancement, platform: android, platform: ios]
 - #1007: [Bug]: [Desktop 0.3.0-rc.1] 侧栏没有 Remote：dist/client.js 仍是旧式裸 IIFE，未使用 window.__ModuleLoader__.load [area: host, area: plugins, area: ui, bug, compatibility, status: needs-info]
@@ -271,17 +343,10 @@
 - #956: [Feature]: RN 活动坞显示 AGY 和 Codex 的结构化待办，重开会话时恢复 AGY、Kimi 清单 [area: plugins, area: ui, enhancement, platform: android, platform: ios]
 - #873: [Bug]: ACP 与 AGY (Antigravity) 在移动端 App 使用体验现状问题梳理 [area: host, area: plugins, area: ui, bug, platform: android, platform: ios]
 - #871: [Bug]: HarmonyOS PC (HMFS)：凭据锁硬链接被 EPERM 拒绝、私钥 0600 校验无法满足，Remote 无法初始化 [area: host, bug, compatibility]
-- #864: [Bug] 崩溃/断电后凭据文件被零填充：atomicWritePrivate 在 rename 前缺少 fsync [area: host, bug]
-- #850: [Feature]: 为 remote_* 工具补充模型选择能力（remote_list_models / remote_select_model） [area: host, area: plugins, enhancement]
-- #830: [Bug]: remote_* 工具无法操作 Codex 工作区：backend=codex 被输入校验拒绝（Invalid input），与 remote_list_workspaces 的返回矛盾 [area: host, area: plugins, bug, compatibility]
 - #829: [Bug]: Windows 上 Store（MSIX）安装的 Codex 探测不到，Codex 域一直 CODEX_BINARY_UNAVAILABLE [area: host, area: plugins, bug, compatibility]
 - #827: [Bug]: [Android][0.6.9] 拍照返回后提示重新连接，刚拍的照片从输入框丢失（主机侧观测到 7 次 CONNECTION_REPLACED） [area: connection, area: ui, bug, compatibility, platform: android]
 - #826: [Bug][v0.6.9] Host↔Server 控制连接心跳精确 3×25s 超时（silentMs 75014~75019），credential_refresh 重试把恢复拖到 196 秒 [area: connection, area: host, bug, performance]
-- #812: [Bug]: Windows 局域网(LAN)传输断开后不会自动重连，必须手动点击 [area: connection, area: host, bug, compatibility, status: upstream]
 - #769: [Feature]: 远程通信与 Relay 传输系统性优化建议（会话分页增量、优先级队列、二进制压缩协议与多网卡直连治理） [area: connection, area: host, area: server, compatibility, enhancement, performance, platform: android, platform: ios, platform: web]
 - #746: Hosted installer fails with user-managed Node and mixed pnpm stores [area: host, area: server, bug, compatibility, documentation]
 - #698: [Bug][Android] 切后台/息屏即断：WebRTC 数据通道被系统冻结，主机侧确认为对端主动关闭（821 次全为 WebRTC data channel closed.） [area: connection, bug, platform: android, status: needs-info]
-- #666: [Bug]: DSH Go移动端扫码授权失败 [area: connection, area: host, bug, compatibility, platform: android, status: needs-info]
-- #632: [Bug]: P2P 会话存活恰好 300.4 秒后被断开，命中 WEBRTC_LEASE_MS=3e5，connection.lease.ack 续租未生效 [area: connection, area: host, bug]
-- #546: [Bug]: HarmonyOS 真机连接必现断开：Host 在 WebRTC selected-path 探测未完成时拒绝回包并掐断整条隧道 [area: connection, bug, platform: harmony]
 - #20: iOS 版本内测招募 / iOS Beta Testing [announcement, platform: ios]
