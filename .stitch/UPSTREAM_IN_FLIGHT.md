@@ -29,9 +29,9 @@
 | `packages/client-core/src` | #1009, #861, #856 |
 | `packages/crypto/src` | #857 |
 | `packages/plugin` | #990, #862 |
-| `packages/plugin/src` | #1011, #1009, #1000, #999, #995, #990, #861, #859, #856, #776 |
+| `packages/plugin/src` | #1020, #1017, #1011, #1009, #1000, #999, #995, #990, #861, #859, #856, #776 |
 | `packages/plugin/src/acp` | #859 |
-| `packages/plugin/src/client` | #1011, #999, #990, #861 |
+| `packages/plugin/src/client` | #1020, #1017, #1011, #999, #990, #861 |
 | `packages/protocol` | #1009 |
 | `packages/protocol/src` | #1009, #857 |
 | `packages/tui` | #862 |
@@ -47,7 +47,15 @@
 | `scripts/pbt.mjs` | #862 |
 | `scripts/verify-install-migration.sh` | #1001 |
 
-## Active Upstream Open PRs (18)
+## Active Upstream Open PRs (20)
+
+### #1020: feat(plugin): alert Desktop when a connected Remote task finishes
+- Author: `@zzalancelot` | Branch: `feat/desktop-task-notifications`
+- Touched files: `packages/plugin/src/client-attention.ts`, `packages/plugin/src/client-capabilities.ts`, `packages/plugin/src/client-control.ts`, `packages/plugin/src/client-locale.ts`, `packages/plugin/src/client-runtime-contract.ts`, `packages/plugin/src/client-runtime.ts`, `packages/plugin/src/client.ts`, `packages/plugin/src/client/navigation.ts`, `packages/plugin/src/client/settings.ts`, `packages/plugin/src/client/shell.ts`, `packages/plugin/src/client/task-notifications.ts`, `packages/plugin/src/client/types.ts`, `packages/plugin/src/config.ts`, `packages/plugin/src/control-runtime.ts`, `packages/plugin/src/service.ts`, _(+6 more)_
+
+### #1017: fix(plugin): keep the Desktop remote status strip clear of titlebar controls
+- Author: `@zzalancelot` | Branch: `fix/desktop-remote-header-clearance`
+- Touched files: `packages/plugin/src/client.ts`, `packages/plugin/src/client/header-clearance.ts`, `packages/plugin/src/client/shell.ts`, `packages/plugin/tests/header-clearance.test.ts`
 
 ### #1013: fix(harmony): 切换智能体 / DS-Bot 时选中样式不刷新
 - Author: `@chengxuyuanXie` | Branch: `feat/harmony-workspace-tab-style`
@@ -121,7 +129,7 @@
 - Author: `@sailtrack410` | Branch: `fix/issue-587`
 - Touched files: `packages/plugin/src/remote-session-tools.ts`, `packages/plugin/src/remote-tools.ts`, `packages/plugin/tests/remote-session-tools.test.ts`
 
-## Hot-Zone Source Files (113)
+## Hot-Zone Source Files (121)
 
 - `apps/harmony/entry/src/main/ets/pages/Index.ets` (#1004)
 - `apps/harmony/entry/src/main/ets/services/AppRuntime.ets` (#1004)
@@ -177,22 +185,30 @@
 - `packages/plugin/src/acp/adapters/isolated-process.ts` (#859)
 - `packages/plugin/src/acp/adapters/opencode-process.ts` (#859)
 - `packages/plugin/src/acp/adapters/stdio-jsonrpc.ts` (#859)
-- `packages/plugin/src/client-capabilities.ts` (#1009)
+- `packages/plugin/src/client-attention.ts` (#1020)
+- `packages/plugin/src/client-capabilities.ts` (#1020, #1009)
 - `packages/plugin/src/client-connection.ts` (#1000)
-- `packages/plugin/src/client-locale.ts` (#1011, #990)
-- `packages/plugin/src/client-runtime-contract.ts` (#1009)
-- `packages/plugin/src/client-runtime.ts` (#1009)
-- `packages/plugin/src/client.ts` (#999)
+- `packages/plugin/src/client-control.ts` (#1020)
+- `packages/plugin/src/client-locale.ts` (#1020, #1011, #990)
+- `packages/plugin/src/client-runtime-contract.ts` (#1020, #1009)
+- `packages/plugin/src/client-runtime.ts` (#1020, #1009)
+- `packages/plugin/src/client.ts` (#1020, #1017, #999)
+- `packages/plugin/src/client/header-clearance.ts` (#1017)
 - `packages/plugin/src/client/lan-web.ts` (#999)
 - `packages/plugin/src/client/login.ts` (#990)
+- `packages/plugin/src/client/navigation.ts` (#1020)
 - `packages/plugin/src/client/oauth-qr.ts` (#861)
 - `packages/plugin/src/client/pairing.ts` (#990)
 - `packages/plugin/src/client/presentation.ts` (#1011)
-- `packages/plugin/src/client/settings.ts` (#990, #861)
-- `packages/plugin/src/client/shell.ts` (#990)
+- `packages/plugin/src/client/settings.ts` (#1020, #990, #861)
+- `packages/plugin/src/client/shell.ts` (#1020, #1017, #990)
+- `packages/plugin/src/client/task-notifications.ts` (#1020)
+- `packages/plugin/src/client/types.ts` (#1020)
 - `packages/plugin/src/client/workspaces.ts` (#1011, #990, #861)
+- `packages/plugin/src/config.ts` (#1020)
 - `packages/plugin/src/connection-controller.ts` (#1009)
 - `packages/plugin/src/control-route.ts` (#856)
+- `packages/plugin/src/control-runtime.ts` (#1020)
 - `packages/plugin/src/harness-remote-bridge.ts` (#1009, #856)
 - `packages/plugin/src/host-pairing.ts` (#856)
 - `packages/plugin/src/ice-servers.ts` (#1000)
@@ -206,7 +222,7 @@
 - `packages/plugin/src/remote-upload-client.ts` (#1009)
 - `packages/plugin/src/server-connection.ts` (#1009, #1000, #856)
 - `packages/plugin/src/server-credentials.ts` (#856)
-- `packages/plugin/src/service.ts` (#1009)
+- `packages/plugin/src/service.ts` (#1020, #1009)
 - `packages/plugin/src/transport-upgrade.ts` (#1000)
 - `packages/plugin/src/types.ts` (#1009)
 - `packages/plugin/src/virtual-peer-transfer.ts` (#861)
@@ -239,6 +255,7 @@
 
 ## Recent Open Upstream Issues (Top 30)
 
+- #1018: [Bug]: 建议连接三方 agent 功能默认关闭，agy acp 存在被封禁风险 [area: host, area: plugins, bug, compatibility, enhancement]
 - #1008: [Feature]: 移动端显示 DeepSeek 官方账户余额 [area: host, area: ui, enhancement, platform: android, platform: ios]
 - #1007: [Bug]: [Desktop 0.3.0-rc.1] 侧栏没有 Remote：dist/client.js 仍是旧式裸 IIFE，未使用 window.__ModuleLoader__.load [area: host, area: plugins, area: ui, bug, compatibility, status: needs-info]
 - #1005: [Bug]: 桌面端切到远端后，会话已切换，侧边栏仍显示本机「本地内核」且缺少远端「最近活动」 [area: host, area: plugins, area: ui, compatibility, enhancement, question]
@@ -247,7 +264,7 @@
 - #993: [Bug]: Windows vEthernet (External Switch) 被 ^veth 正则过滤导致同局域网无法直连 [area: connection, area: host, bug, compatibility]
 - #989: [Bug]: DSH 桌面本地模式下每次 DS Bot 请求都触发 /__remote/lan-status 404，控制台持续刷屏 [area: host, area: plugins, bug]
 - #980: [Bug]: 远程工作台 UI 全面排查与修复：统一各页面的视觉层级、布局与交互反馈 [area: host, area: plugins, area: ui, bug]
-- #979: [Feature] 建议将 Remote 移到侧栏底部用户按钮右侧，避免撑大「返回 DS Bot」按钮 [area: host, area: plugins, area: ui, compatibility, enhancement]
+- #979: [Feature] 建议将 Remote 移到侧栏底部用户按钮右侧，避免撑大「返回 DS Bot」按钮 [area: host, area: plugins, area: ui, bug, compatibility, enhancement]
 - #977: [Feature]: 安卓震动反馈 [area: ui, enhancement, platform: android]
 - #965: ICE 配置获取失败时会静默兜底到 stun.l.google.com（国内不可达），而不是明确失败 [area: connection, area: host, bug, compatibility, enhancement, status: upstream]
 - #960: [Bug]: 0.6.11 在 DSH 0.3.0-rc.1 上桌面侧边栏无入口——客户端注册的 sidebar.footer 槽位不存在 [area: host, area: plugins, area: ui, bug, compatibility, status: needs-info]
@@ -264,7 +281,6 @@
 - #769: [Feature]: 远程通信与 Relay 传输系统性优化建议（会话分页增量、优先级队列、二进制压缩协议与多网卡直连治理） [area: connection, area: host, area: server, compatibility, enhancement, performance, platform: android, platform: ios, platform: web]
 - #746: Hosted installer fails with user-managed Node and mixed pnpm stores [area: host, area: server, bug, compatibility, documentation]
 - #698: [Bug][Android] 切后台/息屏即断：WebRTC 数据通道被系统冻结，主机侧确认为对端主动关闭（821 次全为 WebRTC data channel closed.） [area: connection, bug, platform: android, status: needs-info]
-- #676: feat: 支持从远程客户端创建 git worktree 会话（避免同 workspace 并发改文件） [area: host, area: plugins, enhancement, platform: android, platform: web]
 - #666: [Bug]: DSH Go移动端扫码授权失败 [area: connection, area: host, bug, compatibility, platform: android, status: needs-info]
 - #632: [Bug]: P2P 会话存活恰好 300.4 秒后被断开，命中 WEBRTC_LEASE_MS=3e5，connection.lease.ack 续租未生效 [area: connection, area: host, bug]
 - #546: [Bug]: HarmonyOS 真机连接必现断开：Host 在 WebRTC selected-path 探测未完成时拒绝回包并掐断整条隧道 [area: connection, bug, platform: harmony]
