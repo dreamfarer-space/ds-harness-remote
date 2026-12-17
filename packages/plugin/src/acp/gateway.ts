@@ -23,7 +23,7 @@ import { acpApprovalItemId, type AttentionBackendObserver } from '../attention-t
 import { DetachedApprovalBudget } from '../detached-approval-budget.js'
 import { raceTurnStarting, type TurnDiffLifecycleObserver } from '../workspace-turn-diff.js'
 import type { PeerConnectionContext } from '../connection-controller.js'
-import type { SafeLogger } from '../logging.js'
+import type { LogLevel, SafeLogger } from '../logging.js'
 import { RpcError } from '../safe-error.js'
 import { assertAllowedWorkspacePath } from '../workspace-path-guard.js'
 import { readSessionUpstreamFailure } from '../session-upstream-failure.js'
@@ -37,6 +37,8 @@ import {
 import { ClaudeAcpClient } from './adapters/claude-process.js'
 import { HermesAcpClient } from './adapters/hermes-process.js'
 import { KimiAcpClient } from './adapters/kimi-process.js'
+import { CopilotAcpClient } from './adapters/copilot-process.js'
+import { findDisallowedBackendPromptCommand } from './adapters/session-models.js'
 import { PiAcpClient } from './adapters/pi-process.js'
 import { AntigravityAcpClient, AntigravityAcpError } from './adapters/antigravity-process.js'
 import {
@@ -80,7 +82,7 @@ const DETACHED_ACP_APPROVAL_METHODS: ReadonlySet<string> = new Set([
 const BACKEND_STABLE_MS = 30_000
 
 const DEFAULT_RESTART_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000] as const
-const STRICT_CATALOG_BACKENDS: ReadonlySet<string> = new Set(['pi', 'claude', 'opencode', 'hermes', 'kimi'])
+const STRICT_CATALOG_BACKENDS: ReadonlySet<string> = new Set(['pi', 'claude', 'opencode', 'hermes', 'kimi', 'copilot'])
 const ACP_DIRECTORY_ENTRY_LIMIT = 500
 const MAX_BUFFERED_ACP_FRAMES = 200
 const ACP_FRAME_BUFFER_TTL_MS = 5 * 60_000
@@ -244,7 +246,6 @@ export class AcpRemoteGateway {
     private readonly detachedApprovalBudget: DetachedApprovalBudget = new DetachedApprovalBudget(),
     private readonly turnDiff?: TurnDiffLifecycleObserver,
     private readonly probeCache?: BackendProbeCache,
-    private readonly fullAccessPresetEnabled?: () => boolean,
   ) {
     this.detachedApprovalGraceMs = clampDetachedApprovalGraceSec(detachedApprovalGraceSec) * 1_000
     this.customCreateAcp = createAcp !== undefined
@@ -266,6 +267,7 @@ export class AcpRemoteGateway {
       if (backend.id === 'claude') return new ClaudeAcpClient(binary, targetLogger, undefined, options)
       if (backend.id === 'hermes') return new HermesAcpClient(binary, targetLogger, undefined, options)
       if (backend.id === 'kimi') return new KimiAcpClient(binary, targetLogger, undefined, options)
+      if (backend.id === 'copilot') return new CopilotAcpClient(binary, targetLogger, undefined, options)
       if (backend.id === 'pi') return new PiAcpClient(binary, targetLogger, options)
       if (backend.id === 'opencode') {
         return new OpencodeAcpClient(binary, targetLogger, undefined, { args: backend.args, cwd: backend.cwd })
@@ -431,9 +433,7 @@ export class AcpRemoteGateway {
       canReadOutside: rawId => {
         const parsed = parsePublicSessionId(rawId, true)
         return parsed !== undefined
-          && this.fullAccessPresetEnabled?.() === true
           && this.sessionBackends.get(parsed.nativeId) === parsed.backend
-          && this.sessionPermissions.get(parsed.nativeId) === 'danger-full-access'
           && this.peers.get(context.connectionId) === bridge
           && this.sessionOwners.get(parsed.nativeId) === context.connectionId
       },
@@ -1086,12 +1086,16 @@ export class AcpRemoteGateway {
       const requested = typeof call.params.backend === 'string' ? call.params.backend : selected ?? this.defaultBackend()
       if (selected !== undefined && selected !== requested) throw new RpcError('INVALID_MESSAGE', 'The ACP session backend does not match.')
       const client = this.requireAcp(requested)
-      const supportsImages = requested === 'antigravity'
+      const supportsImages = requested !== 'copilot' && (requested === 'antigravity'
         || requested === 'hermes'
         || requested === 'kimi'
-        || client.capabilities?.()?.promptCapabilities?.image === true
+        || client.capabilities?.()?.promptCapabilities?.image === true)
       if (Array.isArray(call.params.prompt) && call.params.prompt.some(part => isRecord(part) && part.type === 'image') && !supportsImages) {
         throw new RpcError('METHOD_NOT_ALLOWED', 'This ACP backend does not accept image prompts.')
+      }
+      const disallowedCommand = findDisallowedBackendPromptCommand(requested, call.params.prompt)
+      if (disallowedCommand) {
+        throw new RpcError('METHOD_NOT_ALLOWED', `The Copilot ACP slash command /${disallowedCommand} is disabled.`)
       }
       if (sessionId !== undefined && !this.sessionPermissions.has(sessionId)) {
         const persistedPreset = await this.workspaceStore.getSessionPermission(sessionId)
@@ -2192,6 +2196,10 @@ export class AcpRemoteGateway {
       }
     }
     let lastError: unknown
+    // A failed candidate (commonly a missing preferred binary path that a later
+    // candidate resolves) must stay silent: launchBackendCandidate buffers that
+    // attempt's logs and discards them on failure, so only a backend that
+    // actually starts logs. If every candidate fails, report it once here.
     for (const binary of cursorBinaryCandidates(candidate.command)) {
       if (this.closed || !this.backendCurrent(candidate)) return
       try {
@@ -2202,6 +2210,11 @@ export class AcpRemoteGateway {
         lastError = error
         this.logger.debug?.('ACP candidate failed', { id: candidate.id, code: errorCode(error) })
       }
+    }
+    if (!this.closed && this.backendCurrent(candidate)) {
+      try {
+        this.logger.warn('ACP backend startup failed', { id: candidate.id, code: errorCode(lastError) })
+      } catch { /* a logging failure must never mask the launch failure */ }
     }
     if (!this.closed && this.backendCurrent(candidate)) {
       const code = errorCode(lastError)
@@ -2235,11 +2248,13 @@ export class AcpRemoteGateway {
         }
       }
     }
-    const acp = this.createAcp(binary, this.logger, effectiveBackend)
+    const startupLogger = new CandidateStartupLogger(this.logger)
+    const acp = this.createAcp(binary, startupLogger.logger, effectiveBackend)
     this.startingClients.set(acp, backend)
     try {
       await acp.start()
       if (this.closed || !this.backendCurrent(backend)) {
+        startupLogger.discard()
         await acp.close()
         return
       }
@@ -2248,6 +2263,7 @@ export class AcpRemoteGateway {
       else this.backendDiagnostics.delete(id)
       this.backendErrors.delete(id)
     } catch (error) {
+      startupLogger.discard()
       if (this.backendCurrent(backend)) {
         const diag = (error instanceof CursorAcpError ? error.authDiagnostic : undefined) ?? acp.diagnostics?.()
         if (diag) this.backendDiagnostics.set(id, diag)
@@ -2284,6 +2300,7 @@ export class AcpRemoteGateway {
       unsubscribeUnavailable,
       startedAt: Date.now(),
     })
+    startupLogger.release()
 
   }
 
@@ -2879,10 +2896,10 @@ export class AcpRemoteGateway {
     const inst = this.backendInstances.get(actualBackend)
     const caps = inst?.client.capabilities?.() ?? {}
     const authMethods = inst?.client.authMethods?.() ?? []
-    const supportsImage = actualBackend === 'antigravity'
+    const supportsImage = actualBackend !== 'copilot' && (actualBackend === 'antigravity'
       || actualBackend === 'hermes'
       || actualBackend === 'kimi'
-      || caps.promptCapabilities?.image === true
+      || caps.promptCapabilities?.image === true)
     return {
       protocolVersion: requested,
       agentInfo: {
@@ -3300,6 +3317,12 @@ export function cursorBinaryCandidates(configured: string): string[] {
       'kimi',
     ]
   }
+  if (configured === 'copilot') {
+    return [
+      join(userHome, '.local', 'bin', 'copilot'),
+      'copilot',
+    ]
+  }
   return [configured]
 }
 
@@ -3511,4 +3534,53 @@ function raceCatalogWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Pro
       error => { cleanup(); rejectPromise(error) },
     )
   })
+}
+
+type BufferedLogEntry = readonly [LogLevel, string, Record<string, unknown> | undefined]
+
+/**
+ * Buffers one candidate launch attempt's adapter logs until the gateway has
+ * registered the started client. A candidate that fails to start (e.g. a
+ * preferred binary path that does not exist while a later candidate works)
+ * must not surface warn/error noise, so its buffered entries are discarded;
+ * a successful candidate flushes its buffered entries and then forwards
+ * live. The wrapper delegates level filtering and redaction to the wrapped
+ * logger on flush, so flushing through it keeps the original semantics.
+ */
+class CandidateStartupLogger {
+  readonly logger: SafeLogger
+  private buffer: BufferedLogEntry[] = []
+  private settled = false
+
+  constructor(private readonly target: SafeLogger) {
+    const record = (level: LogLevel) => (message: string, fields?: Record<string, unknown>): void => {
+      if (this.settled) this.target[level](message, fields)
+      else this.buffer.push([level, message, fields])
+    }
+    // Plain forwarding object, not a SafeLogger instance: level filtering and
+    // formatting stay with the wrapped logger, on flush and live alike.
+    this.logger = {
+      debug: record('debug'),
+      info: record('info'),
+      warn: record('warn'),
+      error: record('error'),
+    } as unknown as SafeLogger
+  }
+
+  /** Flush buffered entries, then forward all future logs live. */
+  release(): void {
+    if (this.settled) return
+    this.settled = true
+    const pending = this.buffer
+    this.buffer = []
+    for (const [level, message, fields] of pending) {
+      try { this.target[level](message, fields) } catch { /* live logs already went out */ }
+    }
+  }
+
+  /** Drop buffered entries and forward future logs live (the failed client is closed). */
+  discard(): void {
+    this.settled = true
+    this.buffer = []
+  }
 }

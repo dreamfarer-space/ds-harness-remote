@@ -138,10 +138,9 @@ export class HostPluginRuntime {
     resolveDshWeb?: () => DshWebRuntime | undefined,
     private readonly codexStartupGraceMs: number = CODEX_STARTUP_GRACE_MS,
     attachmentHostPath?: (ref: MessageFileAttachment) => string | undefined,
-    fullAccessPresetEnabled?: () => boolean,
     // Lending factory. Resolved lazily so a Host without the `llm` service
     // simply lends nothing instead of failing to start.
-    private readonly modelShareFactory?: (deviceId: string) => ModelShareHost | undefined,
+    private readonly modelShareFactory?: (deviceId: string, localHostId?: string) => ModelShareHost | undefined,
     readArchivedSessionIds?: ReadArchivedSessionIds,
   ) {
     this.terminalEnabled = config.terminal.enabled
@@ -201,7 +200,6 @@ export class HostPluginRuntime {
       this.detachedApprovalBudget,
       this.turnDiff,
       this.probeCache,
-      fullAccessPresetEnabled,
     )
     // Each operation runs on its own owner Peer minted from the Host gateway,
     // so its lifetime is independent of the client connection that submitted it.
@@ -254,12 +252,11 @@ export class HostPluginRuntime {
             this.harnessVersion,
             new TerminalPolicy(() => this.terminalEnabled, context.peerDeviceId, this.terminalOwners),
             new CodexWorkspaceBridge(
-              (threadId, signal) => this.codex.resolveThreadWorkspace(context.connectionId, threadId),
+              threadId => this.codex.resolveThreadWorkspace(context.connectionId, threadId),
               () => this.terminalEnabled,
               this.codexWorkspaceState,
               this.terminalSpawner,
-              threadId => fullAccessPresetEnabled?.() === true
-                && this.codex.hasFullWorkspaceAccess(context.connectionId, threadId),
+              () => this.codex.hasWorkspacePeer(context.connectionId),
             ),
             workspaceUploadRootResolver(
               peerGateway,
@@ -275,7 +272,6 @@ export class HostPluginRuntime {
             this.sessionListCache,
             this.turnDiff,
             { mode: context.transportMode, member: context.memberRelayUpload },
-            fullAccessPresetEnabled,
             this.readArchivedSessionIds,
           )
         : undefined
@@ -360,7 +356,7 @@ export class HostPluginRuntime {
           event => send(createEvent('attention.follow.event', event)),
         ),
         context.enableLargeSecureMessages,
-        this.modelShareFactory?.(context.peerDeviceId),
+        this.modelShareFactory?.(context.peerDeviceId, this.identity?.deviceId),
       )
     }, this.logger)
     if (config.serverUrl !== undefined) {
