@@ -19,20 +19,27 @@
 | `apps/server` | #1009 |
 | `apps/server/src` | #1009 |
 | `package.json` | #1000 |
-| `packages/app-core/src/screens` | #1009, #957 |
-| `packages/app-core/src/services` | #1009 |
+| `packages/app-core/src` | #1061 |
+| `packages/app-core/src/screens` | #1061, #1009, #957 |
+| `packages/app-core/src/services` | #1061, #1009 |
+| `packages/app-core/src/state` | #1061 |
 | `packages/app-core/src/ui` | #957 |
-| `packages/client-core/src` | #1009 |
+| `packages/client-core/src` | #1061, #1009 |
 | `packages/plugin` | #990 |
-| `packages/plugin/src` | #1060, #1017, #1011, #1009, #1000, #990 |
+| `packages/plugin/src` | #1061, #1060, #1017, #1011, #1009, #1000, #990 |
+| `packages/plugin/src/acp` | #1061 |
 | `packages/plugin/src/client` | #1060, #1017, #1011, #990 |
 | `packages/plugin/src/codex` | #1060 |
 | `packages/plugin/src/model-share` | #1056 |
 | `packages/protocol` | #1009 |
-| `packages/protocol/src` | #1009 |
+| `packages/protocol/src` | #1061, #1009 |
 | `patches/werift@0.26.0.patch` | #1000 |
 
-## Active Upstream Open PRs (8)
+## Active Upstream Open PRs (9)
+
+### #1061: feat(acp,app-core): 适配 Antigravity CLI 1.6.0 会话恢复、按消息分叉与实时状态同步
+- Author: `@gcnyin` | Branch: `feat/agy-cli-1.6-adapt`
+- Touched files: `docs/acp-remote.md`, `docs/protocol.md`, `packages/app-core/src/screens/message-actions.tsx`, `packages/app-core/src/screens/session-context-menu-modal.tsx`, `packages/app-core/src/services/connection.ts`, `packages/app-core/src/services/cursor.ts`, `packages/app-core/src/services/remote-runtime.ts`, `packages/app-core/src/state/connection-actions.ts`, `packages/app-core/src/state/event-reducer.ts`, `packages/app-core/src/state/session-actions.ts`, `packages/app-core/src/state/session-event-actions.ts`, `packages/app-core/src/state/session-runtime.ts`, `packages/app-core/src/state/store-state.ts`, `packages/app-core/src/state/store.ts`, `packages/app-core/src/types.ts`, _(+18 more)_
 
 ### #1060: perf(plugin): coalesce startup control reads and backend probes (#1024)
 - Author: `@karlmoriaty` | Branch: `fix/plugin-control-dedupe`
@@ -66,7 +73,7 @@
 - Author: `@dreamfarer-space` | Branch: `upstream/unify-borders-corners-elevation`
 - Touched files: `packages/app-core/src/screens/chat-appearance-screen.tsx`, `packages/app-core/src/screens/chat/styles.ts`, `packages/app-core/src/ui/code-block.tsx`, `packages/app-core/src/ui/components.tsx`, `packages/app-core/src/ui/file-card.tsx`, `packages/app-core/src/ui/platform-style.ts`, `packages/app-core/src/ui/quote-preview.tsx`, `packages/app-core/src/ui/review-card.tsx`
 
-## Hot-Zone Source Files (58)
+## Hot-Zone Source Files (81)
 
 - `apps/server/.env.example` (#1009)
 - `apps/server/compose.yaml` (#1009)
@@ -80,21 +87,44 @@
 - `packages/app-core/src/screens/chat-screen.tsx` (#1009)
 - `packages/app-core/src/screens/chat/styles.ts` (#957)
 - `packages/app-core/src/screens/chat/use-chat-attachments.ts` (#1009)
+- `packages/app-core/src/screens/message-actions.tsx` (#1061)
+- `packages/app-core/src/screens/session-context-menu-modal.tsx` (#1061)
 - `packages/app-core/src/screens/workspace-file-viewer.tsx` (#1009)
 - `packages/app-core/src/screens/workspace-files-panel.tsx` (#1009)
-- `packages/app-core/src/services/connection.ts` (#1009)
+- `packages/app-core/src/services/connection.ts` (#1061, #1009)
+- `packages/app-core/src/services/cursor.ts` (#1061)
 - `packages/app-core/src/services/inbound-share-apply.ts` (#1009)
+- `packages/app-core/src/services/remote-runtime.ts` (#1061)
+- `packages/app-core/src/state/connection-actions.ts` (#1061)
+- `packages/app-core/src/state/event-reducer.ts` (#1061)
+- `packages/app-core/src/state/session-actions.ts` (#1061)
+- `packages/app-core/src/state/session-event-actions.ts` (#1061)
+- `packages/app-core/src/state/session-runtime.ts` (#1061)
+- `packages/app-core/src/state/store-state.ts` (#1061)
+- `packages/app-core/src/state/store.ts` (#1061)
+- `packages/app-core/src/types.ts` (#1061)
 - `packages/app-core/src/ui/code-block.tsx` (#957)
 - `packages/app-core/src/ui/components.tsx` (#957)
 - `packages/app-core/src/ui/file-card.tsx` (#957)
 - `packages/app-core/src/ui/platform-style.ts` (#957)
 - `packages/app-core/src/ui/quote-preview.tsx` (#957)
 - `packages/app-core/src/ui/review-card.tsx` (#957)
+- `packages/client-core/src/acp-client.ts` (#1061)
 - `packages/client-core/src/remote-gateway.ts` (#1009)
 - `packages/client-core/src/workspace-download.ts` (#1009)
 - `packages/plugin/package.json` (#990)
 - `packages/plugin/scripts/build-bundles.mjs` (#990)
-- `packages/plugin/src/client-capabilities.ts` (#1009)
+- `packages/plugin/src/acp/adapters/antigravity-acp.ts` (#1061)
+- `packages/plugin/src/acp/adapters/antigravity/models.ts` (#1061)
+- `packages/plugin/src/acp/adapters/auth-diagnostics.ts` (#1061)
+- `packages/plugin/src/acp/adapters/claude-process.ts` (#1061)
+- `packages/plugin/src/acp/adapters/cursor-process.ts` (#1061)
+- `packages/plugin/src/acp/gateway.ts` (#1061)
+- `packages/plugin/src/acp/history-events.ts` (#1061)
+- `packages/plugin/src/acp/method-policy.ts` (#1061)
+- `packages/plugin/src/acp/virtual-contract.ts` (#1061)
+- `packages/plugin/src/acp/virtual-history.ts` (#1061)
+- `packages/plugin/src/client-capabilities.ts` (#1061, #1009)
 - `packages/plugin/src/client-connection.ts` (#1000)
 - `packages/plugin/src/client-locale.ts` (#1011, #990)
 - `packages/plugin/src/client-runtime-contract.ts` (#1009)
@@ -117,14 +147,14 @@
 - `packages/plugin/src/remote-file-upload.ts` (#1009)
 - `packages/plugin/src/remote-upload-client.ts` (#1009)
 - `packages/plugin/src/server-connection.ts` (#1009, #1000)
-- `packages/plugin/src/service.ts` (#1009)
+- `packages/plugin/src/service.ts` (#1061, #1009)
 - `packages/plugin/src/transport-upgrade.ts` (#1000)
 - `packages/plugin/src/types.ts` (#1009)
 - `packages/plugin/src/workspace-transfer-limits.ts` (#1009)
 - `packages/plugin/src/workspace-upload.ts` (#1009)
 - `packages/protocol/package.json` (#1009)
 - `packages/protocol/src/format.ts` (#1009)
-- `packages/protocol/src/index.ts` (#1009)
+- `packages/protocol/src/index.ts` (#1061, #1009)
 - `patches/werift@0.26.0.patch` (#1000)
 
 ## Recent Open Upstream Issues (Top 30)
