@@ -21,33 +21,29 @@
 | `cordis.patch.yml` | #1030 |
 | `package.json` | #1000 |
 | `packages/app-core/src/screens` | #1009, #957 |
-| `packages/app-core/src/services` | #1051, #1009 |
-| `packages/app-core/src/state` | #1051 |
+| `packages/app-core/src/services` | #1009 |
 | `packages/app-core/src/ui` | #957 |
 | `packages/client-core/src` | #1009 |
-| `packages/plugin` | #1030, #990 |
-| `packages/plugin/src` | #1030, #1017, #1011, #1009, #1000, #995, #990, #776 |
-| `packages/plugin/src/client` | #1050, #1017, #1011, #990 |
-| `packages/plugin/src/codex` | #1051 |
-| `packages/plugin/src/model-share` | #1031 |
+| `packages/plugin` | #1057, #1030, #990 |
+| `packages/plugin/src` | #1057, #1030, #1017, #1011, #1009, #1000, #990 |
+| `packages/plugin/src/acp` | #1057 |
+| `packages/plugin/src/client` | #1057, #1017, #1011, #990 |
+| `packages/plugin/src/hive` | #1057 |
+| `packages/plugin/src/model-share` | #1056 |
 | `packages/protocol` | #1009 |
 | `packages/protocol/src` | #1009 |
 | `packages/tui-plugin` | #1030 |
 | `patches/werift@0.26.0.patch` | #1000 |
 
-## Active Upstream Open PRs (12)
+## Active Upstream Open PRs (9)
 
-### #1051: fix(codex): restore missing workspace sessions and chat history on mobile
-- Author: `@zzalancelot` | Branch: `fix/mobile-workspace-sessions`
-- Touched files: `packages/app-core/src/services/codex.ts`, `packages/app-core/src/state/codex-reconcile.ts`, `packages/app-core/src/state/session-actions.ts`, `packages/app-core/src/state/workspace-actions.ts`, `packages/app-core/tests/codex.test.ts`, `packages/app-core/tests/fast-browse.test.ts`, `packages/app-core/tests/state-operation-isolation.test.ts`, `packages/plugin/src/codex/workspace-authority.ts`, `packages/plugin/tests/codex-subsystems.test.ts`
+### #1057: feat(plugin): 支持 DSH Go Hive 房间及 Codex、ACP 会话恢复
+- Author: `@liguobao` | Branch: `feat/dsh-go-hive-acp-compat`
+- Touched files: `docs/design/plugin/functional-design.md`, `docs/protocol.md`, `packages/plugin/public.d.ts`, `packages/plugin/src/acp/gateway.ts`, `packages/plugin/src/acp/peer-bridge.ts`, `packages/plugin/src/client-locale.ts`, `packages/plugin/src/client-runtime-contract.ts`, `packages/plugin/src/client/settings.ts`, `packages/plugin/src/client/types.ts`, `packages/plugin/src/config.ts`, `packages/plugin/src/control-runtime.ts`, `packages/plugin/src/harness-remote-bridge.ts`, `packages/plugin/src/hive/dsh.ts`, `packages/plugin/src/hive/feed.ts`, `packages/plugin/src/hive/history.ts`, _(+11 more)_
 
-### #1050: fix(plugin): restore the device name and Exit action in the compact Remote sidebar
-- Author: `@zzalancelot` | Branch: `codex/fix-remote-sidebar-entry`
-- Touched files: `packages/plugin/src/client/account-entry.ts`, `packages/plugin/tests/sidebar-account-entry.test.ts`
-
-### #1031: fix(plugin): unwrap same-Host model-share sources on borrower to preserve replayState
-- Author: `@luojiyin1987` | Draft: yes | Branch: `fix/model-share-borrower-replay-state-1025`
-- Touched files: `packages/plugin/src/model-share/adapter.ts`, `packages/plugin/tests/model-share-e2e.test.ts`, `packages/plugin/tests/model-share.test.ts`
+### #1056: fix(model-share): raise chunk buffer ceiling and drain in bounded batches (#1026)
+- Author: `@ashishdhillon` | Branch: `fix/model-share-chunk-buffer-limit-1026`
+- Touched files: `packages/plugin/src/model-share/host.ts`, `packages/plugin/tests/model-share.test.ts`
 
 ### #1030: fix: keep agent backends disabled by default
 - Author: `@luojiyin1987` | Branch: `fix/agent-backends-opt-in`
@@ -69,10 +65,6 @@
 - Author: `@yuxuan-fan` | Branch: `fix/ice-no-silent-google-stun`
 - Touched files: `docs/network.md`, `package.json`, `packages/plugin/src/client-connection.ts`, `packages/plugin/src/ice-servers.ts`, `packages/plugin/src/server-connection.ts`, `packages/plugin/src/transport-upgrade.ts`, `packages/plugin/tests/ice-servers.test.ts`, `packages/plugin/tests/werift-rtc.test.ts`, `patches/werift@0.26.0.patch`
 
-### #995: fix(webrtc): keep the Hyper-V external switch as a physical LAN uplink
-- Author: `@gongfpp` | Branch: `fix/993-vethernet-bridge`
-- Touched files: `packages/plugin/src/native-rtc-helper.ts`, `packages/plugin/src/werift-rtc.ts`, `packages/plugin/tests/werift-rtc.test.ts`
-
 ### #990: fix(plugin): 对齐远程工作台登录、配对与主机目录选择界面
 - Author: `@hairyfbot` | Branch: `dsh/rework-remote-workbench-ui`
 - Touched files: `packages/plugin/package.json`, `packages/plugin/scripts/build-bundles.mjs`, `packages/plugin/src/client-locale.ts`, `packages/plugin/src/client/login.ts`, `packages/plugin/src/client/pairing.ts`, `packages/plugin/src/client/settings.ts`, `packages/plugin/src/client/shell.ts`, `packages/plugin/src/client/workspaces.ts`
@@ -81,11 +73,7 @@
 - Author: `@dreamfarer-space` | Branch: `upstream/unify-borders-corners-elevation`
 - Touched files: `packages/app-core/src/screens/chat-appearance-screen.tsx`, `packages/app-core/src/screens/chat/styles.ts`, `packages/app-core/src/ui/code-block.tsx`, `packages/app-core/src/ui/components.tsx`, `packages/app-core/src/ui/file-card.tsx`, `packages/app-core/src/ui/platform-style.ts`, `packages/app-core/src/ui/quote-preview.tsx`, `packages/app-core/src/ui/review-card.tsx`
 
-### #776: fix(plugin): let session/list and session/message run without a workspaceId
-- Author: `@sailtrack410` | Branch: `fix/issue-587`
-- Touched files: `packages/plugin/src/remote-session-tools.ts`, `packages/plugin/src/remote-tools.ts`, `packages/plugin/tests/remote-session-tools.test.ts`
-
-## Hot-Zone Source Files (69)
+## Hot-Zone Source Files (71)
 
 - `apps/server/.env.example` (#1009)
 - `apps/server/compose.yaml` (#1009)
@@ -102,12 +90,8 @@
 - `packages/app-core/src/screens/chat/use-chat-attachments.ts` (#1009)
 - `packages/app-core/src/screens/workspace-file-viewer.tsx` (#1009)
 - `packages/app-core/src/screens/workspace-files-panel.tsx` (#1009)
-- `packages/app-core/src/services/codex.ts` (#1051)
 - `packages/app-core/src/services/connection.ts` (#1009)
 - `packages/app-core/src/services/inbound-share-apply.ts` (#1009)
-- `packages/app-core/src/state/codex-reconcile.ts` (#1051)
-- `packages/app-core/src/state/session-actions.ts` (#1051)
-- `packages/app-core/src/state/workspace-actions.ts` (#1051)
 - `packages/app-core/src/ui/code-block.tsx` (#957)
 - `packages/app-core/src/ui/components.tsx` (#957)
 - `packages/app-core/src/ui/file-card.tsx` (#957)
@@ -118,37 +102,43 @@
 - `packages/client-core/src/workspace-download.ts` (#1009)
 - `packages/plugin/cordis.patch.yml` (#1030)
 - `packages/plugin/package.json` (#990)
+- `packages/plugin/public.d.ts` (#1057)
 - `packages/plugin/scripts/build-bundles.mjs` (#990)
+- `packages/plugin/src/acp/gateway.ts` (#1057)
+- `packages/plugin/src/acp/peer-bridge.ts` (#1057)
 - `packages/plugin/src/client-capabilities.ts` (#1009)
 - `packages/plugin/src/client-connection.ts` (#1000)
-- `packages/plugin/src/client-locale.ts` (#1011, #990)
-- `packages/plugin/src/client-runtime-contract.ts` (#1009)
+- `packages/plugin/src/client-locale.ts` (#1057, #1011, #990)
+- `packages/plugin/src/client-runtime-contract.ts` (#1057, #1009)
 - `packages/plugin/src/client-runtime.ts` (#1009)
 - `packages/plugin/src/client.ts` (#1017)
-- `packages/plugin/src/client/account-entry.ts` (#1050)
 - `packages/plugin/src/client/header-clearance.ts` (#1017)
 - `packages/plugin/src/client/login.ts` (#990)
 - `packages/plugin/src/client/pairing.ts` (#990)
 - `packages/plugin/src/client/presentation.ts` (#1011)
-- `packages/plugin/src/client/settings.ts` (#990)
+- `packages/plugin/src/client/settings.ts` (#1057, #990)
 - `packages/plugin/src/client/shell.ts` (#1017, #990)
+- `packages/plugin/src/client/types.ts` (#1057)
 - `packages/plugin/src/client/workspaces.ts` (#1011, #990)
-- `packages/plugin/src/codex/workspace-authority.ts` (#1051)
-- `packages/plugin/src/config.ts` (#1030)
+- `packages/plugin/src/config.ts` (#1057, #1030)
 - `packages/plugin/src/connection-controller.ts` (#1009)
-- `packages/plugin/src/harness-remote-bridge.ts` (#1009)
+- `packages/plugin/src/control-runtime.ts` (#1057)
+- `packages/plugin/src/harness-remote-bridge.ts` (#1057, #1009)
+- `packages/plugin/src/hive/dsh.ts` (#1057)
+- `packages/plugin/src/hive/feed.ts` (#1057)
+- `packages/plugin/src/hive/history.ts` (#1057)
+- `packages/plugin/src/hive/host.ts` (#1057)
+- `packages/plugin/src/hive/modes.ts` (#1057)
+- `packages/plugin/src/hive/neighbours.ts` (#1057)
+- `packages/plugin/src/hive/room.ts` (#1057)
 - `packages/plugin/src/ice-servers.ts` (#1000)
-- `packages/plugin/src/model-share/adapter.ts` (#1031)
-- `packages/plugin/src/native-rtc-helper.ts` (#995)
+- `packages/plugin/src/model-share/host.ts` (#1056)
 - `packages/plugin/src/remote-file-upload.ts` (#1009)
-- `packages/plugin/src/remote-session-tools.ts` (#776)
-- `packages/plugin/src/remote-tools.ts` (#776)
 - `packages/plugin/src/remote-upload-client.ts` (#1009)
 - `packages/plugin/src/server-connection.ts` (#1009, #1000)
-- `packages/plugin/src/service.ts` (#1009)
+- `packages/plugin/src/service.ts` (#1057, #1009)
 - `packages/plugin/src/transport-upgrade.ts` (#1000)
 - `packages/plugin/src/types.ts` (#1009)
-- `packages/plugin/src/werift-rtc.ts` (#995)
 - `packages/plugin/src/workspace-transfer-limits.ts` (#1009)
 - `packages/plugin/src/workspace-upload.ts` (#1009)
 - `packages/protocol/package.json` (#1009)
@@ -159,12 +149,11 @@
 
 ## Recent Open Upstream Issues (Top 30)
 
-- #1047: [Bug]: [iOS 0.6.11] 空闲会话中聊天列表约 12Hz 在两个滚动位置间反复回跳（相距 836px，期间零请求）
+- #1054: [Feature]: 评估升级 Expo SDK 58 / React Native 0.88，改善长会话滚动稳定性 [area: ui, compatibility, enhancement, performance, platform: android, platform: ios]
+- #1047: [Bug]: [iOS 0.6.11] 空闲会话中聊天列表约 12Hz 在两个滚动位置间反复回跳（相距 836px，期间零请求） [area: ui, bug, platform: ios, status: needs-reproduction]
 - #1044: [Bug]: 已发布的 ds-harness-remote-tui 0.6.11 在非 0.2.3-alpha.4 宿主上被 DSH 启动器版本检查禁用：13 行 disabled、Host 永远 pending [area: host, area: plugins, bug, compatibility]
 - #1043: [Feature]: 支持用户自定义第三方 DSH 插件的 Remote RPC 转发白名单 [area: host, area: plugins, area: ui, compatibility, enhancement, security]
 - #1037: [Bug]: Remote Web 连接 Codex 时，TURN 下工作区大图持续转圈并加载失败，切换 Relay 后正常 [area: connection, area: host, bug, platform: ios, platform: web, status: needs-info]
-- #1035: [Feature]: 统一移动端 Agent 与 Bot 的运行中发送交互，单条消息可临时排队或插话且不改默认偏好 [accessibility, area: plugins, area: ui, enhancement, platform: android, platform: ios]
-- #1034: [Feature]: Android / iOS Bot 模式跟进 DS-Bot 0.4.13，优先补齐群目标控制、DeepView 卡片和附件分块上传 [area: host, area: plugins, area: ui, bug, compatibility, enhancement, platform: android, platform: ios]
 - #1026: [Bug]: 跨设备模型共享流缓冲上限（512 chunk）过低，thinking 模型突发输出时触发 MODEL_SHARE_BUFFER_LIMIT [area: connection, area: host, area: plugins, bug, performance]
 - #1024: [Bug]: /ds-harness-remote/settings.get 与 /status 各重复请求 2 次，4 次累计 17.1s [area: host, area: plugins, area: ui, bug, performance]
 - #1023: [Feature]: Self-hosted Server: reauthorize a headless Host without allowing new enrollment [area: host, area: server, enhancement, question, security]
@@ -174,18 +163,19 @@
 - #1005: [Bug]: 桌面端切到远端后，会话已切换，侧边栏仍显示本机「本地内核」且缺少远端「最近活动」 [area: host, area: plugins, area: ui, compatibility, enhancement, question]
 - #998: [Feature]: Brazilian Portuguese (pt-BR) for the Android and iOS app [area: ui, enhancement, platform: android, platform: ios]
 - #996: [性能]: Host 与 React Native 客户端高频热路径排查（按触发频率排序） [area: connection, area: host, area: plugins, area: ui, enhancement, performance, platform: android, platform: ios]
-- #993: [Bug]: Windows vEthernet (External Switch) 被 ^veth 正则过滤导致同局域网无法直连 [area: connection, area: host, bug, compatibility]
 - #980: [Bug]: 远程工作台 UI 全面排查与修复：统一各页面的视觉层级、布局与交互反馈 [area: host, area: plugins, area: ui, bug]
-- #979: [Feature] 建议将 Remote 移到侧栏底部用户按钮右侧，避免撑大「返回 DS Bot」按钮 [area: host, area: plugins, area: ui, bug, compatibility, enhancement]
-- #977: [Feature]: 安卓震动反馈 [area: ui, enhancement, platform: android]
 - #965: ICE 配置获取失败时会静默兜底到 stun.l.google.com（国内不可达），而不是明确失败 [area: connection, area: host, bug, compatibility, enhancement, status: upstream]
 - #960: [Bug]: 0.6.11 在 DSH 0.3.0-rc.1 上桌面侧边栏无入口——客户端注册的 sidebar.footer 槽位不存在 [area: host, area: plugins, area: ui, bug, compatibility, status: needs-info]
-- #956: [Feature]: RN 活动坞显示 AGY 和 Codex 的结构化待办，重开会话时恢复 AGY、Kimi 清单 [area: plugins, area: ui, enhancement, platform: android, platform: ios]
 - #873: [Bug]: ACP 与 AGY (Antigravity) 在移动端 App 使用体验现状问题梳理 [area: host, area: plugins, area: ui, bug, platform: android, platform: ios]
 - #871: [Bug]: HarmonyOS PC (HMFS)：凭据锁硬链接被 EPERM 拒绝、私钥 0600 校验无法满足，Remote 无法初始化 [area: host, bug, compatibility]
+- #865: [Feature]: @dsh-remote/webrtc这个包能发布出来吗 [area: connection, enhancement]
+- #864: [Bug] 崩溃/断电后凭据文件被零填充：atomicWritePrivate 在 rename 前缺少 fsync [area: host, bug]
+- #830: [Bug]: remote_* 工具无法操作 Codex 工作区：backend=codex 被输入校验拒绝（Invalid input），与 remote_list_workspaces 的返回矛盾 [area: host, area: plugins, bug, compatibility]
+- #829: [Bug]: Windows 上 Store（MSIX）安装的 Codex 探测不到，Codex 域一直 CODEX_BINARY_UNAVAILABLE [area: host, area: plugins, bug, compatibility]
 - #827: [Bug]: [Android][0.6.9] 拍照返回后提示重新连接，刚拍的照片从输入框丢失（主机侧观测到 7 次 CONNECTION_REPLACED） [area: connection, area: ui, bug, compatibility, platform: android]
 - #826: [Bug][v0.6.9] Host↔Server 控制连接心跳精确 3×25s 超时（silentMs 75014~75019），credential_refresh 重试把恢复拖到 196 秒 [area: connection, area: host, bug, performance]
 - #769: [Feature]: 远程通信与 Relay 传输系统性优化建议（会话分页增量、优先级队列、二进制压缩协议与多网卡直连治理） [area: connection, area: host, area: server, compatibility, enhancement, performance, platform: android, platform: ios, platform: web]
 - #746: Hosted installer fails with user-managed Node and mixed pnpm stores [area: host, area: server, bug, compatibility, documentation]
+- #739: [Bug]: 事件序列模型失效 [area: connection, area: host, area: ui, bug, compatibility, platform: android]
 - #698: [Bug][Android] 切后台/息屏即断：WebRTC 数据通道被系统冻结，主机侧确认为对端主动关闭（821 次全为 WebRTC data channel closed.） [area: connection, bug, platform: android, status: needs-info]
 - #20: iOS 版本内测招募 / iOS Beta Testing [announcement, platform: ios]
