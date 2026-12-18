@@ -16,21 +16,17 @@
 
 | Directory / Area | Open Upstream PRs |
 | --- | --- |
-| `apps/ios/ios` | #1046 |
 | `apps/server` | #1009 |
 | `apps/server/src` | #1009 |
 | `cordis.patch.yml` | #1030 |
 | `package.json` | #1000 |
-| `packages/app-core` | #1046 |
-| `packages/app-core/src/app` | #1046 |
-| `packages/app-core/src/lib` | #1046 |
-| `packages/app-core/src/screens` | #1046, #1009, #957 |
+| `packages/app-core/src/screens` | #1009, #957 |
 | `packages/app-core/src/services` | #1009 |
-| `packages/app-core/src/ui` | #1046, #957 |
+| `packages/app-core/src/ui` | #957 |
 | `packages/client-core/src` | #1009 |
 | `packages/plugin` | #1030, #990 |
 | `packages/plugin/src` | #1030, #1017, #1011, #1009, #1000, #995, #990, #776 |
-| `packages/plugin/src/client` | #1017, #1011, #990 |
+| `packages/plugin/src/client` | #1050, #1017, #1011, #990 |
 | `packages/plugin/src/model-share` | #1031 |
 | `packages/protocol` | #1009 |
 | `packages/protocol/src` | #1009 |
@@ -39,9 +35,9 @@
 
 ## Active Upstream Open PRs (11)
 
-### #1046: fix(app-core): 补齐高对比度长尾：禁用透明度、结构描边、遮罩烘焙与选区色
-- Author: `@gcnyin` | Branch: `fix/app-core-high-contrast-long-tail`
-- Touched files: `apps/ios/ios/DSHRemote/Images.xcassets/SplashScreenBackground.colorset/Contents.json`, `docs/design/DESIGN.md`, `packages/app-core/App.tsx`, `packages/app-core/src/app/use-app-lifecycle.ts`, `packages/app-core/src/lib/navigation.ts`, `packages/app-core/src/screens/attention-inbox/attention-inbox-pill.tsx`, `packages/app-core/src/screens/attention-inbox/styles.ts`, `packages/app-core/src/screens/automation/styles.ts`, `packages/app-core/src/screens/bot-mode-screen.tsx`, `packages/app-core/src/screens/bot-sidebar-section.tsx`, `packages/app-core/src/screens/bot/aside.tsx`, `packages/app-core/src/screens/bot/browser-pane.tsx`, `packages/app-core/src/screens/bot/cards.tsx`, `packages/app-core/src/screens/bot/conversation-list.tsx`, `packages/app-core/src/screens/bot/ds-bot-settings-screen.tsx`, _(+69 more)_
+### #1050: fix(plugin): restore the device name and Exit action in the compact Remote sidebar
+- Author: `@zzalancelot` | Branch: `codex/fix-remote-sidebar-entry`
+- Touched files: `packages/plugin/src/client/account-entry.ts`, `packages/plugin/tests/sidebar-account-entry.test.ts`
 
 ### #1031: fix(plugin): unwrap same-Host model-share sources on borrower to preserve replayState
 - Author: `@luojiyin1987` | Draft: yes | Branch: `fix/model-share-borrower-replay-state-1025`
@@ -83,9 +79,8 @@
 - Author: `@sailtrack410` | Branch: `fix/issue-587`
 - Touched files: `packages/plugin/src/remote-session-tools.ts`, `packages/plugin/src/remote-tools.ts`, `packages/plugin/tests/remote-session-tools.test.ts`
 
-## Hot-Zone Source Files (136)
+## Hot-Zone Source Files (64)
 
-- `apps/ios/ios/DSHRemote/Images.xcassets/SplashScreenBackground.colorset/Contents.json` (#1046)
 - `apps/server/.env.example` (#1009)
 - `apps/server/compose.yaml` (#1009)
 - `apps/server/src/config.ts` (#1009)
@@ -94,93 +89,21 @@
 - `apps/server/src/server.ts` (#1009)
 - `cordis.patch.yml` (#1030)
 - `package.json` (#1000)
-- `packages/app-core/App.tsx` (#1046)
-- `packages/app-core/src/app/use-app-lifecycle.ts` (#1046)
-- `packages/app-core/src/lib/navigation.ts` (#1046)
-- `packages/app-core/src/screens/attention-inbox/attention-inbox-pill.tsx` (#1046)
-- `packages/app-core/src/screens/attention-inbox/styles.ts` (#1046)
-- `packages/app-core/src/screens/automation/styles.ts` (#1046)
-- `packages/app-core/src/screens/bot-mode-screen.tsx` (#1046)
-- `packages/app-core/src/screens/bot-sidebar-section.tsx` (#1046)
-- `packages/app-core/src/screens/bot/aside.tsx` (#1046)
-- `packages/app-core/src/screens/bot/browser-pane.tsx` (#1046)
-- `packages/app-core/src/screens/bot/cards.tsx` (#1046)
-- `packages/app-core/src/screens/bot/conversation-list.tsx` (#1046)
-- `packages/app-core/src/screens/bot/ds-bot-settings-screen.tsx` (#1046)
-- `packages/app-core/src/screens/bot/ds-bot-settings-styles.ts` (#1046)
-- `packages/app-core/src/screens/bot/ds-bot-settings-subpages.tsx` (#1046)
-- `packages/app-core/src/screens/bot/editor.tsx` (#1046)
-- `packages/app-core/src/screens/bot/interactive-cards.tsx` (#1046)
-- `packages/app-core/src/screens/bot/panel-styles.ts` (#1046)
-- `packages/app-core/src/screens/bot/popover-menu.tsx` (#1046)
-- `packages/app-core/src/screens/bot/profile-page.tsx` (#1046)
-- `packages/app-core/src/screens/bot/profile-sections.tsx` (#1046)
-- `packages/app-core/src/screens/bot/profile-subpages.tsx` (#1046)
-- `packages/app-core/src/screens/bot/reference-chat-modal.tsx` (#1046)
-- `packages/app-core/src/screens/bot/reply-view.tsx` (#1046)
-- `packages/app-core/src/screens/bot/schedules-panel.tsx` (#1046)
-- `packages/app-core/src/screens/bot/side-chat-panel.tsx` (#1046)
-- `packages/app-core/src/screens/bot/styles.ts` (#1046)
-- `packages/app-core/src/screens/bot/task-bar.tsx` (#1046)
-- `packages/app-core/src/screens/bot/view-card.tsx` (#1046)
-- `packages/app-core/src/screens/bot/view-chart.tsx` (#1046)
-- `packages/app-core/src/screens/chat-appearance-screen.tsx` (#1046, #957)
+- `packages/app-core/src/screens/chat-appearance-screen.tsx` (#957)
 - `packages/app-core/src/screens/chat-files.ts` (#1009)
 - `packages/app-core/src/screens/chat-screen.tsx` (#1009)
-- `packages/app-core/src/screens/chat-trajectory.tsx` (#1046)
-- `packages/app-core/src/screens/chat/activity-card-shared.tsx` (#1046)
-- `packages/app-core/src/screens/chat/agents.tsx` (#1046)
-- `packages/app-core/src/screens/chat/background-jobs-card.tsx` (#1046)
-- `packages/app-core/src/screens/chat/composer-quote-list.tsx` (#1046)
-- `packages/app-core/src/screens/chat/confirm-dialog.tsx` (#1046)
-- `packages/app-core/src/screens/chat/handoff-modal.tsx` (#1046)
-- `packages/app-core/src/screens/chat/header-menu-popover.tsx` (#1046)
-- `packages/app-core/src/screens/chat/messages.tsx` (#1046)
-- `packages/app-core/src/screens/chat/search-bar.tsx` (#1046)
-- `packages/app-core/src/screens/chat/session-activity.tsx` (#1046)
-- `packages/app-core/src/screens/chat/session-info.tsx` (#1046)
-- `packages/app-core/src/screens/chat/styles.ts` (#1046, #957)
-- `packages/app-core/src/screens/chat/timeline-dock.tsx` (#1046)
+- `packages/app-core/src/screens/chat/styles.ts` (#957)
 - `packages/app-core/src/screens/chat/use-chat-attachments.ts` (#1009)
-- `packages/app-core/src/screens/device-rename-modal.tsx` (#1046)
-- `packages/app-core/src/screens/device-screens.tsx` (#1046)
-- `packages/app-core/src/screens/diagnostics-screen.tsx` (#1046)
-- `packages/app-core/src/screens/home-actions-menu.tsx` (#1046)
-- `packages/app-core/src/screens/host-sessions-drawer/styles.ts` (#1046)
-- `packages/app-core/src/screens/message-actions.tsx` (#1046)
-- `packages/app-core/src/screens/pdf-preview.tsx` (#1046)
-- `packages/app-core/src/screens/plugins-modal.tsx` (#1046)
-- `packages/app-core/src/screens/remote-hosts-screen.tsx` (#1046)
-- `packages/app-core/src/screens/session-context-menu-modal.tsx` (#1046)
-- `packages/app-core/src/screens/session-tools-panel.tsx` (#1046)
-- `packages/app-core/src/screens/settings-screen.tsx` (#1046)
-- `packages/app-core/src/screens/setup-screens.tsx` (#1046)
-- `packages/app-core/src/screens/terminal-panel.tsx` (#1046)
-- `packages/app-core/src/screens/workspace-changes/changes-controls-bar.tsx` (#1046)
-- `packages/app-core/src/screens/workspace-changes/changes-diff-viewer.tsx` (#1046)
-- `packages/app-core/src/screens/workspace-changes/changes-drawer-shell.tsx` (#1046)
-- `packages/app-core/src/screens/workspace-changes/changes-drawers.tsx` (#1046)
-- `packages/app-core/src/screens/workspace-changes/changes-file-list.tsx` (#1046)
-- `packages/app-core/src/screens/workspace-changes/changes-floating-bars.tsx` (#1046)
-- `packages/app-core/src/screens/workspace-file-viewer.tsx` (#1046, #1009)
-- `packages/app-core/src/screens/workspace-files-panel.tsx` (#1046, #1009)
-- `packages/app-core/src/screens/workspace-modals.tsx` (#1046)
+- `packages/app-core/src/screens/workspace-file-viewer.tsx` (#1009)
+- `packages/app-core/src/screens/workspace-files-panel.tsx` (#1009)
 - `packages/app-core/src/services/connection.ts` (#1009)
 - `packages/app-core/src/services/inbound-share-apply.ts` (#1009)
-- `packages/app-core/src/ui/code-block.tsx` (#1046, #957)
-- `packages/app-core/src/ui/components.tsx` (#1046, #957)
-- `packages/app-core/src/ui/file-card.tsx` (#1046, #957)
-- `packages/app-core/src/ui/markdown-helpers.ts` (#1046)
-- `packages/app-core/src/ui/math-formula.tsx` (#1046)
-- `packages/app-core/src/ui/mention-popover.tsx` (#1046)
-- `packages/app-core/src/ui/mermaid/mermaid-block.tsx` (#1046)
+- `packages/app-core/src/ui/code-block.tsx` (#957)
+- `packages/app-core/src/ui/components.tsx` (#957)
+- `packages/app-core/src/ui/file-card.tsx` (#957)
 - `packages/app-core/src/ui/platform-style.ts` (#957)
-- `packages/app-core/src/ui/quote-preview.tsx` (#1046, #957)
-- `packages/app-core/src/ui/review-card.tsx` (#1046, #957)
-- `packages/app-core/src/ui/selectable-text.tsx` (#1046)
-- `packages/app-core/src/ui/sheet.tsx` (#1046)
-- `packages/app-core/src/ui/theme-context.tsx` (#1046)
-- `packages/app-core/src/ui/use-system-high-contrast.ts` (#1046)
+- `packages/app-core/src/ui/quote-preview.tsx` (#957)
+- `packages/app-core/src/ui/review-card.tsx` (#957)
 - `packages/client-core/src/remote-gateway.ts` (#1009)
 - `packages/client-core/src/workspace-download.ts` (#1009)
 - `packages/plugin/cordis.patch.yml` (#1030)
@@ -192,6 +115,7 @@
 - `packages/plugin/src/client-runtime-contract.ts` (#1009)
 - `packages/plugin/src/client-runtime.ts` (#1009)
 - `packages/plugin/src/client.ts` (#1017)
+- `packages/plugin/src/client/account-entry.ts` (#1050)
 - `packages/plugin/src/client/header-clearance.ts` (#1017)
 - `packages/plugin/src/client/login.ts` (#990)
 - `packages/plugin/src/client/pairing.ts` (#990)
@@ -224,6 +148,7 @@
 
 ## Recent Open Upstream Issues (Top 30)
 
+- #1047: [Bug]: [iOS 0.6.11] 空闲会话中聊天列表约 12Hz 在两个滚动位置间反复回跳（相距 836px，期间零请求）
 - #1044: [Bug]: 已发布的 ds-harness-remote-tui 0.6.11 在非 0.2.3-alpha.4 宿主上被 DSH 启动器版本检查禁用：13 行 disabled、Host 永远 pending [area: host, area: plugins, bug, compatibility]
 - #1043: [Feature]: 支持用户自定义第三方 DSH 插件的 Remote RPC 转发白名单 [area: host, area: plugins, area: ui, compatibility, enhancement, security]
 - #1037: [Bug]: Remote Web 连接 Codex 时，TURN 下工作区大图持续转圈并加载失败，切换 Relay 后正常 [area: connection, area: host, bug, platform: ios, platform: web, status: needs-info]
@@ -247,7 +172,6 @@
 - #956: [Feature]: RN 活动坞显示 AGY 和 Codex 的结构化待办，重开会话时恢复 AGY、Kimi 清单 [area: plugins, area: ui, enhancement, platform: android, platform: ios]
 - #873: [Bug]: ACP 与 AGY (Antigravity) 在移动端 App 使用体验现状问题梳理 [area: host, area: plugins, area: ui, bug, platform: android, platform: ios]
 - #871: [Bug]: HarmonyOS PC (HMFS)：凭据锁硬链接被 EPERM 拒绝、私钥 0600 校验无法满足，Remote 无法初始化 [area: host, bug, compatibility]
-- #829: [Bug]: Windows 上 Store（MSIX）安装的 Codex 探测不到，Codex 域一直 CODEX_BINARY_UNAVAILABLE [area: host, area: plugins, bug, compatibility]
 - #827: [Bug]: [Android][0.6.9] 拍照返回后提示重新连接，刚拍的照片从输入框丢失（主机侧观测到 7 次 CONNECTION_REPLACED） [area: connection, area: ui, bug, compatibility, platform: android]
 - #826: [Bug][v0.6.9] Host↔Server 控制连接心跳精确 3×25s 超时（silentMs 75014~75019），credential_refresh 重试把恢复拖到 196 秒 [area: connection, area: host, bug, performance]
 - #769: [Feature]: 远程通信与 Relay 传输系统性优化建议（会话分页增量、优先级队列、二进制压缩协议与多网卡直连治理） [area: connection, area: host, area: server, compatibility, enhancement, performance, platform: android, platform: ios, platform: web]
