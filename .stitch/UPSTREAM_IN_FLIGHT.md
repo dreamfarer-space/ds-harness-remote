@@ -21,19 +21,25 @@
 | `cordis.patch.yml` | #1030 |
 | `package.json` | #1000 |
 | `packages/app-core/src/screens` | #1009, #957 |
-| `packages/app-core/src/services` | #1009 |
+| `packages/app-core/src/services` | #1051, #1009 |
+| `packages/app-core/src/state` | #1051 |
 | `packages/app-core/src/ui` | #957 |
 | `packages/client-core/src` | #1009 |
 | `packages/plugin` | #1030, #990 |
 | `packages/plugin/src` | #1030, #1017, #1011, #1009, #1000, #995, #990, #776 |
 | `packages/plugin/src/client` | #1050, #1017, #1011, #990 |
+| `packages/plugin/src/codex` | #1051 |
 | `packages/plugin/src/model-share` | #1031 |
 | `packages/protocol` | #1009 |
 | `packages/protocol/src` | #1009 |
 | `packages/tui-plugin` | #1030 |
 | `patches/werift@0.26.0.patch` | #1000 |
 
-## Active Upstream Open PRs (11)
+## Active Upstream Open PRs (12)
+
+### #1051: fix(codex): restore missing workspace sessions and chat history on mobile
+- Author: `@zzalancelot` | Branch: `fix/mobile-workspace-sessions`
+- Touched files: `packages/app-core/src/services/codex.ts`, `packages/app-core/src/state/codex-reconcile.ts`, `packages/app-core/src/state/session-actions.ts`, `packages/app-core/src/state/workspace-actions.ts`, `packages/app-core/tests/codex.test.ts`, `packages/app-core/tests/fast-browse.test.ts`, `packages/app-core/tests/state-operation-isolation.test.ts`, `packages/plugin/src/codex/workspace-authority.ts`, `packages/plugin/tests/codex-subsystems.test.ts`
 
 ### #1050: fix(plugin): restore the device name and Exit action in the compact Remote sidebar
 - Author: `@zzalancelot` | Branch: `codex/fix-remote-sidebar-entry`
@@ -79,7 +85,7 @@
 - Author: `@sailtrack410` | Branch: `fix/issue-587`
 - Touched files: `packages/plugin/src/remote-session-tools.ts`, `packages/plugin/src/remote-tools.ts`, `packages/plugin/tests/remote-session-tools.test.ts`
 
-## Hot-Zone Source Files (64)
+## Hot-Zone Source Files (69)
 
 - `apps/server/.env.example` (#1009)
 - `apps/server/compose.yaml` (#1009)
@@ -96,8 +102,12 @@
 - `packages/app-core/src/screens/chat/use-chat-attachments.ts` (#1009)
 - `packages/app-core/src/screens/workspace-file-viewer.tsx` (#1009)
 - `packages/app-core/src/screens/workspace-files-panel.tsx` (#1009)
+- `packages/app-core/src/services/codex.ts` (#1051)
 - `packages/app-core/src/services/connection.ts` (#1009)
 - `packages/app-core/src/services/inbound-share-apply.ts` (#1009)
+- `packages/app-core/src/state/codex-reconcile.ts` (#1051)
+- `packages/app-core/src/state/session-actions.ts` (#1051)
+- `packages/app-core/src/state/workspace-actions.ts` (#1051)
 - `packages/app-core/src/ui/code-block.tsx` (#957)
 - `packages/app-core/src/ui/components.tsx` (#957)
 - `packages/app-core/src/ui/file-card.tsx` (#957)
@@ -123,6 +133,7 @@
 - `packages/plugin/src/client/settings.ts` (#990)
 - `packages/plugin/src/client/shell.ts` (#1017, #990)
 - `packages/plugin/src/client/workspaces.ts` (#1011, #990)
+- `packages/plugin/src/codex/workspace-authority.ts` (#1051)
 - `packages/plugin/src/config.ts` (#1030)
 - `packages/plugin/src/connection-controller.ts` (#1009)
 - `packages/plugin/src/harness-remote-bridge.ts` (#1009)
