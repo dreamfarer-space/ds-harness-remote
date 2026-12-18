@@ -18,36 +18,29 @@
 | --- | --- |
 | `apps/server` | #1009 |
 | `apps/server/src` | #1009 |
-| `cordis.patch.yml` | #1030 |
 | `package.json` | #1000 |
 | `packages/app-core/src/screens` | #1009, #957 |
 | `packages/app-core/src/services` | #1009 |
 | `packages/app-core/src/ui` | #957 |
 | `packages/client-core/src` | #1009 |
-| `packages/plugin` | #1057, #1030, #990 |
-| `packages/plugin/src` | #1057, #1030, #1017, #1011, #1009, #1000, #990 |
-| `packages/plugin/src/acp` | #1057 |
-| `packages/plugin/src/client` | #1057, #1017, #1011, #990 |
-| `packages/plugin/src/hive` | #1057 |
+| `packages/plugin` | #990 |
+| `packages/plugin/src` | #1060, #1017, #1011, #1009, #1000, #990 |
+| `packages/plugin/src/client` | #1060, #1017, #1011, #990 |
+| `packages/plugin/src/codex` | #1060 |
 | `packages/plugin/src/model-share` | #1056 |
 | `packages/protocol` | #1009 |
 | `packages/protocol/src` | #1009 |
-| `packages/tui-plugin` | #1030 |
 | `patches/werift@0.26.0.patch` | #1000 |
 
-## Active Upstream Open PRs (9)
+## Active Upstream Open PRs (8)
 
-### #1057: feat(plugin): 支持 DSH Go Hive 房间及 Codex、ACP 会话恢复
-- Author: `@liguobao` | Branch: `feat/dsh-go-hive-acp-compat`
-- Touched files: `docs/design/plugin/functional-design.md`, `docs/protocol.md`, `packages/plugin/public.d.ts`, `packages/plugin/src/acp/gateway.ts`, `packages/plugin/src/acp/peer-bridge.ts`, `packages/plugin/src/client-locale.ts`, `packages/plugin/src/client-runtime-contract.ts`, `packages/plugin/src/client/settings.ts`, `packages/plugin/src/client/types.ts`, `packages/plugin/src/config.ts`, `packages/plugin/src/control-runtime.ts`, `packages/plugin/src/harness-remote-bridge.ts`, `packages/plugin/src/hive/dsh.ts`, `packages/plugin/src/hive/feed.ts`, `packages/plugin/src/hive/history.ts`, _(+11 more)_
+### #1060: perf(plugin): coalesce startup control reads and backend probes (#1024)
+- Author: `@karlmoriaty` | Branch: `fix/plugin-control-dedupe`
+- Touched files: `packages/plugin/src/client.ts`, `packages/plugin/src/client/control-result.ts`, `packages/plugin/src/codex/binary-discovery.ts`, `packages/plugin/src/control-runtime.ts`, `packages/plugin/tests/client-control-reads.test.ts`, `packages/plugin/tests/codex-domain.test.ts`, `packages/plugin/tests/control-runtime.test.ts`
 
 ### #1056: fix(model-share): raise chunk buffer ceiling and drain in bounded batches (#1026)
 - Author: `@ashishdhillon` | Branch: `fix/model-share-chunk-buffer-limit-1026`
 - Touched files: `packages/plugin/src/model-share/host.ts`, `packages/plugin/tests/model-share.test.ts`
-
-### #1030: fix: keep agent backends disabled by default
-- Author: `@luojiyin1987` | Branch: `fix/agent-backends-opt-in`
-- Touched files: `README.md`, `cordis.patch.yml`, `docs/README.ja.md`, `docs/README.pt-BR.md`, `docs/README.zh.md`, `docs/acp-remote.md`, `docs/codex-remote.md`, `docs/design/PRODUCT.md`, `docs/design/plugin/functional-design.md`, `packages/plugin/cordis.patch.yml`, `packages/plugin/src/config.ts`, `packages/plugin/tests/acp-gateway.test.ts`, `packages/plugin/tests/config.test.ts`, `packages/tui-plugin/cordis.patch.yml`
 
 ### #1017: fix(plugin): keep the Desktop remote status strip clear of titlebar controls
 - Author: `@zzalancelot` | Branch: `fix/desktop-remote-header-clearance`
@@ -73,7 +66,7 @@
 - Author: `@dreamfarer-space` | Branch: `upstream/unify-borders-corners-elevation`
 - Touched files: `packages/app-core/src/screens/chat-appearance-screen.tsx`, `packages/app-core/src/screens/chat/styles.ts`, `packages/app-core/src/ui/code-block.tsx`, `packages/app-core/src/ui/components.tsx`, `packages/app-core/src/ui/file-card.tsx`, `packages/app-core/src/ui/platform-style.ts`, `packages/app-core/src/ui/quote-preview.tsx`, `packages/app-core/src/ui/review-card.tsx`
 
-## Hot-Zone Source Files (71)
+## Hot-Zone Source Files (58)
 
 - `apps/server/.env.example` (#1009)
 - `apps/server/compose.yaml` (#1009)
@@ -81,7 +74,6 @@
 - `apps/server/src/gateway.ts` (#1009)
 - `apps/server/src/main.ts` (#1009)
 - `apps/server/src/server.ts` (#1009)
-- `cordis.patch.yml` (#1030)
 - `package.json` (#1000)
 - `packages/app-core/src/screens/chat-appearance-screen.tsx` (#957)
 - `packages/app-core/src/screens/chat-files.ts` (#1009)
@@ -100,43 +92,32 @@
 - `packages/app-core/src/ui/review-card.tsx` (#957)
 - `packages/client-core/src/remote-gateway.ts` (#1009)
 - `packages/client-core/src/workspace-download.ts` (#1009)
-- `packages/plugin/cordis.patch.yml` (#1030)
 - `packages/plugin/package.json` (#990)
-- `packages/plugin/public.d.ts` (#1057)
 - `packages/plugin/scripts/build-bundles.mjs` (#990)
-- `packages/plugin/src/acp/gateway.ts` (#1057)
-- `packages/plugin/src/acp/peer-bridge.ts` (#1057)
 - `packages/plugin/src/client-capabilities.ts` (#1009)
 - `packages/plugin/src/client-connection.ts` (#1000)
-- `packages/plugin/src/client-locale.ts` (#1057, #1011, #990)
-- `packages/plugin/src/client-runtime-contract.ts` (#1057, #1009)
+- `packages/plugin/src/client-locale.ts` (#1011, #990)
+- `packages/plugin/src/client-runtime-contract.ts` (#1009)
 - `packages/plugin/src/client-runtime.ts` (#1009)
-- `packages/plugin/src/client.ts` (#1017)
+- `packages/plugin/src/client.ts` (#1060, #1017)
+- `packages/plugin/src/client/control-result.ts` (#1060)
 - `packages/plugin/src/client/header-clearance.ts` (#1017)
 - `packages/plugin/src/client/login.ts` (#990)
 - `packages/plugin/src/client/pairing.ts` (#990)
 - `packages/plugin/src/client/presentation.ts` (#1011)
-- `packages/plugin/src/client/settings.ts` (#1057, #990)
+- `packages/plugin/src/client/settings.ts` (#990)
 - `packages/plugin/src/client/shell.ts` (#1017, #990)
-- `packages/plugin/src/client/types.ts` (#1057)
 - `packages/plugin/src/client/workspaces.ts` (#1011, #990)
-- `packages/plugin/src/config.ts` (#1057, #1030)
+- `packages/plugin/src/codex/binary-discovery.ts` (#1060)
 - `packages/plugin/src/connection-controller.ts` (#1009)
-- `packages/plugin/src/control-runtime.ts` (#1057)
-- `packages/plugin/src/harness-remote-bridge.ts` (#1057, #1009)
-- `packages/plugin/src/hive/dsh.ts` (#1057)
-- `packages/plugin/src/hive/feed.ts` (#1057)
-- `packages/plugin/src/hive/history.ts` (#1057)
-- `packages/plugin/src/hive/host.ts` (#1057)
-- `packages/plugin/src/hive/modes.ts` (#1057)
-- `packages/plugin/src/hive/neighbours.ts` (#1057)
-- `packages/plugin/src/hive/room.ts` (#1057)
+- `packages/plugin/src/control-runtime.ts` (#1060)
+- `packages/plugin/src/harness-remote-bridge.ts` (#1009)
 - `packages/plugin/src/ice-servers.ts` (#1000)
 - `packages/plugin/src/model-share/host.ts` (#1056)
 - `packages/plugin/src/remote-file-upload.ts` (#1009)
 - `packages/plugin/src/remote-upload-client.ts` (#1009)
 - `packages/plugin/src/server-connection.ts` (#1009, #1000)
-- `packages/plugin/src/service.ts` (#1057, #1009)
+- `packages/plugin/src/service.ts` (#1009)
 - `packages/plugin/src/transport-upgrade.ts` (#1000)
 - `packages/plugin/src/types.ts` (#1009)
 - `packages/plugin/src/workspace-transfer-limits.ts` (#1009)
@@ -144,7 +125,6 @@
 - `packages/protocol/package.json` (#1009)
 - `packages/protocol/src/format.ts` (#1009)
 - `packages/protocol/src/index.ts` (#1009)
-- `packages/tui-plugin/cordis.patch.yml` (#1030)
 - `patches/werift@0.26.0.patch` (#1000)
 
 ## Recent Open Upstream Issues (Top 30)
@@ -157,7 +137,6 @@
 - #1026: [Bug]: 跨设备模型共享流缓冲上限（512 chunk）过低，thinking 模型突发输出时触发 MODEL_SHARE_BUFFER_LIMIT [area: connection, area: host, area: plugins, bug, performance]
 - #1024: [Bug]: /ds-harness-remote/settings.get 与 /status 各重复请求 2 次，4 次累计 17.1s [area: host, area: plugins, area: ui, bug, performance]
 - #1023: [Feature]: Self-hosted Server: reauthorize a headless Host without allowing new enrollment [area: host, area: server, enhancement, question, security]
-- #1018: [Bug]: 建议连接三方 agent 功能默认关闭，agy acp 存在被封禁风险 [area: host, area: plugins, bug, compatibility, enhancement]
 - #1008: [Feature]: 移动端显示 DeepSeek 官方账户余额 [area: host, area: ui, enhancement, platform: android, platform: ios]
 - #1007: [Bug]: [Desktop 0.3.0-rc.1] 侧栏没有 Remote：dist/client.js 仍是旧式裸 IIFE，未使用 window.__ModuleLoader__.load [area: host, area: plugins, area: ui, bug, compatibility, status: needs-info]
 - #1005: [Bug]: 桌面端切到远端后，会话已切换，侧边栏仍显示本机「本地内核」且缺少远端「最近活动」 [area: host, area: plugins, area: ui, compatibility, enhancement, question]
@@ -170,6 +149,7 @@
 - #871: [Bug]: HarmonyOS PC (HMFS)：凭据锁硬链接被 EPERM 拒绝、私钥 0600 校验无法满足，Remote 无法初始化 [area: host, bug, compatibility]
 - #865: [Feature]: @dsh-remote/webrtc这个包能发布出来吗 [area: connection, enhancement]
 - #864: [Bug] 崩溃/断电后凭据文件被零填充：atomicWritePrivate 在 rename 前缺少 fsync [area: host, bug]
+- #832: [Bug] 移动端 ask_user_question 卡片：「提交回答」很难点中——待答卡片被挤进 400pt 嵌套滚动区 [area: ui, bug, platform: android, platform: ios]
 - #830: [Bug]: remote_* 工具无法操作 Codex 工作区：backend=codex 被输入校验拒绝（Invalid input），与 remote_list_workspaces 的返回矛盾 [area: host, area: plugins, bug, compatibility]
 - #829: [Bug]: Windows 上 Store（MSIX）安装的 Codex 探测不到，Codex 域一直 CODEX_BINARY_UNAVAILABLE [area: host, area: plugins, bug, compatibility]
 - #827: [Bug]: [Android][0.6.9] 拍照返回后提示重新连接，刚拍的照片从输入框丢失（主机侧观测到 7 次 CONNECTION_REPLACED） [area: connection, area: ui, bug, compatibility, platform: android]
