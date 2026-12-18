@@ -89784,6 +89784,35 @@ function record7(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value : {};
 }
 
+// packages/plugin/src/codex/thread-pages.ts
+var MAX_THREAD_PAGES = 256;
+async function* codexThreadPages(request2) {
+  const seen = /* @__PURE__ */ new Set();
+  let cursor3;
+  for (let page = 0; page < MAX_THREAD_PAGES; page += 1) {
+    const result = await request2({
+      limit: 100,
+      modelProviders: [],
+      sortKey: "updated_at",
+      sortDirection: "desc",
+      archived: false,
+      ...cursor3 === void 0 ? {} : { cursor: cursor3 }
+    });
+    if (!isRecord6(result) || !Array.isArray(result.data)) {
+      throw new RpcError("CODEX_INVALID_RESPONSE", "Codex App Server returned an invalid thread list.");
+    }
+    cursor3 = typeof result.nextCursor === "string" && result.nextCursor.length > 0 ? result.nextCursor : void 0;
+    if (cursor3 !== void 0) {
+      if (seen.has(cursor3) || page + 1 === MAX_THREAD_PAGES) {
+        throw new RpcError("CODEX_INVALID_RESPONSE", "Codex App Server returned an incomplete thread list.");
+      }
+      seen.add(cursor3);
+    }
+    yield result.data.filter(isRecord6);
+    if (cursor3 === void 0) return;
+  }
+}
+
 // packages/plugin/src/codex/virtual-values.ts
 var CODEX_SESSION_PREFIX = "codex:";
 var CODEX_HISTORY_PAGE_MAX_MESSAGES = VIRTUAL_HISTORY_MAX_MESSAGES;
@@ -89898,21 +89927,10 @@ async function loadCatalog(client, signal, pendingThreads) {
 }
 async function loadCodexThreads(client, signal) {
   const threads = [];
-  let cursor3;
-  for (let page = 0; page < MAX_CODEX_PAGES; page += 1) {
-    const result = record5(await client.request("thread/list", {
-      limit: CODEX_PAGE_LIMIT,
-      sortKey: "updated_at",
-      sortDirection: "desc",
-      archived: false,
-      ...cursor3 === void 0 ? {} : { cursor: cursor3 }
-    }, signal));
-    for (const value of array2(result.data)) {
-      const thread = record5(value);
+  for await (const page of codexThreadPages((params) => client.request("thread/list", params, signal))) {
+    for (const thread of page) {
       if (string4(thread.id) !== void 0) threads.push(thread);
     }
-    cursor3 = typeof result.nextCursor === "string" && result.nextCursor.length > 0 ? result.nextCursor : void 0;
-    if (cursor3 === void 0) break;
   }
   return threads;
 }
@@ -90404,12 +90422,14 @@ function codexPermissionsProjection(preset) {
   };
 }
 function codexImageLimitsProjection() {
+  const maxImagePixels = 4e7;
   return {
     maxImageBytes: 20 * 1024 * 1024,
     maxImagesPerMessage: MAX_CODEX_PROMPT_PARTS,
     maxMessageImageBytes: 100 * 1024 * 1024,
-    maxImagePixels: 4e7,
-    maxImageDimension: 8192,
+    maxImagePixels,
+    // Keep the required projection field without imposing a separate side limit.
+    maxImageDimension: maxImagePixels,
     mediaTypes: [...CODEX_IMAGE_MEDIA_TYPES3]
   };
 }
@@ -95715,6 +95735,7 @@ async function handle(command) {
     }
     if (method === 'addIceCandidate') {
       await pc.addIceCandidate(payload.candidate)
+      emitState()
       respond(id, true, {})
       return
     }
@@ -95773,6 +95794,10 @@ async function loadNodeRtcFactory(options = {}) {
   const backend = process.env.DSH_REMOTE_WEBRTC_BACKEND?.trim().toLowerCase();
   const inProcess = backend === "native-inprocess" && !isElectronRuntime2();
   const nativeFactory = backend === "werift" || shouldUseWeriftForLinuxLibc(process.platform, linuxGlibcVersion()) ? void 0 : inProcess ? await loadNativeRtcFactory().catch(() => void 0) : await loadExternalNativeRtcFactory().catch(() => void 0);
+  if (options.preferredHostIpv4Candidates === void 0 && options.routeTargets?.length && (process.platform === "win32" || options.interfaces !== void 0) && Object.keys(options.interfaces ?? networkInterfaces2()).some((name2) => HYPERV_SWITCH.test(name2))) {
+    const preferredHostIpv4Candidates = await detectRouteHostIpv4Candidates(options.routeTargets, options.routeProbeTimeoutMs);
+    options = { ...options, preferredHostIpv4Candidates };
+  }
   const factory = nativeFactory === void 0 ? await loadWeriftFactory(options) : inProcess ? nativeFactory : wrapNativeRuntimeFallbackFactory(nativeFactory, options);
   return factory === void 0 ? void 0 : wrapLocalCandidateFilterFactory(factory, options);
 }
@@ -96372,12 +96397,12 @@ function detectHostIpv4Candidates(interfaces, preferredHostIpv4Candidates = []) 
   const routePreference = new Map(preferredHostIpv4Candidates.map((ip, index) => [ip, 1e4 - index]));
   for (const [name2, addresses = []] of Object.entries(interfaces)) {
     const tailscale = isTailscaleInterface(name2, addresses);
-    const interfaceScore = tailscale ? 0 : physicalInterfaceScore(name2);
-    if (interfaceScore === void 0) continue;
     for (const address2 of addresses) {
       if (address2.internal || !isIpv4Family(address2.family)) continue;
       const ip = address2.address;
       if (!isUsableIpv4(ip)) continue;
+      const interfaceScore = tailscale ? 0 : physicalInterfaceScore(name2, routePreference.has(ip));
+      if (interfaceScore === void 0) continue;
       if (tailscale ? !isCgnat(ip) : isCgnat(ip)) continue;
       candidates.push({
         name: name2,
@@ -96435,7 +96460,10 @@ function shouldUseLocalCandidate(candidate, allowedHostAddresses) {
 function wrapLocalCandidateFilterFactory(factory, options = {}) {
   return {
     create(configuration) {
-      const blockedHostAddresses = detectBlockedHostAddresses(options.interfaces ?? networkInterfaces2());
+      const blockedHostAddresses = detectBlockedHostAddresses(
+        options.interfaces ?? networkInterfaces2(),
+        options.preferredHostIpv4Candidates
+      );
       const raw = factory.create(configuration);
       let onIceCandidate = null;
       const shouldAllow = (candidate) => {
@@ -96549,12 +96577,11 @@ function wrapLocalCandidateFilterFactory(factory, options = {}) {
     }
   };
 }
-function detectBlockedHostAddresses(interfaces) {
+function detectBlockedHostAddresses(interfaces, preferredHostIpv4Candidates = []) {
   const allowed = /* @__PURE__ */ new Set();
   const blocked = /* @__PURE__ */ new Set();
   for (const [name2, addresses = []] of Object.entries(interfaces)) {
     const tailscale = isTailscaleInterface(name2, addresses);
-    const physical = physicalInterfaceScore(name2) !== void 0;
     for (const { address: address2, internal } of addresses) {
       if (internal) continue;
       const normalized = normalizeHostAddress(address2);
@@ -96567,7 +96594,7 @@ function detectBlockedHostAddresses(interfaces) {
         }
         continue;
       }
-      if (physical) {
+      if (physicalInterfaceScore(name2, preferredHostIpv4Candidates.includes(address2)) !== void 0) {
         if (!isBenchmarkHostAddress(normalized)) allowed.add(normalized);
         continue;
       }
@@ -96676,9 +96703,17 @@ function parseIceCandidate(candidate) {
     ...relatedAddressIndex < 0 || parts[relatedAddressIndex + 1] === void 0 ? {} : { relatedAddress: parts[relatedAddressIndex + 1] }
   };
 }
-function physicalInterfaceScore(name2) {
+var VIRTUAL_INTERFACE_PATTERN = /^(utun|tun|tap|ppp|bridge|awdl|llw|gif|stf|anpi|ap\d|vmnet|docker|br-|vboxnet|lo|flclash|mihomo|clash|meta|sing-?box|tailscale|zerotier|zt[0-9a-f]|wg\d|wintun|proton|surge)/;
+var HYPERV_SWITCH = /^vEthernet \((.+)\)$/i;
+var HYPERV_INTERNAL_SWITCH = /^(?:wsl|default switch|nat|internal|private)\b/i;
+function physicalInterfaceScore(name2, routed = false) {
   const value = name2.toLowerCase();
-  if (/^(utun|tun|tap|ppp|bridge|awdl|llw|gif|stf|anpi|ap\d|vmnet|veth|docker|br-|vboxnet|lo|flclash|mihomo|clash|meta|sing-?box|tailscale|zerotier|zt[0-9a-f]|wg\d|wintun|proton|surge)/.test(value)) {
+  if (value.startsWith("veth")) {
+    const switchName = HYPERV_SWITCH.exec(value)?.[1]?.trim();
+    if (!switchName || HYPERV_INTERNAL_SWITCH.test(switchName)) return void 0;
+    if (switchName !== "external switch" && !routed) return void 0;
+  }
+  if (VIRTUAL_INTERFACE_PATTERN.test(value)) {
     return void 0;
   }
   if (/^(eth|eno|ens|enp)/.test(value)) return 500;
@@ -108232,6 +108267,11 @@ var HarnessObserver = class {
   controlRunning = /* @__PURE__ */ new Set();
   observedControlSessionIds = /* @__PURE__ */ new Set();
   observedControlSessionStates = /* @__PURE__ */ new Map();
+  /** Desktop publishes lifecycle events even when session/control has no status projection. */
+  observeLocalTurn(sessionId, status2) {
+    if (this.host.isClosed() || typeof sessionId !== "string" || !sessionId) return;
+    this.observeControlTurn(sessionId, status2);
+  }
   isStarted() {
     return this.started;
   }
@@ -108869,6 +108909,20 @@ var DEFAULT_ATTENTION_TOKEN_TTL_MS = 15 * 6e4;
 var MAX_ATTENTION_TOKENS = 128;
 var DEFAULT_DIGEST_DEBOUNCE_MS = 1500;
 var NORMAL_TURN_COMPLETED_MIN_MS = 15e3;
+function bindHarnessTaskEvents(events, current) {
+  const offStatus = events.on("api-session/status", (id7, running) => {
+    if (typeof running === "boolean") current()?.observeLocalTurn(id7, running ? "running" : "idle");
+  });
+  const offError = events.on("api-session/error", (id7) => current()?.observeLocalTurn(id7, "failed"));
+  const offRemoved = events.on("api-session/removed", (id7) => {
+    if (typeof id7 === "string" && id7) current()?.onSessionRemoved("harness", id7);
+  });
+  return () => {
+    offStatus();
+    offError();
+    offRemoved();
+  };
+}
 var HostAttentionTracker = class {
   constructor(options = {}) {
     this.options = options;
@@ -108984,6 +109038,9 @@ var HostAttentionTracker = class {
   /** Observe live Harness `$events` frames forwarded through an authenticated client bridge. */
   observeHarnessEventFrame(frame) {
     this.harnessObserver.observeHarnessEventFrame(frame);
+  }
+  observeLocalTurn(sessionId, status2) {
+    this.harnessObserver.observeLocalTurn(sessionId, status2);
   }
   /**
    * Observe a settled `$events/result` RPC forwarded by an authenticated client bridge.
@@ -115191,7 +115248,7 @@ async function assertAllowedWorkspacePath(path, options) {
 
 // packages/plugin/src/codex/workspace-authority.ts
 var CODEX_PAGE_LIMIT2 = 100;
-var MAX_CODEX_PAGES2 = 32;
+var MAX_PROJECT_PAGES = 32;
 var CODEX_DIRECTORY_ENTRY_LIMIT = 500;
 var CODEX_PATH_GUARD_OPTIONS = {
   invalidCode: "CODEX_PATH_NOT_ALLOWED",
@@ -115344,7 +115401,7 @@ var CodexWorkspaceAuthorityService = class {
     const roots = [];
     let cursor3;
     try {
-      for (let page = 0; page < MAX_CODEX_PAGES2; page += 1) {
+      for (let page = 0; page < MAX_PROJECT_PAGES; page += 1) {
         const result = await filterProjectListByWorkspaceGuard(
           sanitizeProjectList(await this.callUpstream("project/list", {
             limit: CODEX_PAGE_LIMIT2,
@@ -115363,21 +115420,9 @@ var CodexWorkspaceAuthorityService = class {
       if (!isProjectListFallbackError(error62)) throw error62;
     }
     if (roots.length > 0) return { projectIds, roots };
-    const threads = listedThreads === void 0 ? [] : [...listedThreads];
+    const threads = listedThreads ?? [];
     if (listedThreads === void 0) {
-      cursor3 = void 0;
-      for (let page = 0; page < MAX_CODEX_PAGES2; page += 1) {
-        const result = sanitizeThreadList(await this.callUpstream("thread/list", {
-          limit: CODEX_PAGE_LIMIT2,
-          sortKey: "updated_at",
-          sortDirection: "desc",
-          archived: false,
-          ...cursor3 === void 0 ? {} : { cursor: cursor3 }
-        }));
-        threads.push(...result.data);
-        cursor3 = typeof result.nextCursor === "string" && result.nextCursor.length > 0 ? result.nextCursor : void 0;
-        if (cursor3 === void 0) break;
-      }
+      for await (const page of this.threadPages()) threads.push(...page);
     }
     const derivedPaths = deriveCodexCwdWorkspaces(threads).map((workspace2) => workspace2.path).filter((path) => isAbsolute7(path));
     const derivedAllowed = await Promise.all(
@@ -115407,22 +115452,15 @@ var CodexWorkspaceAuthorityService = class {
     }
     return { thread, ...typeof thread.cwd === "string" && thread.cwd.length > 0 ? { cwd: thread.cwd } : {} };
   }
+  threadPages() {
+    return codexThreadPages(async (params) => sanitizeThreadList(await this.callUpstream("thread/list", params)));
+  }
   async findKnownThreadInList(threadId, authority) {
-    let cursor3;
-    for (let page = 0; page < MAX_CODEX_PAGES2; page += 1) {
-      const result = sanitizeThreadList(await this.callUpstream("thread/list", {
-        limit: 100,
-        sortKey: "updated_at",
-        sortDirection: "desc",
-        archived: false,
-        ...cursor3 === void 0 ? {} : { cursor: cursor3 }
-      }));
-      const thread = result.data.find((item) => item.id === threadId);
+    for await (const page of this.threadPages()) {
+      const thread = page.find((item) => item.id === threadId);
       if (thread !== void 0) {
         return await isAllowedCodexThread(thread, authority) ? thread : void 0;
       }
-      cursor3 = typeof result.nextCursor === "string" && result.nextCursor.length > 0 ? result.nextCursor : void 0;
-      if (cursor3 === void 0) break;
     }
     return void 0;
   }
@@ -138312,6 +138350,8 @@ async function activate(ctx, readConfig, entryId, requireRemoteEvents = false, p
     return;
   }
   await ctx.effect(async () => {
+    const bus = rootContext(ctx)?.events ?? ctx.events;
+    const disposeTaskEvents = bus?.on === void 0 ? void 0 : bindHarnessTaskEvents(bus, () => closed ? void 0 : runtime?.attentionTracker());
     const disposeVolatileUpdate = pluginCtx.on?.("loader/volatile-update", () => {
       let current;
       try {
@@ -138363,6 +138403,7 @@ async function activate(ctx, readConfig, entryId, requireRemoteEvents = false, p
     return async () => {
       closed = true;
       clientActive = false;
+      disposeTaskEvents?.();
       updateChecker.stop();
       try {
         borrowCoordinator?.close();
