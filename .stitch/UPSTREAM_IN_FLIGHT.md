@@ -18,28 +18,32 @@
 | --- | --- |
 | `apps/server` | #1009 |
 | `apps/server/src` | #1009 |
-| `package.json` | #1000 |
-| `packages/app-core/src` | #1061 |
-| `packages/app-core/src/screens` | #1061, #1009, #957 |
-| `packages/app-core/src/services` | #1061, #1009 |
-| `packages/app-core/src/state` | #1061 |
+| `package.json` | #1063, #1000 |
+| `packages/app-core/src/screens` | #1009, #957 |
+| `packages/app-core/src/services` | #1009 |
 | `packages/app-core/src/ui` | #957 |
-| `packages/client-core/src` | #1061, #1009 |
-| `packages/plugin` | #990 |
-| `packages/plugin/src` | #1061, #1060, #1017, #1011, #1009, #1000, #990 |
-| `packages/plugin/src/acp` | #1061 |
+| `packages/client-core/src` | #1009 |
+| `packages/plugin` | #1062, #990 |
+| `packages/plugin/src` | #1060, #1017, #1011, #1009, #1000, #990 |
 | `packages/plugin/src/client` | #1060, #1017, #1011, #990 |
 | `packages/plugin/src/codex` | #1060 |
 | `packages/plugin/src/model-share` | #1056 |
 | `packages/protocol` | #1009 |
-| `packages/protocol/src` | #1061, #1009 |
+| `packages/protocol/src` | #1009 |
+| `packages/tui` | #1062 |
+| `packages/tui-plugin` | #1062 |
 | `patches/werift@0.26.0.patch` | #1000 |
+| `scripts/verify-dsh-plugin.mjs` | #1063 |
 
-## Active Upstream Open PRs (9)
+## Active Upstream Open PRs (10)
 
-### #1061: feat(acp,app-core): 适配 Antigravity CLI 1.6.0 会话恢复、按消息分叉与实时状态同步
-- Author: `@gcnyin` | Branch: `feat/agy-cli-1.6-adapt`
-- Touched files: `docs/acp-remote.md`, `docs/protocol.md`, `packages/app-core/src/screens/message-actions.tsx`, `packages/app-core/src/screens/session-context-menu-modal.tsx`, `packages/app-core/src/services/connection.ts`, `packages/app-core/src/services/cursor.ts`, `packages/app-core/src/services/remote-runtime.ts`, `packages/app-core/src/state/connection-actions.ts`, `packages/app-core/src/state/event-reducer.ts`, `packages/app-core/src/state/session-actions.ts`, `packages/app-core/src/state/session-event-actions.ts`, `packages/app-core/src/state/session-runtime.ts`, `packages/app-core/src/state/store-state.ts`, `packages/app-core/src/state/store.ts`, `packages/app-core/src/types.ts`, _(+18 more)_
+### #1063: fix(plugin): 打包 GitHub 根包时包含插件清单
+- Author: `@YZz-S` | Branch: `fix/github-root-package-manifest`
+- Touched files: `package.json`, `scripts/verify-dsh-plugin.mjs`
+
+### #1062: fix(tui): use Host API modules from DSH installation
+- Author: `@luojiyin1987` | Branch: `fix/tui-host-api-version`
+- Touched files: `docs/compatibility.md`, `docs/compatibility.zh.md`, `packages/plugin/package.json`, `packages/tui-plugin/README.md`, `packages/tui-plugin/package.json`, `packages/tui-plugin/scripts/verify-bundle.mjs`, `packages/tui/README.md`, `packages/tui/package.json`
 
 ### #1060: perf(plugin): coalesce startup control reads and backend probes (#1024)
 - Author: `@karlmoriaty` | Branch: `fix/plugin-control-dedupe`
@@ -73,7 +77,7 @@
 - Author: `@dreamfarer-space` | Branch: `upstream/unify-borders-corners-elevation`
 - Touched files: `packages/app-core/src/screens/chat-appearance-screen.tsx`, `packages/app-core/src/screens/chat/styles.ts`, `packages/app-core/src/ui/code-block.tsx`, `packages/app-core/src/ui/components.tsx`, `packages/app-core/src/ui/file-card.tsx`, `packages/app-core/src/ui/platform-style.ts`, `packages/app-core/src/ui/quote-preview.tsx`, `packages/app-core/src/ui/review-card.tsx`
 
-## Hot-Zone Source Files (81)
+## Hot-Zone Source Files (62)
 
 - `apps/server/.env.example` (#1009)
 - `apps/server/compose.yaml` (#1009)
@@ -81,50 +85,27 @@
 - `apps/server/src/gateway.ts` (#1009)
 - `apps/server/src/main.ts` (#1009)
 - `apps/server/src/server.ts` (#1009)
-- `package.json` (#1000)
+- `package.json` (#1063, #1000)
 - `packages/app-core/src/screens/chat-appearance-screen.tsx` (#957)
 - `packages/app-core/src/screens/chat-files.ts` (#1009)
 - `packages/app-core/src/screens/chat-screen.tsx` (#1009)
 - `packages/app-core/src/screens/chat/styles.ts` (#957)
 - `packages/app-core/src/screens/chat/use-chat-attachments.ts` (#1009)
-- `packages/app-core/src/screens/message-actions.tsx` (#1061)
-- `packages/app-core/src/screens/session-context-menu-modal.tsx` (#1061)
 - `packages/app-core/src/screens/workspace-file-viewer.tsx` (#1009)
 - `packages/app-core/src/screens/workspace-files-panel.tsx` (#1009)
-- `packages/app-core/src/services/connection.ts` (#1061, #1009)
-- `packages/app-core/src/services/cursor.ts` (#1061)
+- `packages/app-core/src/services/connection.ts` (#1009)
 - `packages/app-core/src/services/inbound-share-apply.ts` (#1009)
-- `packages/app-core/src/services/remote-runtime.ts` (#1061)
-- `packages/app-core/src/state/connection-actions.ts` (#1061)
-- `packages/app-core/src/state/event-reducer.ts` (#1061)
-- `packages/app-core/src/state/session-actions.ts` (#1061)
-- `packages/app-core/src/state/session-event-actions.ts` (#1061)
-- `packages/app-core/src/state/session-runtime.ts` (#1061)
-- `packages/app-core/src/state/store-state.ts` (#1061)
-- `packages/app-core/src/state/store.ts` (#1061)
-- `packages/app-core/src/types.ts` (#1061)
 - `packages/app-core/src/ui/code-block.tsx` (#957)
 - `packages/app-core/src/ui/components.tsx` (#957)
 - `packages/app-core/src/ui/file-card.tsx` (#957)
 - `packages/app-core/src/ui/platform-style.ts` (#957)
 - `packages/app-core/src/ui/quote-preview.tsx` (#957)
 - `packages/app-core/src/ui/review-card.tsx` (#957)
-- `packages/client-core/src/acp-client.ts` (#1061)
 - `packages/client-core/src/remote-gateway.ts` (#1009)
 - `packages/client-core/src/workspace-download.ts` (#1009)
-- `packages/plugin/package.json` (#990)
+- `packages/plugin/package.json` (#1062, #990)
 - `packages/plugin/scripts/build-bundles.mjs` (#990)
-- `packages/plugin/src/acp/adapters/antigravity-acp.ts` (#1061)
-- `packages/plugin/src/acp/adapters/antigravity/models.ts` (#1061)
-- `packages/plugin/src/acp/adapters/auth-diagnostics.ts` (#1061)
-- `packages/plugin/src/acp/adapters/claude-process.ts` (#1061)
-- `packages/plugin/src/acp/adapters/cursor-process.ts` (#1061)
-- `packages/plugin/src/acp/gateway.ts` (#1061)
-- `packages/plugin/src/acp/history-events.ts` (#1061)
-- `packages/plugin/src/acp/method-policy.ts` (#1061)
-- `packages/plugin/src/acp/virtual-contract.ts` (#1061)
-- `packages/plugin/src/acp/virtual-history.ts` (#1061)
-- `packages/plugin/src/client-capabilities.ts` (#1061, #1009)
+- `packages/plugin/src/client-capabilities.ts` (#1009)
 - `packages/plugin/src/client-connection.ts` (#1000)
 - `packages/plugin/src/client-locale.ts` (#1011, #990)
 - `packages/plugin/src/client-runtime-contract.ts` (#1009)
@@ -147,15 +128,19 @@
 - `packages/plugin/src/remote-file-upload.ts` (#1009)
 - `packages/plugin/src/remote-upload-client.ts` (#1009)
 - `packages/plugin/src/server-connection.ts` (#1009, #1000)
-- `packages/plugin/src/service.ts` (#1061, #1009)
+- `packages/plugin/src/service.ts` (#1009)
 - `packages/plugin/src/transport-upgrade.ts` (#1000)
 - `packages/plugin/src/types.ts` (#1009)
 - `packages/plugin/src/workspace-transfer-limits.ts` (#1009)
 - `packages/plugin/src/workspace-upload.ts` (#1009)
 - `packages/protocol/package.json` (#1009)
 - `packages/protocol/src/format.ts` (#1009)
-- `packages/protocol/src/index.ts` (#1061, #1009)
+- `packages/protocol/src/index.ts` (#1009)
+- `packages/tui-plugin/package.json` (#1062)
+- `packages/tui-plugin/scripts/verify-bundle.mjs` (#1062)
+- `packages/tui/package.json` (#1062)
 - `patches/werift@0.26.0.patch` (#1000)
+- `scripts/verify-dsh-plugin.mjs` (#1063)
 
 ## Recent Open Upstream Issues (Top 30)
 
@@ -175,17 +160,17 @@
 - #980: [Bug]: 远程工作台 UI 全面排查与修复：统一各页面的视觉层级、布局与交互反馈 [area: host, area: plugins, area: ui, bug]
 - #965: ICE 配置获取失败时会静默兜底到 stun.l.google.com（国内不可达），而不是明确失败 [area: connection, area: host, bug, compatibility, enhancement, status: upstream]
 - #960: [Bug]: 0.6.11 在 DSH 0.3.0-rc.1 上桌面侧边栏无入口——客户端注册的 sidebar.footer 槽位不存在 [area: host, area: plugins, area: ui, bug, compatibility, status: needs-info]
+- #945: [Feature]: 建立移动端 UX 设计规范：DESIGN.md 单一事实源 + token 导出 + 渐进式门禁 [accessibility, area: ui, documentation, enhancement, platform: android, platform: ios]
 - #873: [Bug]: ACP 与 AGY (Antigravity) 在移动端 App 使用体验现状问题梳理 [area: host, area: plugins, area: ui, bug, platform: android, platform: ios]
 - #871: [Bug]: HarmonyOS PC (HMFS)：凭据锁硬链接被 EPERM 拒绝、私钥 0600 校验无法满足，Remote 无法初始化 [area: host, bug, compatibility]
-- #865: [Feature]: @dsh-remote/webrtc这个包能发布出来吗 [area: connection, enhancement]
-- #864: [Bug] 崩溃/断电后凭据文件被零填充：atomicWritePrivate 在 rename 前缺少 fsync [area: host, bug]
-- #832: [Bug] 移动端 ask_user_question 卡片：「提交回答」很难点中——待答卡片被挤进 400pt 嵌套滚动区 [area: ui, bug, platform: android, platform: ios]
-- #830: [Bug]: remote_* 工具无法操作 Codex 工作区：backend=codex 被输入校验拒绝（Invalid input），与 remote_list_workspaces 的返回矛盾 [area: host, area: plugins, bug, compatibility]
 - #829: [Bug]: Windows 上 Store（MSIX）安装的 Codex 探测不到，Codex 域一直 CODEX_BINARY_UNAVAILABLE [area: host, area: plugins, bug, compatibility]
 - #827: [Bug]: [Android][0.6.9] 拍照返回后提示重新连接，刚拍的照片从输入框丢失（主机侧观测到 7 次 CONNECTION_REPLACED） [area: connection, area: ui, bug, compatibility, platform: android]
 - #826: [Bug][v0.6.9] Host↔Server 控制连接心跳精确 3×25s 超时（silentMs 75014~75019），credential_refresh 重试把恢复拖到 196 秒 [area: connection, area: host, bug, performance]
 - #769: [Feature]: 远程通信与 Relay 传输系统性优化建议（会话分页增量、优先级队列、二进制压缩协议与多网卡直连治理） [area: connection, area: host, area: server, compatibility, enhancement, performance, platform: android, platform: ios, platform: web]
 - #746: Hosted installer fails with user-managed Node and mixed pnpm stores [area: host, area: server, bug, compatibility, documentation]
 - #739: [Bug]: 事件序列模型失效 [area: connection, area: host, area: ui, bug, compatibility, platform: android]
+- #736: [Bug][Android] 回复中的段落/列表项无法跨块选择，只能一段一段复制（RN 选区绑定单个 Text；电脑端正常） [area: ui, bug, enhancement, platform: android, platform: ios]
 - #698: [Bug][Android] 切后台/息屏即断：WebRTC 数据通道被系统冻结，主机侧确认为对端主动关闭（821 次全为 WebRTC data channel closed.） [area: connection, bug, platform: android, status: needs-info]
+- #587: [Bug] Host-side session/message & session/list RPC loses target fields → zod error, while session/read with identical target works [area: host, bug]
+- #119: DS Harness Remote 内测群招募 / Beta Testing Group [announcement]
 - #20: iOS 版本内测招募 / iOS Beta Testing [announcement, platform: ios]
