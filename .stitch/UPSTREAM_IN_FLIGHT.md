@@ -16,13 +16,17 @@
 
 | Directory / Area | Open Upstream PRs |
 | --- | --- |
-| `apps/harmony` | #1073, #1072, #1071 |
+| `.github/scripts` | #1078 |
+| `.github/workflows` | #1078 |
+| `apps/android/plugins` | #1077 |
+| `apps/harmony` | #1073 |
 | `apps/server` | #1009 |
 | `apps/server/src` | #1069, #1009 |
-| `package.json` | #1063 |
-| `packages/app-core/src/screens` | #1009, #957 |
+| `packages/app-core` | #1077 |
+| `packages/app-core/src/locales` | #1077 |
+| `packages/app-core/src/screens` | #1077, #1009, #957 |
 | `packages/app-core/src/services` | #1009 |
-| `packages/app-core/src/ui` | #957 |
+| `packages/app-core/src/ui` | #1077, #957 |
 | `packages/client-core/src` | #1009 |
 | `packages/plugin` | #990 |
 | `packages/plugin/src` | #1075, #1069, #1068, #1060, #1017, #1009, #990 |
@@ -31,9 +35,16 @@
 | `packages/plugin/src/model-share` | #1056 |
 | `packages/protocol` | #1009 |
 | `packages/protocol/src` | #1009 |
-| `scripts/verify-dsh-plugin.mjs` | #1063 |
 
-## Active Upstream Open PRs (13)
+## Active Upstream Open PRs (12)
+
+### #1078: ci: 巡检 Issue 和 PR 可疑命令并通知维护者
+- Author: `@liguobao` | Draft: yes | Branch: `codex/comment-alerts`
+- Touched files: `.github/scripts/comment_watch.py`, `.github/scripts/test_comment_watch.py`, `.github/workflows/comment-watch.yml`, `.github/workflows/repository-contracts.yml`
+
+### #1077: feat(app-core,android): 支持移动端跨行与跨块文本选择复制
+- Author: `@gcnyin` | Branch: `feat/rn-multiline-text-selection`
+- Touched files: `apps/android/plugins/remote-foreground-service/RemoteProcessTextModule.kt`, `apps/android/plugins/remote-notification-strings.cjs`, `apps/android/plugins/with-remote-foreground-service.js`, `apps/android/tests/live-task-notification-locales.test.ts`, `packages/app-core/App.tsx`, `packages/app-core/src/locales/de-DE.ts`, `packages/app-core/src/locales/en-US.ts`, `packages/app-core/src/locales/es-ES.ts`, `packages/app-core/src/locales/fr-FR.ts`, `packages/app-core/src/locales/ja-JP.ts`, `packages/app-core/src/locales/ru-RU.ts`, `packages/app-core/src/locales/uk-UA.ts`, `packages/app-core/src/locales/zh-CN.ts`, `packages/app-core/src/locales/zh-TW.ts`, `packages/app-core/src/screens/bot/reply-view.tsx`, _(+13 more)_
 
 ### #1075: fix(plugin): keep Host status read-only
 - Author: `@gongfpp` | Branch: `fix/1074-status-read-only`
@@ -43,14 +54,6 @@
 - Author: `@chengxuyuanXie` | Branch: `feat/harmony-local-file-links`
 - Touched files: `apps/harmony/entry/src/main/ets/pages/Index.ets`
 
-### #1072: fix(harmony): 修复发送图片后短时重复显示
-- Author: `@chengxuyuanXie` | Branch: `fix/harmony-sent-image-duplicate`
-- Touched files: `apps/harmony/entry/src/main/ets/services/AppRuntime.ets`
-
-### #1071: fix(harmony): 折叠思考过程并修复尖括号图片地址加载失败
-- Author: `@chengxuyuanXie` | Branch: `fix/harmony-reasoning-collapse-image-angle`
-- Touched files: `apps/harmony/entry/src/main/ets/pages/Index.ets`, `apps/harmony/entry/src/main/ets/services/I18n.ets`
-
 ### #1069: feat(server): reauthorize existing headless Host without new enrollment (#1023)
 - Author: `@karlmoriaty` | Branch: `feat/server-reauthorize-host`
 - Touched files: `apps/server/README.md`, `apps/server/README.zh.md`, `apps/server/src/server.ts`, `apps/server/src/store.ts`, `apps/server/tests/server.test.ts`, `docs/plugin-integration.md`, `docs/protocol.md`, `packages/plugin/src/cli.ts`, `packages/plugin/src/server-api.ts`, `packages/plugin/src/server-connection.ts`, `packages/plugin/tests/cli.test.ts`, `packages/plugin/tests/server-api.test.ts`, `packages/plugin/tests/server-connection.test.ts`
@@ -59,13 +62,9 @@
 - Author: `@karlmoriaty` | Branch: `feat/plugin-rpc-allowlist`
 - Touched files: `docs/design/plugin/functional-design.md`, `docs/protocol.md`, `packages/plugin/src/client-locale.ts`, `packages/plugin/src/client-runtime-contract.ts`, `packages/plugin/src/client/settings.ts`, `packages/plugin/src/client/types.ts`, `packages/plugin/src/config.ts`, `packages/plugin/src/control-runtime.ts`, `packages/plugin/src/harness-remote-bridge.ts`, `packages/plugin/src/index.ts`, `packages/plugin/src/remote-rpc-allowlist.ts`, `packages/plugin/src/service.ts`, `packages/plugin/tests/client-attention.test.ts`, `packages/plugin/tests/client-runtime.test.ts`, `packages/plugin/tests/config.test.ts`, _(+9 more)_
 
-### #1063: fix(plugin): 打包 GitHub 根包时包含插件清单
-- Author: `@YZz-S` | Branch: `fix/github-root-package-manifest`
-- Touched files: `package.json`, `scripts/verify-dsh-plugin.mjs`
-
 ### #1060: perf(plugin): coalesce startup control reads and backend probes (#1024)
 - Author: `@karlmoriaty` | Branch: `fix/plugin-control-dedupe`
-- Touched files: `packages/plugin/src/client.ts`, `packages/plugin/src/client/control-result.ts`, `packages/plugin/src/client/host-mention.ts`, `packages/plugin/src/client/types.ts`, `packages/plugin/src/client/workspaces.ts`, `packages/plugin/src/codex/binary-discovery.ts`, `packages/plugin/src/control-runtime.ts`, `packages/plugin/tests/client-control-reads.test.ts`, `packages/plugin/tests/codex-domain.test.ts`, `packages/plugin/tests/control-runtime.test.ts`, `packages/plugin/tests/host-mention.test.ts`, `packages/plugin/tests/sidebar-account-entry.test.ts`, `packages/plugin/tests/workspace-selection-resume.test.ts`
+- Touched files: `packages/plugin/src/client.ts`, `packages/plugin/src/client/control-result.ts`, `packages/plugin/src/client/host-mention.ts`, `packages/plugin/src/client/settings.ts`, `packages/plugin/src/client/types.ts`, `packages/plugin/src/client/workspaces.ts`, `packages/plugin/src/codex/binary-discovery.ts`, `packages/plugin/src/control-runtime.ts`, `packages/plugin/tests/client-control-reads.test.ts`, `packages/plugin/tests/codex-domain.test.ts`, `packages/plugin/tests/control-runtime.test.ts`, `packages/plugin/tests/host-mention.test.ts`, `packages/plugin/tests/sidebar-account-entry.test.ts`, `packages/plugin/tests/workspace-selection-resume.test.ts`
 
 ### #1056: fix(model-share): raise chunk buffer ceiling and drain in bounded batches (#1026)
 - Author: `@ashishdhillon` | Branch: `fix/model-share-chunk-buffer-limit-1026`
@@ -87,11 +86,16 @@
 - Author: `@dreamfarer-space` | Branch: `upstream/unify-borders-corners-elevation`
 - Touched files: `packages/app-core/src/screens/chat-appearance-screen.tsx`, `packages/app-core/src/screens/chat/styles.ts`, `packages/app-core/src/ui/code-block.tsx`, `packages/app-core/src/ui/components.tsx`, `packages/app-core/src/ui/file-card.tsx`, `packages/app-core/src/ui/platform-style.ts`, `packages/app-core/src/ui/quote-preview.tsx`, `packages/app-core/src/ui/review-card.tsx`
 
-## Hot-Zone Source Files (65)
+## Hot-Zone Source Files (88)
 
-- `apps/harmony/entry/src/main/ets/pages/Index.ets` (#1073, #1071)
-- `apps/harmony/entry/src/main/ets/services/AppRuntime.ets` (#1072)
-- `apps/harmony/entry/src/main/ets/services/I18n.ets` (#1071)
+- `.github/scripts/comment_watch.py` (#1078)
+- `.github/scripts/test_comment_watch.py` (#1078)
+- `.github/workflows/comment-watch.yml` (#1078)
+- `.github/workflows/repository-contracts.yml` (#1078)
+- `apps/android/plugins/remote-foreground-service/RemoteProcessTextModule.kt` (#1077)
+- `apps/android/plugins/remote-notification-strings.cjs` (#1077)
+- `apps/android/plugins/with-remote-foreground-service.js` (#1077)
+- `apps/harmony/entry/src/main/ets/pages/Index.ets` (#1073)
 - `apps/server/.env.example` (#1009)
 - `apps/server/compose.yaml` (#1009)
 - `apps/server/src/config.ts` (#1009)
@@ -99,22 +103,41 @@
 - `apps/server/src/main.ts` (#1009)
 - `apps/server/src/server.ts` (#1069, #1009)
 - `apps/server/src/store.ts` (#1069)
-- `package.json` (#1063)
+- `packages/app-core/App.tsx` (#1077)
+- `packages/app-core/src/locales/de-DE.ts` (#1077)
+- `packages/app-core/src/locales/en-US.ts` (#1077)
+- `packages/app-core/src/locales/es-ES.ts` (#1077)
+- `packages/app-core/src/locales/fr-FR.ts` (#1077)
+- `packages/app-core/src/locales/ja-JP.ts` (#1077)
+- `packages/app-core/src/locales/ru-RU.ts` (#1077)
+- `packages/app-core/src/locales/uk-UA.ts` (#1077)
+- `packages/app-core/src/locales/zh-CN.ts` (#1077)
+- `packages/app-core/src/locales/zh-TW.ts` (#1077)
+- `packages/app-core/src/screens/bot/reply-view.tsx` (#1077)
 - `packages/app-core/src/screens/chat-appearance-screen.tsx` (#957)
 - `packages/app-core/src/screens/chat-files.ts` (#1009)
-- `packages/app-core/src/screens/chat-screen.tsx` (#1009)
+- `packages/app-core/src/screens/chat-screen.tsx` (#1077, #1009)
+- `packages/app-core/src/screens/chat/messages.tsx` (#1077)
 - `packages/app-core/src/screens/chat/styles.ts` (#957)
 - `packages/app-core/src/screens/chat/use-chat-attachments.ts` (#1009)
-- `packages/app-core/src/screens/workspace-file-viewer.tsx` (#1009)
+- `packages/app-core/src/screens/message-actions.tsx` (#1077)
+- `packages/app-core/src/screens/session-tools-panel.tsx` (#1077)
+- `packages/app-core/src/screens/workspace-changes/changes-diff-viewer.tsx` (#1077)
+- `packages/app-core/src/screens/workspace-changes/styles.ts` (#1077)
+- `packages/app-core/src/screens/workspace-file-viewer.tsx` (#1077, #1009)
 - `packages/app-core/src/screens/workspace-files-panel.tsx` (#1009)
 - `packages/app-core/src/services/connection.ts` (#1009)
 - `packages/app-core/src/services/inbound-share-apply.ts` (#1009)
-- `packages/app-core/src/ui/code-block.tsx` (#957)
+- `packages/app-core/src/ui/code-block.tsx` (#1077, #957)
 - `packages/app-core/src/ui/components.tsx` (#957)
 - `packages/app-core/src/ui/file-card.tsx` (#957)
+- `packages/app-core/src/ui/markdown.tsx` (#1077)
 - `packages/app-core/src/ui/platform-style.ts` (#957)
 - `packages/app-core/src/ui/quote-preview.tsx` (#957)
 - `packages/app-core/src/ui/review-card.tsx` (#957)
+- `packages/app-core/src/ui/selectable-text.tsx` (#1077)
+- `packages/app-core/src/ui/selection-helpers.ts` (#1077)
+- `packages/app-core/src/ui/syntax-highlight.ts` (#1077)
 - `packages/client-core/src/remote-gateway.ts` (#1009)
 - `packages/client-core/src/workspace-download.ts` (#1009)
 - `packages/plugin/package.json` (#990)
@@ -130,7 +153,7 @@
 - `packages/plugin/src/client/host-mention.ts` (#1060)
 - `packages/plugin/src/client/login.ts` (#990)
 - `packages/plugin/src/client/pairing.ts` (#990)
-- `packages/plugin/src/client/settings.ts` (#1068, #990)
+- `packages/plugin/src/client/settings.ts` (#1068, #1060, #990)
 - `packages/plugin/src/client/shell.ts` (#1017, #990)
 - `packages/plugin/src/client/types.ts` (#1068, #1060)
 - `packages/plugin/src/client/workspaces.ts` (#1060, #990)
@@ -153,10 +176,10 @@
 - `packages/protocol/package.json` (#1009)
 - `packages/protocol/src/format.ts` (#1009)
 - `packages/protocol/src/index.ts` (#1009)
-- `scripts/verify-dsh-plugin.mjs` (#1063)
 
 ## Recent Open Upstream Issues (Top 30)
 
+- #1076: [Bug]: Desktop Remote mode UI freezes after connecting — unhandled rejection "unreachable variant in session list projection block kind: undefined" [area: host, area: ui, bug, compatibility]
 - #1074: [Bug]: ds-harness-remote status 不是只读：有一定概率会改写 device.json 设备名、临近过期时刷新凭据，并且 Host control 状态写死 [area: host, bug]
 - #1066: [Bug]: dsh.r2049.cn 控制连接频繁超时 / 每 40–60 秒重连，手机端主机显示离线 [area: connection, area: host, area: server, bug, status: upstream]
 - #1065: [Bug]: Android/Termux：硬链接被 SELinux（非文件系统）拒绝，DSH_REMOTE_STORAGE_HOME 无处可换，Remote 无法初始化 [area: connection, area: host, bug, compatibility]
@@ -177,7 +200,6 @@
 - #980: [Bug]: 远程工作台 UI 全面排查与修复：统一各页面的视觉层级、布局与交互反馈 [area: host, area: plugins, area: ui, bug]
 - #960: [Bug]: 0.6.11 在 DSH 0.3.0-rc.1 上桌面侧边栏无入口——客户端注册的 sidebar.footer 槽位不存在 [area: host, area: plugins, area: ui, bug, compatibility, status: needs-info]
 - #873: [Bug]: ACP 与 AGY (Antigravity) 在移动端 App 使用体验现状问题梳理 [area: host, area: plugins, area: ui, bug, platform: android, platform: ios]
-- #871: [Bug]: HarmonyOS PC (HMFS)：凭据锁硬链接被 EPERM 拒绝、私钥 0600 校验无法满足，Remote 无法初始化 [area: host, bug, compatibility]
 - #829: [Bug]: Windows 上 Store（MSIX）安装的 Codex 探测不到，Codex 域一直 CODEX_BINARY_UNAVAILABLE [area: host, area: plugins, bug, compatibility]
 - #827: [Bug]: [Android][0.6.9] 拍照返回后提示重新连接，刚拍的照片从输入框丢失（主机侧观测到 7 次 CONNECTION_REPLACED） [area: connection, area: ui, bug, compatibility, platform: android]
 - #826: [Bug][v0.6.9] Host↔Server 控制连接心跳精确 3×25s 超时（silentMs 75014~75019），credential_refresh 重试把恢复拖到 196 秒 [area: connection, area: host, bug, performance]
