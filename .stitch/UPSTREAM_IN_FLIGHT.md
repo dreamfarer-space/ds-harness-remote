@@ -27,14 +27,14 @@
 | `packages/app-core/src/ui` | #1081, #957 |
 | `packages/client-core/src` | #1009 |
 | `packages/plugin` | #990 |
-| `packages/plugin/src` | #1082, #1079, #1075, #1069, #1068, #1060, #1017, #1009, #990 |
+| `packages/plugin/src` | #1082, #1075, #1069, #1068, #1060, #1017, #1009, #990 |
 | `packages/plugin/src/client` | #1068, #1060, #1017, #990 |
 | `packages/plugin/src/codex` | #1060 |
 | `packages/plugin/src/model-share` | #1056 |
 | `packages/protocol` | #1009 |
 | `packages/protocol/src` | #1009 |
 
-## Active Upstream Open PRs (15)
+## Active Upstream Open PRs (14)
 
 ### #1083: feat(harmony): 补齐 DS-Bot、排队队列、Markdown 与会话交互
 - Author: `@lzl19900514` | Branch: `harmony-fixes`
@@ -47,10 +47,6 @@
 ### #1081: fix(android): 聊天页长按后直接跨段拖选同轮助手正文
 - Author: `@liguobao` | Branch: `fix/turn-selection-scope`
 - Touched files: `apps/android/plugins/remote-foreground-service/InlineSelection.kt`, `apps/android/plugins/remote-foreground-service/RemoteProcessTextModule.kt`, `apps/android/plugins/with-remote-foreground-service.js`, `packages/app-core/src/screens/chat-process.ts`, `packages/app-core/src/screens/chat/messages.tsx`, `packages/app-core/src/ui/selectable-text.tsx`, `packages/app-core/src/ui/selection-helpers.ts`, `packages/app-core/tests/chat-process.test.ts`, `packages/app-core/tests/multiline-selection.test.ts`
-
-### #1079: fix(plugin): preserve session projection kind when stripping archived rows
-- Author: `@luojiyin1987` | Branch: `fix/archived-session-projection-kind-1076`
-- Touched files: `packages/plugin/src/remote-typert-gateway.ts`, `packages/plugin/src/session-list-cache.ts`, `packages/plugin/tests/remote-typert-gateway.test.ts`, `packages/plugin/tests/session-list-cache.test.ts`
 
 ### #1078: ci: 巡检 Issue 和 PR 可疑命令并通知维护者
 - Author: `@liguobao` | Draft: yes | Branch: `codex/comment-alerts`
@@ -96,7 +92,7 @@
 - Author: `@dreamfarer-space` | Branch: `upstream/unify-borders-corners-elevation`
 - Touched files: `packages/app-core/src/screens/chat-appearance-screen.tsx`, `packages/app-core/src/screens/chat/styles.ts`, `packages/app-core/src/ui/code-block.tsx`, `packages/app-core/src/ui/components.tsx`, `packages/app-core/src/ui/file-card.tsx`, `packages/app-core/src/ui/platform-style.ts`, `packages/app-core/src/ui/quote-preview.tsx`, `packages/app-core/src/ui/review-card.tsx`
 
-## Hot-Zone Source Files (96)
+## Hot-Zone Source Files (94)
 
 - `.github/scripts/comment_watch.py` (#1078)
 - `.github/scripts/test_comment_watch.py` (#1078)
@@ -182,12 +178,10 @@
 - `packages/plugin/src/model-share/host.ts` (#1056)
 - `packages/plugin/src/remote-file-upload.ts` (#1009)
 - `packages/plugin/src/remote-rpc-allowlist.ts` (#1068)
-- `packages/plugin/src/remote-typert-gateway.ts` (#1079)
 - `packages/plugin/src/remote-upload-client.ts` (#1009)
 - `packages/plugin/src/server-api.ts` (#1082, #1069)
 - `packages/plugin/src/server-connection.ts` (#1082, #1069, #1009)
 - `packages/plugin/src/service.ts` (#1068, #1009)
-- `packages/plugin/src/session-list-cache.ts` (#1079)
 - `packages/plugin/src/types.ts` (#1009)
 - `packages/plugin/src/workspace-transfer-limits.ts` (#1009)
 - `packages/plugin/src/workspace-upload.ts` (#1009)
@@ -197,7 +191,6 @@
 
 ## Recent Open Upstream Issues (Top 30)
 
-- #1076: [Bug]: Desktop Remote mode UI freezes after connecting — unhandled rejection "unreachable variant in session list projection block kind: undefined" [area: host, area: ui, bug, compatibility]
 - #1074: [Bug]: ds-harness-remote status 不是只读：有一定概率会改写 device.json 设备名、临近过期时刷新凭据，并且 Host control 状态写死 [area: host, bug]
 - #1066: [Bug]: dsh.r2049.cn 控制连接频繁超时 / 每 40–60 秒重连，手机端主机显示离线 [area: connection, area: host, area: server, bug, status: upstream]
 - #1065: [Bug]: Android/Termux：硬链接被 SELinux（非文件系统）拒绝，DSH_REMOTE_STORAGE_HOME 无处可换，Remote 无法初始化 [area: connection, area: host, bug, compatibility]
@@ -218,6 +211,7 @@
 - #980: [Bug]: 远程工作台 UI 全面排查与修复：统一各页面的视觉层级、布局与交互反馈 [area: host, area: plugins, area: ui, bug]
 - #960: [Bug]: 0.6.11 在 DSH 0.3.0-rc.1 上桌面侧边栏无入口——客户端注册的 sidebar.footer 槽位不存在 [area: host, area: plugins, area: ui, bug, compatibility, status: needs-info]
 - #873: [Bug]: ACP 与 AGY (Antigravity) 在移动端 App 使用体验现状问题梳理 [area: host, area: plugins, area: ui, bug, platform: android, platform: ios]
+- #871: [Bug]: HarmonyOS PC (HMFS)：凭据锁硬链接被 EPERM 拒绝、私钥 0600 校验无法满足，Remote 无法初始化 [area: host, bug, compatibility]
 - #829: [Bug]: Windows 上 Store（MSIX）安装的 Codex 探测不到，Codex 域一直 CODEX_BINARY_UNAVAILABLE [area: host, area: plugins, bug, compatibility]
 - #827: [Bug]: [Android][0.6.9] 拍照返回后提示重新连接，刚拍的照片从输入框丢失（主机侧观测到 7 次 CONNECTION_REPLACED） [area: connection, area: ui, bug, compatibility, platform: android]
 - #826: [Bug][v0.6.9] Host↔Server 控制连接心跳精确 3×25s 超时（silentMs 75014~75019），credential_refresh 重试把恢复拖到 196 秒 [area: connection, area: host, bug, performance]
