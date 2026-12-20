@@ -18,22 +18,39 @@
 | --- | --- |
 | `.github/scripts` | #1078 |
 | `.github/workflows` | #1078 |
-| `apps/harmony` | #1073 |
+| `apps/android/plugins` | #1081 |
+| `apps/harmony` | #1083, #1073 |
 | `apps/server` | #1009 |
 | `apps/server/src` | #1069, #1009 |
-| `packages/app-core/src/screens` | #1009, #957 |
+| `packages/app-core/src/screens` | #1081, #1009, #957 |
 | `packages/app-core/src/services` | #1009 |
-| `packages/app-core/src/ui` | #957 |
+| `packages/app-core/src/ui` | #1081, #957 |
 | `packages/client-core/src` | #1009 |
 | `packages/plugin` | #990 |
-| `packages/plugin/src` | #1075, #1069, #1068, #1060, #1017, #1009, #990 |
+| `packages/plugin/src` | #1082, #1079, #1075, #1069, #1068, #1060, #1017, #1009, #990 |
 | `packages/plugin/src/client` | #1068, #1060, #1017, #990 |
 | `packages/plugin/src/codex` | #1060 |
 | `packages/plugin/src/model-share` | #1056 |
 | `packages/protocol` | #1009 |
 | `packages/protocol/src` | #1009 |
 
-## Active Upstream Open PRs (11)
+## Active Upstream Open PRs (15)
+
+### #1083: feat(harmony): 补齐 DS-Bot、排队队列、Markdown 与会话交互
+- Author: `@lzl19900514` | Branch: `harmony-fixes`
+- Touched files: `apps/harmony/.gitignore`, `apps/harmony/entry/src/main/ets/net/BotCatalog.ets`, `apps/harmony/entry/src/main/ets/net/HarnessClient.ets`, `apps/harmony/entry/src/main/ets/pages/Index.ets`, `apps/harmony/entry/src/main/ets/services/AppRuntime.ets`, `apps/harmony/entry/src/main/ets/services/BotAvatar.ets`, `apps/harmony/entry/src/main/ets/services/I18n.ets`, `apps/harmony/entry/src/main/ets/services/ImagePicker.ets`, `apps/harmony/entry/src/main/ets/services/KeepAlive.ets`, `apps/harmony/entry/src/main/ets/ui/BotAvatar.ets`, `apps/harmony/entry/src/main/ets/ui/MarkdownView.ets`, `apps/harmony/entry/src/main/ets/ui/PluginSettingsPage.ets`, `apps/harmony/entry/src/main/ets/util/BotAvatarGeometry.ets`, `apps/harmony/entry/src/main/ets/util/LocalFileLink.ets`, `apps/harmony/entry/src/main/ets/util/Markdown.ets`, _(+14 more)_
+
+### #1082: feat(plugin): add sanitized control connection close and handshake phase logs
+- Author: `@luojiyin1987` | Branch: `fix/control-connection-observability-1066`
+- Touched files: `packages/plugin/src/server-api.ts`, `packages/plugin/src/server-connection.ts`, `packages/plugin/tests/server-api.test.ts`, `packages/plugin/tests/server-connection.test.ts`
+
+### #1081: fix(android): 聊天页长按后直接跨段拖选同轮助手正文
+- Author: `@liguobao` | Branch: `fix/turn-selection-scope`
+- Touched files: `apps/android/plugins/remote-foreground-service/InlineSelection.kt`, `apps/android/plugins/remote-foreground-service/RemoteProcessTextModule.kt`, `apps/android/plugins/with-remote-foreground-service.js`, `packages/app-core/src/screens/chat-process.ts`, `packages/app-core/src/screens/chat/messages.tsx`, `packages/app-core/src/ui/selectable-text.tsx`, `packages/app-core/src/ui/selection-helpers.ts`, `packages/app-core/tests/chat-process.test.ts`, `packages/app-core/tests/multiline-selection.test.ts`
+
+### #1079: fix(plugin): preserve session projection kind when stripping archived rows
+- Author: `@luojiyin1987` | Branch: `fix/archived-session-projection-kind-1076`
+- Touched files: `packages/plugin/src/remote-typert-gateway.ts`, `packages/plugin/src/session-list-cache.ts`, `packages/plugin/tests/remote-typert-gateway.test.ts`, `packages/plugin/tests/session-list-cache.test.ts`
 
 ### #1078: ci: 巡检 Issue 和 PR 可疑命令并通知维护者
 - Author: `@liguobao` | Draft: yes | Branch: `codex/comment-alerts`
@@ -79,13 +96,38 @@
 - Author: `@dreamfarer-space` | Branch: `upstream/unify-borders-corners-elevation`
 - Touched files: `packages/app-core/src/screens/chat-appearance-screen.tsx`, `packages/app-core/src/screens/chat/styles.ts`, `packages/app-core/src/ui/code-block.tsx`, `packages/app-core/src/ui/components.tsx`, `packages/app-core/src/ui/file-card.tsx`, `packages/app-core/src/ui/platform-style.ts`, `packages/app-core/src/ui/quote-preview.tsx`, `packages/app-core/src/ui/review-card.tsx`
 
-## Hot-Zone Source Files (65)
+## Hot-Zone Source Files (96)
 
 - `.github/scripts/comment_watch.py` (#1078)
 - `.github/scripts/test_comment_watch.py` (#1078)
 - `.github/workflows/comment-watch.yml` (#1078)
 - `.github/workflows/repository-contracts.yml` (#1078)
-- `apps/harmony/entry/src/main/ets/pages/Index.ets` (#1073)
+- `apps/android/plugins/remote-foreground-service/InlineSelection.kt` (#1081)
+- `apps/android/plugins/remote-foreground-service/RemoteProcessTextModule.kt` (#1081)
+- `apps/android/plugins/with-remote-foreground-service.js` (#1081)
+- `apps/harmony/.gitignore` (#1083)
+- `apps/harmony/entry/src/main/ets/net/BotCatalog.ets` (#1083)
+- `apps/harmony/entry/src/main/ets/net/HarnessClient.ets` (#1083)
+- `apps/harmony/entry/src/main/ets/pages/Index.ets` (#1083, #1073)
+- `apps/harmony/entry/src/main/ets/services/AppRuntime.ets` (#1083)
+- `apps/harmony/entry/src/main/ets/services/BotAvatar.ets` (#1083)
+- `apps/harmony/entry/src/main/ets/services/I18n.ets` (#1083)
+- `apps/harmony/entry/src/main/ets/services/ImagePicker.ets` (#1083)
+- `apps/harmony/entry/src/main/ets/services/KeepAlive.ets` (#1083)
+- `apps/harmony/entry/src/main/ets/ui/BotAvatar.ets` (#1083)
+- `apps/harmony/entry/src/main/ets/ui/MarkdownView.ets` (#1083)
+- `apps/harmony/entry/src/main/ets/ui/PluginSettingsPage.ets` (#1083)
+- `apps/harmony/entry/src/main/ets/util/BotAvatarGeometry.ets` (#1083)
+- `apps/harmony/entry/src/main/ets/util/LocalFileLink.ets` (#1083)
+- `apps/harmony/entry/src/main/ets/util/Markdown.ets` (#1083)
+- `apps/harmony/entry/src/main/ets/util/ModelSelection.ets` (#1083)
+- `apps/harmony/entry/src/main/ets/util/QueuedPrompts.ets` (#1083)
+- `apps/harmony/entry/src/main/ets/util/SlashMatches.ets` (#1083)
+- `apps/harmony/entry/src/main/ets/util/UploadName.ets` (#1083)
+- `apps/harmony/entry/src/main/module.json5` (#1083)
+- `apps/harmony/entry/src/main/resources/rawfile/bot/characters.json` (#1083)
+- `apps/harmony/entry/src/main/resources/rawfile/bot/LICENSE` (#1083)
+- `apps/harmony/entry/src/main/resources/rawfile/bot/NOTICE` (#1083)
 - `apps/server/.env.example` (#1009)
 - `apps/server/compose.yaml` (#1009)
 - `apps/server/src/config.ts` (#1009)
@@ -95,7 +137,9 @@
 - `apps/server/src/store.ts` (#1069)
 - `packages/app-core/src/screens/chat-appearance-screen.tsx` (#957)
 - `packages/app-core/src/screens/chat-files.ts` (#1009)
+- `packages/app-core/src/screens/chat-process.ts` (#1081)
 - `packages/app-core/src/screens/chat-screen.tsx` (#1009)
+- `packages/app-core/src/screens/chat/messages.tsx` (#1081)
 - `packages/app-core/src/screens/chat/styles.ts` (#957)
 - `packages/app-core/src/screens/chat/use-chat-attachments.ts` (#1009)
 - `packages/app-core/src/screens/workspace-file-viewer.tsx` (#1009)
@@ -108,6 +152,8 @@
 - `packages/app-core/src/ui/platform-style.ts` (#957)
 - `packages/app-core/src/ui/quote-preview.tsx` (#957)
 - `packages/app-core/src/ui/review-card.tsx` (#957)
+- `packages/app-core/src/ui/selectable-text.tsx` (#1081)
+- `packages/app-core/src/ui/selection-helpers.ts` (#1081)
 - `packages/client-core/src/remote-gateway.ts` (#1009)
 - `packages/client-core/src/workspace-download.ts` (#1009)
 - `packages/plugin/package.json` (#990)
@@ -136,10 +182,12 @@
 - `packages/plugin/src/model-share/host.ts` (#1056)
 - `packages/plugin/src/remote-file-upload.ts` (#1009)
 - `packages/plugin/src/remote-rpc-allowlist.ts` (#1068)
+- `packages/plugin/src/remote-typert-gateway.ts` (#1079)
 - `packages/plugin/src/remote-upload-client.ts` (#1009)
-- `packages/plugin/src/server-api.ts` (#1069)
-- `packages/plugin/src/server-connection.ts` (#1069, #1009)
+- `packages/plugin/src/server-api.ts` (#1082, #1069)
+- `packages/plugin/src/server-connection.ts` (#1082, #1069, #1009)
 - `packages/plugin/src/service.ts` (#1068, #1009)
+- `packages/plugin/src/session-list-cache.ts` (#1079)
 - `packages/plugin/src/types.ts` (#1009)
 - `packages/plugin/src/workspace-transfer-limits.ts` (#1009)
 - `packages/plugin/src/workspace-upload.ts` (#1009)
