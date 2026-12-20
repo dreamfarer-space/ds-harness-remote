@@ -16,42 +16,38 @@
 
 | Directory / Area | Open Upstream PRs |
 | --- | --- |
-| `apps/harmony` | #1083 |
+| `apps/android` | #1107, #1106 |
+| `apps/harmony` | #1107 |
+| `apps/ios` | #1107, #1106 |
+| `apps/ios/ios` | #1107, #1106 |
 | `apps/server` | #1009 |
-| `apps/server/src` | #1069, #1009 |
-| `packages/app-core/src/screens` | #1009, #957 |
+| `apps/server/src` | #1009 |
+| `cordis.patch.yml` | #1107 |
+| `dsh-plugin.json` | #1107 |
+| `package.json` | #1107 |
+| `packages/app-core` | #1107 |
+| `packages/app-core/src/locales` | #1106 |
+| `packages/app-core/src/screens` | #1106, #1009, #957 |
 | `packages/app-core/src/services` | #1009 |
 | `packages/app-core/src/ui` | #957 |
 | `packages/client-core/src` | #1009 |
-| `packages/plugin` | #990 |
-| `packages/plugin/src` | #1069, #1068, #1060, #1009, #990 |
-| `packages/plugin/src/client` | #1068, #1060, #990 |
-| `packages/plugin/src/codex` | #1060 |
-| `packages/plugin/src/model-share` | #1056 |
+| `packages/p2p` | #1107 |
+| `packages/plugin` | #1107, #990 |
+| `packages/plugin/src` | #1107, #1009, #990 |
+| `packages/plugin/src/client` | #1107, #990 |
 | `packages/protocol` | #1009 |
 | `packages/protocol/src` | #1009 |
+| `packages/tui` | #1107 |
 
-## Active Upstream Open PRs (8)
+## Active Upstream Open PRs (5)
 
-### #1083: feat(harmony): 补齐 DS-Bot、排队队列、Markdown 与会话交互
-- Author: `@lzl19900514` | Branch: `harmony-fixes`
-- Touched files: `apps/harmony/.gitignore`, `apps/harmony/entry/src/main/ets/net/BotCatalog.ets`, `apps/harmony/entry/src/main/ets/net/HarnessClient.ets`, `apps/harmony/entry/src/main/ets/pages/Index.ets`, `apps/harmony/entry/src/main/ets/services/AppRuntime.ets`, `apps/harmony/entry/src/main/ets/services/BotAvatar.ets`, `apps/harmony/entry/src/main/ets/services/I18n.ets`, `apps/harmony/entry/src/main/ets/services/ImagePicker.ets`, `apps/harmony/entry/src/main/ets/services/KeepAlive.ets`, `apps/harmony/entry/src/main/ets/ui/BotAvatar.ets`, `apps/harmony/entry/src/main/ets/ui/MarkdownView.ets`, `apps/harmony/entry/src/main/ets/ui/PluginSettingsPage.ets`, `apps/harmony/entry/src/main/ets/util/BotAvatarGeometry.ets`, `apps/harmony/entry/src/main/ets/util/LocalFileLink.ets`, `apps/harmony/entry/src/main/ets/util/Markdown.ets`, _(+14 more)_
+### #1107: feat(plugin): aggregate remote sessions and optional non-DSH workspaces
+- Author: `@Railhz` | Branch: `feat/session-aggregation`
+- Touched files: `README.md`, `apps/android/app.json`, `apps/android/package.json`, `apps/harmony/AppScope/app.json5`, `apps/harmony/entry/src/main/ets/net/ServerApi.ets`, `apps/ios/app.json`, `apps/ios/ios/DSHRemote.xcodeproj/project.pbxproj`, `apps/ios/ios/DSHRemote/Info.plist`, `apps/ios/package.json`, `cordis.patch.yml`, `docs/CHANGELOG.md`, `docs/session-aggregation.md`, `docs/session-aggregation.zh.md`, `dsh-plugin.json`, `package.json`, _(+24 more)_
 
-### #1069: feat(server): reauthorize existing headless Host without new enrollment (#1023)
-- Author: `@karlmoriaty` | Branch: `feat/server-reauthorize-host`
-- Touched files: `apps/server/README.md`, `apps/server/README.zh.md`, `apps/server/src/server.ts`, `apps/server/src/store.ts`, `apps/server/tests/server.test.ts`, `docs/plugin-integration.md`, `docs/protocol.md`, `packages/plugin/src/cli.ts`, `packages/plugin/src/server-api.ts`, `packages/plugin/src/server-connection.ts`, `packages/plugin/tests/cli.test.ts`, `packages/plugin/tests/server-api.test.ts`, `packages/plugin/tests/server-connection.test.ts`
-
-### #1068: feat(plugin): add Host-local third-party RPC allowlist (#1043)
-- Author: `@karlmoriaty` | Branch: `feat/plugin-rpc-allowlist`
-- Touched files: `docs/design/plugin/functional-design.md`, `docs/protocol.md`, `packages/plugin/src/client-locale.ts`, `packages/plugin/src/client-runtime-contract.ts`, `packages/plugin/src/client/settings.ts`, `packages/plugin/src/client/types.ts`, `packages/plugin/src/config.ts`, `packages/plugin/src/control-runtime.ts`, `packages/plugin/src/harness-remote-bridge.ts`, `packages/plugin/src/index.ts`, `packages/plugin/src/remote-rpc-allowlist.ts`, `packages/plugin/src/service.ts`, `packages/plugin/tests/client-attention.test.ts`, `packages/plugin/tests/client-runtime.test.ts`, `packages/plugin/tests/config.test.ts`, _(+9 more)_
-
-### #1060: perf(plugin): coalesce startup control reads and backend probes (#1024)
-- Author: `@karlmoriaty` | Branch: `fix/plugin-control-dedupe`
-- Touched files: `packages/plugin/src/client.ts`, `packages/plugin/src/client/control-result.ts`, `packages/plugin/src/client/host-mention.ts`, `packages/plugin/src/client/settings.ts`, `packages/plugin/src/client/types.ts`, `packages/plugin/src/client/workspaces.ts`, `packages/plugin/src/codex/binary-discovery.ts`, `packages/plugin/src/control-runtime.ts`, `packages/plugin/tests/client-control-reads.test.ts`, `packages/plugin/tests/codex-domain.test.ts`, `packages/plugin/tests/control-runtime.test.ts`, `packages/plugin/tests/host-mention.test.ts`, `packages/plugin/tests/sidebar-account-entry.test.ts`, `packages/plugin/tests/workspace-selection-resume.test.ts`
-
-### #1056: fix(model-share): raise chunk buffer ceiling and drain in bounded batches (#1026)
-- Author: `@ashishdhillon` | Branch: `fix/model-share-chunk-buffer-limit-1026`
-- Touched files: `packages/plugin/src/model-share/host.ts`, `packages/plugin/tests/model-share.test.ts`
+### #1106: feat(app-core): add Brazilian Portuguese mobile locale (#998)
+- Author: `@karlmoriaty` | Branch: `feat/mobile-pt-br-locale`
+- Touched files: `.github/CONTRIBUTING.md`, `apps/android/app.json`, `apps/ios/app.json`, `apps/ios/ios/DSHRemote/Info.plist`, `docs/CONTRIBUTING.zh.md`, `packages/app-core/AGENTS.md`, `packages/app-core/src/locales/i18n.ts`, `packages/app-core/src/locales/pt-BR.ts`, `packages/app-core/src/screens/bot/clock.ts`, `packages/app-core/src/screens/settings-screen.tsx`, `packages/app-core/tests/tool-call-motion.test.ts`
 
 ### #1009: feat(server): add configurable TURN/Relay upload limit
 - Author: `@Yubiao-Li` | Branch: `feat/server-configurable-relay-upload-limit`
@@ -65,43 +61,35 @@
 - Author: `@dreamfarer-space` | Branch: `upstream/unify-borders-corners-elevation`
 - Touched files: `packages/app-core/src/screens/chat-appearance-screen.tsx`, `packages/app-core/src/screens/chat/styles.ts`, `packages/app-core/src/ui/code-block.tsx`, `packages/app-core/src/ui/components.tsx`, `packages/app-core/src/ui/file-card.tsx`, `packages/app-core/src/ui/platform-style.ts`, `packages/app-core/src/ui/quote-preview.tsx`, `packages/app-core/src/ui/review-card.tsx`
 
-## Hot-Zone Source Files (82)
+## Hot-Zone Source Files (75)
 
-- `apps/harmony/.gitignore` (#1083)
-- `apps/harmony/entry/src/main/ets/net/BotCatalog.ets` (#1083)
-- `apps/harmony/entry/src/main/ets/net/HarnessClient.ets` (#1083)
-- `apps/harmony/entry/src/main/ets/pages/Index.ets` (#1083)
-- `apps/harmony/entry/src/main/ets/services/AppRuntime.ets` (#1083)
-- `apps/harmony/entry/src/main/ets/services/BotAvatar.ets` (#1083)
-- `apps/harmony/entry/src/main/ets/services/I18n.ets` (#1083)
-- `apps/harmony/entry/src/main/ets/services/ImagePicker.ets` (#1083)
-- `apps/harmony/entry/src/main/ets/services/KeepAlive.ets` (#1083)
-- `apps/harmony/entry/src/main/ets/ui/BotAvatar.ets` (#1083)
-- `apps/harmony/entry/src/main/ets/ui/MarkdownView.ets` (#1083)
-- `apps/harmony/entry/src/main/ets/ui/PluginSettingsPage.ets` (#1083)
-- `apps/harmony/entry/src/main/ets/util/BotAvatarGeometry.ets` (#1083)
-- `apps/harmony/entry/src/main/ets/util/LocalFileLink.ets` (#1083)
-- `apps/harmony/entry/src/main/ets/util/Markdown.ets` (#1083)
-- `apps/harmony/entry/src/main/ets/util/ModelSelection.ets` (#1083)
-- `apps/harmony/entry/src/main/ets/util/QueuedPrompts.ets` (#1083)
-- `apps/harmony/entry/src/main/ets/util/SlashMatches.ets` (#1083)
-- `apps/harmony/entry/src/main/ets/util/UploadName.ets` (#1083)
-- `apps/harmony/entry/src/main/module.json5` (#1083)
-- `apps/harmony/entry/src/main/resources/rawfile/bot/characters.json` (#1083)
-- `apps/harmony/entry/src/main/resources/rawfile/bot/LICENSE` (#1083)
-- `apps/harmony/entry/src/main/resources/rawfile/bot/NOTICE` (#1083)
+- `apps/android/app.json` (#1107, #1106)
+- `apps/android/package.json` (#1107)
+- `apps/harmony/AppScope/app.json5` (#1107)
+- `apps/harmony/entry/src/main/ets/net/ServerApi.ets` (#1107)
+- `apps/ios/app.json` (#1107, #1106)
+- `apps/ios/ios/DSHRemote.xcodeproj/project.pbxproj` (#1107)
+- `apps/ios/ios/DSHRemote/Info.plist` (#1107, #1106)
+- `apps/ios/package.json` (#1107)
 - `apps/server/.env.example` (#1009)
 - `apps/server/compose.yaml` (#1009)
 - `apps/server/src/config.ts` (#1009)
 - `apps/server/src/gateway.ts` (#1009)
 - `apps/server/src/main.ts` (#1009)
-- `apps/server/src/server.ts` (#1069, #1009)
-- `apps/server/src/store.ts` (#1069)
+- `apps/server/src/server.ts` (#1009)
+- `cordis.patch.yml` (#1107)
+- `dsh-plugin.json` (#1107)
+- `package.json` (#1107)
+- `packages/app-core/package.json` (#1107)
+- `packages/app-core/src/locales/i18n.ts` (#1106)
+- `packages/app-core/src/locales/pt-BR.ts` (#1106)
+- `packages/app-core/src/screens/bot/clock.ts` (#1106)
 - `packages/app-core/src/screens/chat-appearance-screen.tsx` (#957)
 - `packages/app-core/src/screens/chat-files.ts` (#1009)
 - `packages/app-core/src/screens/chat-screen.tsx` (#1009)
 - `packages/app-core/src/screens/chat/styles.ts` (#957)
 - `packages/app-core/src/screens/chat/use-chat-attachments.ts` (#1009)
+- `packages/app-core/src/screens/settings-screen.tsx` (#1106)
 - `packages/app-core/src/screens/workspace-file-viewer.tsx` (#1009)
 - `packages/app-core/src/screens/workspace-files-panel.tsx` (#1009)
 - `packages/app-core/src/services/connection.ts` (#1009)
@@ -114,44 +102,46 @@
 - `packages/app-core/src/ui/review-card.tsx` (#957)
 - `packages/client-core/src/remote-gateway.ts` (#1009)
 - `packages/client-core/src/workspace-download.ts` (#1009)
-- `packages/plugin/package.json` (#990)
+- `packages/p2p/package.json` (#1107)
+- `packages/plugin/cordis.patch.yml` (#1107)
+- `packages/plugin/dsh-plugin.json` (#1107)
+- `packages/plugin/package.json` (#1107, #990)
 - `packages/plugin/scripts/build-bundles.mjs` (#990)
-- `packages/plugin/src/cli.ts` (#1069)
 - `packages/plugin/src/client-capabilities.ts` (#1009)
-- `packages/plugin/src/client-locale.ts` (#1068, #990)
-- `packages/plugin/src/client-runtime-contract.ts` (#1068, #1009)
-- `packages/plugin/src/client-runtime.ts` (#1009)
-- `packages/plugin/src/client.ts` (#1060)
-- `packages/plugin/src/client/control-result.ts` (#1060)
-- `packages/plugin/src/client/host-mention.ts` (#1060)
+- `packages/plugin/src/client-control.ts` (#1107)
+- `packages/plugin/src/client-locale.ts` (#1107, #990)
+- `packages/plugin/src/client-runtime-contract.ts` (#1009)
+- `packages/plugin/src/client-runtime.ts` (#1107, #1009)
+- `packages/plugin/src/client.ts` (#1107)
+- `packages/plugin/src/client/federated-session-section.ts` (#1107)
 - `packages/plugin/src/client/login.ts` (#990)
 - `packages/plugin/src/client/pairing.ts` (#990)
-- `packages/plugin/src/client/settings.ts` (#1068, #1060, #990)
-- `packages/plugin/src/client/shell.ts` (#990)
-- `packages/plugin/src/client/types.ts` (#1068, #1060)
-- `packages/plugin/src/client/workspaces.ts` (#1060, #990)
-- `packages/plugin/src/codex/binary-discovery.ts` (#1060)
-- `packages/plugin/src/config.ts` (#1068)
+- `packages/plugin/src/client/settings.ts` (#990)
+- `packages/plugin/src/client/shell.ts` (#1107, #990)
+- `packages/plugin/src/client/types.ts` (#1107)
+- `packages/plugin/src/client/workspaces.ts` (#1107, #990)
+- `packages/plugin/src/config.ts` (#1107)
 - `packages/plugin/src/connection-controller.ts` (#1009)
-- `packages/plugin/src/control-runtime.ts` (#1068, #1060)
-- `packages/plugin/src/harness-remote-bridge.ts` (#1068, #1009)
-- `packages/plugin/src/index.ts` (#1068)
-- `packages/plugin/src/model-share/host.ts` (#1056)
+- `packages/plugin/src/control-runtime.ts` (#1107)
+- `packages/plugin/src/federated-sessions.ts` (#1107)
+- `packages/plugin/src/harness-remote-bridge.ts` (#1009)
 - `packages/plugin/src/remote-file-upload.ts` (#1009)
-- `packages/plugin/src/remote-rpc-allowlist.ts` (#1068)
 - `packages/plugin/src/remote-upload-client.ts` (#1009)
-- `packages/plugin/src/server-api.ts` (#1069)
-- `packages/plugin/src/server-connection.ts` (#1069, #1009)
-- `packages/plugin/src/service.ts` (#1068, #1009)
+- `packages/plugin/src/server-connection.ts` (#1009)
+- `packages/plugin/src/service.ts` (#1009)
+- `packages/plugin/src/typert-gateway-switch.ts` (#1107)
 - `packages/plugin/src/types.ts` (#1009)
+- `packages/plugin/src/version.ts` (#1107)
 - `packages/plugin/src/workspace-transfer-limits.ts` (#1009)
 - `packages/plugin/src/workspace-upload.ts` (#1009)
 - `packages/protocol/package.json` (#1009)
 - `packages/protocol/src/format.ts` (#1009)
 - `packages/protocol/src/index.ts` (#1009)
+- `packages/tui/package.json` (#1107)
 
 ## Recent Open Upstream Issues (Top 30)
 
+- #1105: [Bug]: macOS 桌面版默认 Node 24 无法加载 @roamhq/wrtc，静默回退 werift 后 Tailscale 直连超时回落 Relay
 - #1100: [Bug] Self-hosted Server: Host remains MEMBERSHIP_REQUIRED after device removal and re-login
 - #1084: [Bug]: Desktop Remote mode still freezes after #1079: endpoint is not allowed and UI unresponsive over TURN, P2P and pure Relay
 - #1066: [Bug]: dsh.r2049.cn 控制连接频繁超时 / 每 40–60 秒重连，手机端主机显示离线 [area: connection, area: host, area: server, bug, status: upstream]
@@ -172,7 +162,6 @@
 - #980: [Bug]: 远程工作台 UI 全面排查与修复：统一各页面的视觉层级、布局与交互反馈 [area: host, area: plugins, area: ui, bug]
 - #960: [Bug]: 0.6.11 在 DSH 0.3.0-rc.1 上桌面侧边栏无入口——客户端注册的 sidebar.footer 槽位不存在 [area: host, area: plugins, area: ui, bug, compatibility, status: needs-info]
 - #873: [Bug]: ACP 与 AGY (Antigravity) 在移动端 App 使用体验现状问题梳理 [area: host, area: plugins, area: ui, bug, platform: android, platform: ios]
-- #871: [Bug]: HarmonyOS PC (HMFS)：凭据锁硬链接被 EPERM 拒绝、私钥 0600 校验无法满足，Remote 无法初始化 [area: host, bug, compatibility]
 - #829: [Bug]: Windows 上 Store（MSIX）安装的 Codex 探测不到，Codex 域一直 CODEX_BINARY_UNAVAILABLE [area: host, area: plugins, bug, compatibility]
 - #827: [Bug]: [Android][0.6.9] 拍照返回后提示重新连接，刚拍的照片从输入框丢失（主机侧观测到 7 次 CONNECTION_REPLACED） [area: connection, area: ui, bug, compatibility, platform: android]
 - #826: [Bug][v0.6.9] Host↔Server 控制连接心跳精确 3×25s 超时（silentMs 75014~75019），credential_refresh 重试把恢复拖到 196 秒 [area: connection, area: host, bug, performance]
