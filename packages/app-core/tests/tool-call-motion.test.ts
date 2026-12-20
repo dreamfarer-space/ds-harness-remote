@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { runScenarios } from '../../../scripts/test-scenarios.mjs'
 import { canTriggerHaptics, invokeNativeHaptic } from '../src/ui/haptics-gate'
 import {
@@ -12,6 +12,7 @@ import {
   type ToolLifecycleState,
 } from '../src/ui/motion'
 import ukUA from '../src/locales/uk-UA'
+import { applyLanguagePreference, getActiveLanguage, strings } from '../src/locales/i18n'
 import {
   computeToolGroupProgress,
   extractEditDiffStats,
@@ -353,6 +354,22 @@ describe('semantic tool extraction and group progress', () => {
       running: 0,
     })
   })
+
+  it('refreshes a cached semantic view after the active language changes', () => {
+    const previous = getActiveLanguage()
+    try {
+      const tool = makeTool({ toolKey: 'read', toolName: 'read' })
+      applyLanguagePreference('en-US')
+      const english = extractToolSemanticView(tool).actionLabel
+      expect(english).toBe(strings.chatProcess.processActivity.read.done)
+      applyLanguagePreference('zh-CN')
+      const chinese = extractToolSemanticView(tool).actionLabel
+      expect(chinese).toBe(strings.chatProcess.processActivity.read.done)
+      expect(chinese).not.toBe(english)
+    } finally {
+      applyLanguagePreference(previous)
+    }
+  })
 })
 
 describe('cross-platform haptics gating', () => {
@@ -375,6 +392,15 @@ describe('cross-platform haptics gating', () => {
           expect(invokeNativeHaptic('ios', trigger)).toBe(true)
           expect(invokeNativeHaptic('android', trigger)).toBe(true)
           expect(calls).toBe(2)
+        },
+      },
+      {
+        name: 'does not invoke native feedback while disabled',
+        run: () => {
+          const trigger = vi.fn(async () => {})
+          expect(invokeNativeHaptic('android', trigger, false)).toBe(false)
+          expect(invokeNativeHaptic('ios', trigger, false)).toBe(false)
+          expect(trigger).not.toHaveBeenCalled()
         },
       },
       {

@@ -9,6 +9,26 @@ export type ProcessSegment =
   | { kind: 'activity'; key: string; items: ChatItem[] }
   | { kind: 'response'; key: string; item: ChatMessage }
 
+const responseViewCache = new WeakMap<ChatMessage, ChatMessage>()
+const reasoningViewCache = new WeakMap<ChatMessage, ChatMessage>()
+
+/** Keep projected rows referentially stable while their source item is unchanged. */
+function responseView(item: ChatMessage): ChatMessage {
+  const cached = responseViewCache.get(item)
+  if (cached !== undefined) return cached
+  const view = { ...item, reasoning: undefined }
+  responseViewCache.set(item, view)
+  return view
+}
+
+function reasoningView(item: ChatMessage): ChatMessage {
+  const cached = reasoningViewCache.get(item)
+  if (cached !== undefined) return cached
+  const view = { ...item, text: '', images: undefined }
+  reasoningViewCache.set(item, view)
+  return view
+}
+
 export function processSegments(items: ChatItem[]): ProcessSegment[] {
   const segments: ProcessSegment[] = []
   let pending: ChatItem[] = []
@@ -21,10 +41,10 @@ export function processSegments(items: ChatItem[]): ProcessSegment[] {
       pending.push(item)
       continue
     }
-    if (hasVisibleMessageText(item.reasoning ?? '')) pending.push({ ...item, text: '', images: undefined })
+    if (hasVisibleMessageText(item.reasoning ?? '')) pending.push(reasoningView(item))
     if (hasVisibleMessageText(item.text) || (item.images?.length ?? 0) > 0) {
       flush()
-      segments.push({ kind: 'response', key: `response:${item.id}`, item: { ...item, reasoning: undefined } })
+      segments.push({ kind: 'response', key: `response:${item.id}`, item: responseView(item) })
     }
   }
   flush()
@@ -38,10 +58,24 @@ export function processSegments(items: ChatItem[]): ProcessSegment[] {
       for (const image of images) {
         if (!merged.some(existing => image.attachmentId ? image.attachmentId === existing.attachmentId : image.uri === existing.uri)) merged.push(image)
       }
-      response.item.images = merged
+      // `response.item` may be the cached projection shared with earlier
+      // renders. Build a fresh row instead of mutating its images in place,
+      // so removing/replacing a Codex tool image is reflected.
+      response.item = { ...response.item, images: merged }
     }
   }
   return segments
+}
+
+/** Use one visible process section so a user row always bounds the copied reply. */
+export function turnResponseText(items: readonly ChatItem[]): string {
+  const parts: string[] = []
+  for (const item of items) {
+    if (item.kind === 'message' && item.role === 'assistant' && hasVisibleMessageText(item.text)) {
+      parts.push(item.text)
+    }
+  }
+  return parts.join('\n\n')
 }
 
 /**
@@ -176,6 +210,34 @@ export function aggregateTurnUsageByTurn(items: readonly ChatItem[]): Map<string
   return aggregated
 }
 
+/** Keep FlatList's render callback stable when only reply text changes. */
+export function createTurnUsageSelector() {
+  let previous: Pick<ChatMessage, 'turn' | 'usage'>[] = []
+  let totals = new Map<string, NonNullable<ChatMessage['usage']>>()
+  return (items: readonly ChatItem[]) => {
+    let index = 0
+    for (const item of items) {
+      if (item.kind !== 'message' || item.role !== 'assistant' || item.context || !item.usage) continue
+      const old = previous[index]
+      if (!old || (item.turn ?? item.replyGroup) !== old.turn || !sameUsage(item.usage, old.usage)) {
+        index = -1
+        break
+      }
+      index++
+    }
+    if (index !== previous.length) {
+      totals = aggregateTurnUsageByTurn(items)
+      previous = []
+      for (const item of items) {
+        if (item.kind === 'message' && item.role === 'assistant' && !item.context && item.usage) {
+          previous.push({ turn: item.turn ?? item.replyGroup, usage: item.usage })
+        }
+      }
+    }
+    return totals
+  }
+}
+
 export type ProcessActivity = 'thinking' | 'read' | 'readImage' | 'write' | 'search' | 'edit' | 'commands'
   | 'code' | 'webSearch' | 'webFetch' | 'subagents' | 'plan' | 'questions' | 'tools'
 
@@ -204,7 +266,18 @@ export function toolActivity(tool: ToolActivity): ProcessActivity {
   return 'tools'
 }
 
+const processDetailCache = new WeakMap<ToolActivity, { value: string | undefined }>()
+
+/** Tool items are immutable between updates; reuse the parsed one-line detail. */
 export function processDetail(tool: ToolActivity): string | undefined {
+  const cached = processDetailCache.get(tool)
+  if (cached !== undefined) return cached.value
+  const value = computeProcessDetail(tool)
+  processDetailCache.set(tool, { value })
+  return value
+}
+
+function computeProcessDetail(tool: ToolActivity): string | undefined {
   const normalize = (value: unknown): string => {
     const text = typeof value === 'string' ? value
       : Array.isArray(value) && value.every(item => typeof item === 'string') ? value.join(', ') : ''

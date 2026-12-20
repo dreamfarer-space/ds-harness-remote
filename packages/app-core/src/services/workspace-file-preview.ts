@@ -29,6 +29,8 @@ export interface WorkspacePreview {
   mimeType: string
   missingFonts: string[]
   originalUri?: () => string
+  /** File version verified when a direct image/PDF preview read completed. */
+  version?: string
 }
 
 export interface WorkspaceDownloadProgress {
@@ -87,7 +89,7 @@ export async function loadWorkspaceTextPreview(
 ): Promise<string> {
   let stage: 'file-read' | 'text-decode' = 'file-read'
   try {
-    const bytes = await readBoundedBytes(tools, sessionId, path, MAX_PREVIEW_BYTES, signal)
+    const { bytes } = await readBoundedBytes(tools, sessionId, path, MAX_PREVIEW_BYTES, signal)
     stage = 'text-decode'
     const text = decodeUtf8Bytes(bytes)?.replace(/^\uFEFF/u, '')
     if (text === undefined) throw invalid('The file is not valid UTF-8 text.')
@@ -117,12 +119,12 @@ export async function loadWorkspacePreview(
 ): Promise<WorkspacePreview> {
   if (kind === 'office') return loadOfficePreview(tools, sessionId, path, signal, onOfficeSource)
   assertActive(signal)
-  const bytes = await readBoundedBytes(tools, sessionId, path,
+  const { bytes, version } = await readBoundedBytes(tools, sessionId, path,
     kind === 'pdf' ? MAX_PDF_PREVIEW_BYTES : MAX_DOWNLOAD_BYTES, signal)
-  if (kind === 'pdf') return { data: encodePreview(bytes), mimeType: pdfPreviewType(path, bytes), missingFonts: [] }
+  if (kind === 'pdf') return { data: encodePreview(bytes), mimeType: pdfPreviewType(path, bytes), missingFonts: [], version }
   const result = await workspaceImagePreview(path, bytes)
   assertActive(signal)
-  return result
+  return { ...result, version }
 }
 
 async function loadOfficePreview(
@@ -161,14 +163,14 @@ async function readBoundedBytes(
   path: string,
   limit: number,
   signal?: AbortSignal,
-): Promise<Uint8Array> {
+): Promise<{ bytes: Uint8Array; version: string }> {
   const chunks: Uint8Array[] = []
   let total = 0
-  await readBoundedChunks(tools, sessionId, path, limit, bytes => {
+  const stat = await readBoundedChunks(tools, sessionId, path, limit, bytes => {
     chunks.push(bytes)
     total += bytes.byteLength
   }, signal)
-  return concatBytes(chunks, total)
+  return { bytes: concatBytes(chunks, total), version: stat.version }
 }
 
 async function readBoundedChunks(
@@ -304,12 +306,34 @@ function parseMissingFonts(value: unknown): string[] {
   return value.slice(0, MAX_MISSING_FONTS)
 }
 
-// Keep the encoder's temporary array bounded even for a full-size download.
-// Every non-final slice must end on a Base64 triplet boundary.
+const PREVIEW_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+
+// Fill a bounded ASCII buffer instead of allocating a string per triplet.
+// Keep canonical padding and the no-TextDecoder fallback in the shared codec.
 function encodePreview(bytes: Uint8Array): string {
   const stride = 3 * 64 * 1024
   const parts: string[] = []
-  for (let offset = 0; offset < bytes.length; offset += stride) {
+  const end = bytes.length - bytes.length % 3
+  let offset = 0
+  if (end >= 4096 && typeof TextDecoder !== 'undefined') {
+    const ascii = new Uint8Array(Math.min(stride, end) / 3 * 4)
+    while (offset < end) {
+      const stop = Math.min(offset + stride, end)
+      let written = 0
+      for (let i = offset; i < stop; i += 3) {
+        const value = (bytes[i]! << 16) | (bytes[i + 1]! << 8) | bytes[i + 2]!
+        ascii[written++] = PREVIEW_ALPHABET.charCodeAt(value >>> 18)
+        ascii[written++] = PREVIEW_ALPHABET.charCodeAt((value >>> 12) & 63)
+        ascii[written++] = PREVIEW_ALPHABET.charCodeAt((value >>> 6) & 63)
+        ascii[written++] = PREVIEW_ALPHABET.charCodeAt(value & 63)
+      }
+      const part = decodeUtf8Bytes(ascii.subarray(0, written))
+      if (part === undefined) break
+      parts.push(part)
+      offset = stop
+    }
+  }
+  for (; offset < bytes.length; offset += stride) {
     parts.push(bytesToBase64(bytes.subarray(offset, offset + stride)))
   }
   return parts.join('')
