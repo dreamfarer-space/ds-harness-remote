@@ -16,38 +16,43 @@
 
 | Directory / Area | Open Upstream PRs |
 | --- | --- |
-| `apps/android` | #1107, #1106 |
+| `apps/android` | #1107 |
 | `apps/harmony` | #1107 |
-| `apps/ios` | #1107, #1106 |
-| `apps/ios/ios` | #1107, #1106 |
+| `apps/ios` | #1107 |
+| `apps/ios/ios` | #1107 |
 | `apps/server` | #1009 |
 | `apps/server/src` | #1009 |
 | `cordis.patch.yml` | #1107 |
 | `dsh-plugin.json` | #1107 |
 | `package.json` | #1107 |
 | `packages/app-core` | #1107 |
-| `packages/app-core/src/locales` | #1106 |
-| `packages/app-core/src/screens` | #1106, #1009, #957 |
-| `packages/app-core/src/services` | #1009 |
+| `packages/app-core/src/screens` | #1009, #957 |
+| `packages/app-core/src/services` | #1110, #1009 |
 | `packages/app-core/src/ui` | #957 |
 | `packages/client-core/src` | #1009 |
 | `packages/p2p` | #1107 |
 | `packages/plugin` | #1107, #990 |
-| `packages/plugin/src` | #1107, #1009, #990 |
-| `packages/plugin/src/client` | #1107, #990 |
+| `packages/plugin/src` | #1112, #1107, #1009, #990 |
+| `packages/plugin/src/acp` | #1112 |
+| `packages/plugin/src/agent-manager` | #1112 |
+| `packages/plugin/src/client` | #1112, #1107, #990 |
 | `packages/protocol` | #1009 |
 | `packages/protocol/src` | #1009 |
 | `packages/tui` | #1107 |
 
-## Active Upstream Open PRs (5)
+## Active Upstream Open PRs (6)
+
+### #1112: feat(plugin): 新增桌面端「远端 Agent」管理工作台（第一期）
+- Author: `@gcnyin` | Draft: yes | Branch: `feat/agent-manager-phase1`
+- Touched files: `docs/remote-tools.md`, `packages/plugin/src/acp/virtual-harness.ts`, `packages/plugin/src/acp/virtual-workspace-sessions.ts`, `packages/plugin/src/agent-manager/install.ts`, `packages/plugin/src/agent-manager/model.ts`, `packages/plugin/src/agent-manager/service.ts`, `packages/plugin/src/agent-manager/view.ts`, `packages/plugin/src/agent-manager/watch.ts`, `packages/plugin/src/client-locale.ts`, `packages/plugin/src/client-runtime-contract.ts`, `packages/plugin/src/client-runtime.ts`, `packages/plugin/src/client.ts`, `packages/plugin/src/client/navigation.ts`, `packages/plugin/src/client/types.ts`, `packages/plugin/src/client/workspaces.ts`, _(+5 more)_
+
+### #1110: perf(app-core): coalesce browse-memory write queue
+- Author: `@luojiyin1987` | Branch: `perf/browse-memory-write-coalescing`
+- Touched files: `packages/app-core/src/services/browse-memory.ts`, `packages/app-core/tests/browse-memory.test.ts`
 
 ### #1107: feat(plugin): aggregate remote sessions and optional non-DSH workspaces
 - Author: `@Railhz` | Branch: `feat/session-aggregation`
 - Touched files: `README.md`, `apps/android/app.json`, `apps/android/package.json`, `apps/harmony/AppScope/app.json5`, `apps/harmony/entry/src/main/ets/net/ServerApi.ets`, `apps/ios/app.json`, `apps/ios/ios/DSHRemote.xcodeproj/project.pbxproj`, `apps/ios/ios/DSHRemote/Info.plist`, `apps/ios/package.json`, `cordis.patch.yml`, `docs/CHANGELOG.md`, `docs/session-aggregation.md`, `docs/session-aggregation.zh.md`, `dsh-plugin.json`, `package.json`, _(+24 more)_
-
-### #1106: feat(app-core): add Brazilian Portuguese mobile locale (#998)
-- Author: `@karlmoriaty` | Branch: `feat/mobile-pt-br-locale`
-- Touched files: `.github/CONTRIBUTING.md`, `apps/android/app.json`, `apps/ios/app.json`, `apps/ios/ios/DSHRemote/Info.plist`, `docs/CONTRIBUTING.zh.md`, `packages/app-core/AGENTS.md`, `packages/app-core/src/locales/i18n.ts`, `packages/app-core/src/locales/pt-BR.ts`, `packages/app-core/src/screens/bot/clock.ts`, `packages/app-core/src/screens/settings-screen.tsx`, `packages/app-core/tests/tool-call-motion.test.ts`
 
 ### #1009: feat(server): add configurable TURN/Relay upload limit
 - Author: `@Yubiao-Li` | Branch: `feat/server-configurable-relay-upload-limit`
@@ -55,21 +60,21 @@
 
 ### #990: fix(plugin): 对齐远程工作台登录、配对与主机目录选择界面
 - Author: `@hairyfbot` | Branch: `dsh/rework-remote-workbench-ui`
-- Touched files: `packages/plugin/package.json`, `packages/plugin/scripts/build-bundles.mjs`, `packages/plugin/src/client-locale.ts`, `packages/plugin/src/client/login.ts`, `packages/plugin/src/client/pairing.ts`, `packages/plugin/src/client/settings.ts`, `packages/plugin/src/client/shell.ts`, `packages/plugin/src/client/workspaces.ts`
+- Touched files: `packages/plugin/package.json`, `packages/plugin/scripts/build-bundles.mjs`, `packages/plugin/src/client-locale.ts`, `packages/plugin/src/client/account-verification.ts`, `packages/plugin/src/client/login.ts`, `packages/plugin/src/client/pairing.ts`, `packages/plugin/src/client/settings.ts`, `packages/plugin/src/client/shell.ts`, `packages/plugin/src/client/workspaces.ts`, `packages/plugin/tests/settings-inline-signin.test.ts`
 
 ### #957: style(app-core): unify hairline borders, continuous corners, and inline elevation
 - Author: `@dreamfarer-space` | Branch: `upstream/unify-borders-corners-elevation`
 - Touched files: `packages/app-core/src/screens/chat-appearance-screen.tsx`, `packages/app-core/src/screens/chat/styles.ts`, `packages/app-core/src/ui/code-block.tsx`, `packages/app-core/src/ui/components.tsx`, `packages/app-core/src/ui/file-card.tsx`, `packages/app-core/src/ui/platform-style.ts`, `packages/app-core/src/ui/quote-preview.tsx`, `packages/app-core/src/ui/review-card.tsx`
 
-## Hot-Zone Source Files (75)
+## Hot-Zone Source Files (82)
 
-- `apps/android/app.json` (#1107, #1106)
+- `apps/android/app.json` (#1107)
 - `apps/android/package.json` (#1107)
 - `apps/harmony/AppScope/app.json5` (#1107)
 - `apps/harmony/entry/src/main/ets/net/ServerApi.ets` (#1107)
-- `apps/ios/app.json` (#1107, #1106)
+- `apps/ios/app.json` (#1107)
 - `apps/ios/ios/DSHRemote.xcodeproj/project.pbxproj` (#1107)
-- `apps/ios/ios/DSHRemote/Info.plist` (#1107, #1106)
+- `apps/ios/ios/DSHRemote/Info.plist` (#1107)
 - `apps/ios/package.json` (#1107)
 - `apps/server/.env.example` (#1009)
 - `apps/server/compose.yaml` (#1009)
@@ -81,17 +86,14 @@
 - `dsh-plugin.json` (#1107)
 - `package.json` (#1107)
 - `packages/app-core/package.json` (#1107)
-- `packages/app-core/src/locales/i18n.ts` (#1106)
-- `packages/app-core/src/locales/pt-BR.ts` (#1106)
-- `packages/app-core/src/screens/bot/clock.ts` (#1106)
 - `packages/app-core/src/screens/chat-appearance-screen.tsx` (#957)
 - `packages/app-core/src/screens/chat-files.ts` (#1009)
 - `packages/app-core/src/screens/chat-screen.tsx` (#1009)
 - `packages/app-core/src/screens/chat/styles.ts` (#957)
 - `packages/app-core/src/screens/chat/use-chat-attachments.ts` (#1009)
-- `packages/app-core/src/screens/settings-screen.tsx` (#1106)
 - `packages/app-core/src/screens/workspace-file-viewer.tsx` (#1009)
 - `packages/app-core/src/screens/workspace-files-panel.tsx` (#1009)
+- `packages/app-core/src/services/browse-memory.ts` (#1110)
 - `packages/app-core/src/services/connection.ts` (#1009)
 - `packages/app-core/src/services/inbound-share-apply.ts` (#1009)
 - `packages/app-core/src/ui/code-block.tsx` (#957)
@@ -107,21 +109,31 @@
 - `packages/plugin/dsh-plugin.json` (#1107)
 - `packages/plugin/package.json` (#1107, #990)
 - `packages/plugin/scripts/build-bundles.mjs` (#990)
+- `packages/plugin/src/acp/virtual-harness.ts` (#1112)
+- `packages/plugin/src/acp/virtual-workspace-sessions.ts` (#1112)
+- `packages/plugin/src/agent-manager/install.ts` (#1112)
+- `packages/plugin/src/agent-manager/model.ts` (#1112)
+- `packages/plugin/src/agent-manager/service.ts` (#1112)
+- `packages/plugin/src/agent-manager/view.ts` (#1112)
+- `packages/plugin/src/agent-manager/watch.ts` (#1112)
 - `packages/plugin/src/client-capabilities.ts` (#1009)
 - `packages/plugin/src/client-control.ts` (#1107)
-- `packages/plugin/src/client-locale.ts` (#1107, #990)
-- `packages/plugin/src/client-runtime-contract.ts` (#1009)
-- `packages/plugin/src/client-runtime.ts` (#1107, #1009)
-- `packages/plugin/src/client.ts` (#1107)
+- `packages/plugin/src/client-locale.ts` (#1112, #1107, #990)
+- `packages/plugin/src/client-runtime-contract.ts` (#1112, #1009)
+- `packages/plugin/src/client-runtime.ts` (#1112, #1107, #1009)
+- `packages/plugin/src/client.ts` (#1112, #1107)
+- `packages/plugin/src/client/account-verification.ts` (#990)
 - `packages/plugin/src/client/federated-session-section.ts` (#1107)
 - `packages/plugin/src/client/login.ts` (#990)
+- `packages/plugin/src/client/navigation.ts` (#1112)
 - `packages/plugin/src/client/pairing.ts` (#990)
 - `packages/plugin/src/client/settings.ts` (#990)
 - `packages/plugin/src/client/shell.ts` (#1107, #990)
-- `packages/plugin/src/client/types.ts` (#1107)
-- `packages/plugin/src/client/workspaces.ts` (#1107, #990)
+- `packages/plugin/src/client/types.ts` (#1112, #1107)
+- `packages/plugin/src/client/workspaces.ts` (#1112, #1107, #990)
 - `packages/plugin/src/config.ts` (#1107)
 - `packages/plugin/src/connection-controller.ts` (#1009)
+- `packages/plugin/src/control-route.ts` (#1112)
 - `packages/plugin/src/control-runtime.ts` (#1107)
 - `packages/plugin/src/federated-sessions.ts` (#1107)
 - `packages/plugin/src/harness-remote-bridge.ts` (#1009)
@@ -141,6 +153,7 @@
 
 ## Recent Open Upstream Issues (Top 30)
 
+- #1108: [Bug]: "system/message" carries non-JSON-serializable data on DSH 0.3.0-rc.4 [bug]
 - #1105: [Bug]: macOS 桌面版默认 Node 24 无法加载 @roamhq/wrtc，静默回退 werift 后 Tailscale 直连超时回落 Relay
 - #1100: [Bug] Self-hosted Server: Host remains MEMBERSHIP_REQUIRED after device removal and re-login
 - #1084: [Bug]: Desktop Remote mode still freezes after #1079: endpoint is not allowed and UI unresponsive over TURN, P2P and pure Relay
@@ -157,7 +170,6 @@
 - #1008: [Feature]: 移动端显示 DeepSeek 官方账户余额 [area: host, area: ui, enhancement, platform: android, platform: ios]
 - #1007: [Bug]: [Desktop 0.3.0-rc.1] 侧栏没有 Remote：dist/client.js 仍是旧式裸 IIFE，未使用 window.__ModuleLoader__.load [area: host, area: plugins, area: ui, bug, compatibility, status: needs-info]
 - #1005: [Bug]: 桌面端切到远端后，会话已切换，侧边栏仍显示本机「本地内核」且缺少远端「最近活动」 [area: host, area: plugins, area: ui, compatibility, enhancement, question]
-- #998: [Feature]: Brazilian Portuguese (pt-BR) for the Android and iOS app [area: ui, enhancement, platform: android, platform: ios]
 - #996: [性能]: Host 与 React Native 客户端高频热路径排查（按触发频率排序） [area: connection, area: host, area: plugins, area: ui, enhancement, performance, platform: android, platform: ios]
 - #980: [Bug]: 远程工作台 UI 全面排查与修复：统一各页面的视觉层级、布局与交互反馈 [area: host, area: plugins, area: ui, bug]
 - #960: [Bug]: 0.6.11 在 DSH 0.3.0-rc.1 上桌面侧边栏无入口——客户端注册的 sidebar.footer 槽位不存在 [area: host, area: plugins, area: ui, bug, compatibility, status: needs-info]
