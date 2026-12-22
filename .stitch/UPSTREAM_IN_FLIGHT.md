@@ -28,29 +28,33 @@
 | `packages/app-core` | #1107 |
 | `packages/app-core/src/screens` | #1120, #1009, #957 |
 | `packages/app-core/src/services` | #1126, #1009 |
+| `packages/app-core/src/state` | #1134 |
 | `packages/app-core/src/ui` | #957 |
 | `packages/client-core/src` | #1126, #1009 |
 | `packages/p2p` | #1107 |
 | `packages/p2p/src` | #1115 |
 | `packages/plugin` | #1107, #990 |
-| `packages/plugin/src` | #1124, #1122, #1121, #1119, #1118, #1117, #1114, #1107, #1009, #990 |
-| `packages/plugin/src/acp` | #1124 |
-| `packages/plugin/src/agent-manager` | #1124 |
-| `packages/plugin/src/client` | #1124, #1119, #1118, #1114, #1113, #1107, #990 |
+| `packages/plugin/src` | #1122, #1121, #1119, #1118, #1117, #1114, #1107, #1009, #990 |
+| `packages/plugin/src/client` | #1119, #1118, #1114, #1113, #1107, #990 |
 | `packages/plugin/src/codex` | #1126 |
+| `packages/plugin/src/hive` | #1135 |
 | `packages/protocol` | #1009 |
 | `packages/protocol/src` | #1009 |
 | `packages/tui` | #1107 |
 
-## Active Upstream Open PRs (15)
+## Active Upstream Open PRs (16)
+
+### #1135: fix(plugin): accept DSH agent-instructions context in hive
+- Author: `@jsntcheng` | Branch: `fix/hive-dsh-agent-instructions`
+- Touched files: `packages/plugin/src/hive/dsh.ts`, `packages/plugin/tests/hive-dsh.test.ts`
+
+### #1134: fix(app-core): keep blank ACP sessions idle on startup frames (#1132)
+- Author: `@karlmoriaty` | Branch: `fix/acp-replayed-frame-running-state`
+- Touched files: `packages/app-core/src/state/session-event-actions.ts`, `packages/app-core/tests/acp-parity.test.ts`
 
 ### #1126: fix(codex): list writer-locked and CLI/exec-lineage threads across remote clients
 - Author: `@gongfpp` | Branch: `fix/1125-thread-list-full-visibility`
 - Touched files: `packages/app-core/src/services/codex.ts`, `packages/app-core/tests/codex.test.ts`, `packages/client-core/src/codex-client.ts`, `packages/client-core/tests/codex-client.test.ts`, `packages/plugin/src/codex/rpc-handlers.ts`, `packages/plugin/src/codex/thread-pages.ts`, `packages/plugin/tests/codex-domain.test.ts`, `packages/plugin/tests/codex-subsystems.test.ts`, `packages/plugin/tests/hive.test.ts`
-
-### #1124: feat(plugin): 新增桌面端「远端 Agent」管理工作台（第一期）
-- Author: `@gcnyin` | Branch: `feat/agent-manager-phase1`
-- Touched files: `docs/remote-tools.md`, `packages/plugin/src/acp/image-content.ts`, `packages/plugin/src/acp/virtual-harness.ts`, `packages/plugin/src/acp/virtual-history.ts`, `packages/plugin/src/acp/virtual-workspace-sessions.ts`, `packages/plugin/src/agent-manager/events.ts`, `packages/plugin/src/agent-manager/install.ts`, `packages/plugin/src/agent-manager/math.ts`, `packages/plugin/src/agent-manager/mermaid.ts`, `packages/plugin/src/agent-manager/model.ts`, `packages/plugin/src/agent-manager/service.ts`, `packages/plugin/src/agent-manager/stream.ts`, `packages/plugin/src/agent-manager/syntax.ts`, `packages/plugin/src/agent-manager/ui/command-palette.ts`, `packages/plugin/src/agent-manager/ui/composer.ts`, _(+33 more)_
 
 ### #1122: fix(plugin): 避免重试时复用已取消的历史读取
 - Author: `@rioyu123` | Branch: `fix/retry-cancelled-history-reads`
@@ -94,7 +98,7 @@
 
 ### #1009: feat(server): add configurable TURN/Relay upload limit
 - Author: `@Yubiao-Li` | Branch: `feat/server-configurable-relay-upload-limit`
-- Touched files: `apps/server/.env.example`, `apps/server/README.md`, `apps/server/README.zh.md`, `apps/server/compose.yaml`, `apps/server/src/config.ts`, `apps/server/src/gateway.ts`, `apps/server/src/main.ts`, `apps/server/src/server.ts`, `apps/server/tests/server.test.ts`, `docs/design/plugin/functional-design.md`, `docs/protocol.md`, `packages/app-core/src/screens/chat-files.ts`, `packages/app-core/src/screens/chat-screen.tsx`, `packages/app-core/src/screens/chat/use-chat-attachments.ts`, `packages/app-core/src/screens/workspace-file-viewer.tsx`, _(+27 more)_
+- Touched files: `apps/server/.env.example`, `apps/server/README.md`, `apps/server/README.zh.md`, `apps/server/compose.yaml`, `apps/server/src/config.ts`, `apps/server/src/gateway.ts`, `apps/server/src/main.ts`, `apps/server/src/server.ts`, `apps/server/tests/server.test.ts`, `docs/design/plugin/functional-design.md`, `docs/protocol.md`, `packages/app-core/src/screens/chat-files.ts`, `packages/app-core/src/screens/chat-screen.tsx`, `packages/app-core/src/screens/chat/use-chat-attachments.ts`, `packages/app-core/src/screens/workspace-file-viewer.tsx`, _(+28 more)_
 
 ### #990: fix(plugin): 对齐远程工作台登录、配对与主机目录选择界面
 - Author: `@hairyfbot` | Branch: `dsh/rework-remote-workbench-ui`
@@ -104,7 +108,7 @@
 - Author: `@dreamfarer-space` | Branch: `upstream/unify-borders-corners-elevation`
 - Touched files: `packages/app-core/src/screens/chat-appearance-screen.tsx`, `packages/app-core/src/screens/chat/styles.ts`, `packages/app-core/src/ui/code-block.tsx`, `packages/app-core/src/ui/components.tsx`, `packages/app-core/src/ui/file-card.tsx`, `packages/app-core/src/ui/platform-style.ts`, `packages/app-core/src/ui/quote-preview.tsx`, `packages/app-core/src/ui/review-card.tsx`
 
-## Hot-Zone Source Files (122)
+## Hot-Zone Source Files (93)
 
 - `apps/android/app.json` (#1107)
 - `apps/android/package.json` (#1107)
@@ -139,6 +143,7 @@
 - `packages/app-core/src/services/codex.ts` (#1126)
 - `packages/app-core/src/services/connection.ts` (#1009)
 - `packages/app-core/src/services/inbound-share-apply.ts` (#1009)
+- `packages/app-core/src/state/session-event-actions.ts` (#1134)
 - `packages/app-core/src/ui/code-block.tsx` (#957)
 - `packages/app-core/src/ui/components.tsx` (#957)
 - `packages/app-core/src/ui/file-card.tsx` (#957)
@@ -156,63 +161,32 @@
 - `packages/plugin/dsh-plugin.json` (#1107)
 - `packages/plugin/package.json` (#1107, #990)
 - `packages/plugin/scripts/build-bundles.mjs` (#990)
-- `packages/plugin/src/acp/image-content.ts` (#1124)
-- `packages/plugin/src/acp/virtual-harness.ts` (#1124)
-- `packages/plugin/src/acp/virtual-history.ts` (#1124)
-- `packages/plugin/src/acp/virtual-workspace-sessions.ts` (#1124)
-- `packages/plugin/src/agent-manager/events.ts` (#1124)
-- `packages/plugin/src/agent-manager/install.ts` (#1124)
-- `packages/plugin/src/agent-manager/math.ts` (#1124)
-- `packages/plugin/src/agent-manager/mermaid.ts` (#1124)
-- `packages/plugin/src/agent-manager/model.ts` (#1124)
-- `packages/plugin/src/agent-manager/service.ts` (#1124)
-- `packages/plugin/src/agent-manager/stream.ts` (#1124)
-- `packages/plugin/src/agent-manager/syntax.ts` (#1124)
-- `packages/plugin/src/agent-manager/ui/command-palette.ts` (#1124)
-- `packages/plugin/src/agent-manager/ui/composer.ts` (#1124)
-- `packages/plugin/src/agent-manager/ui/header.ts` (#1124)
-- `packages/plugin/src/agent-manager/ui/icons.ts` (#1124)
-- `packages/plugin/src/agent-manager/ui/interactions.ts` (#1124)
-- `packages/plugin/src/agent-manager/ui/modals.ts` (#1124)
-- `packages/plugin/src/agent-manager/ui/popover.ts` (#1124)
-- `packages/plugin/src/agent-manager/ui/queue-dock.ts` (#1124)
-- `packages/plugin/src/agent-manager/ui/shared.ts` (#1124)
-- `packages/plugin/src/agent-manager/ui/sidebar.ts` (#1124)
-- `packages/plugin/src/agent-manager/ui/styles.ts` (#1124)
-- `packages/plugin/src/agent-manager/ui/tab-bar.ts` (#1124)
-- `packages/plugin/src/agent-manager/ui/timeline.ts` (#1124)
-- `packages/plugin/src/agent-manager/ui/workspace-drawer.ts` (#1124)
-- `packages/plugin/src/agent-manager/ui/workspace-home.ts` (#1124)
-- `packages/plugin/src/agent-manager/view.ts` (#1124)
-- `packages/plugin/src/agent-manager/watch.ts` (#1124)
-- `packages/plugin/src/client-capabilities.ts` (#1124, #1009)
+- `packages/plugin/src/client-capabilities.ts` (#1009)
 - `packages/plugin/src/client-control.ts` (#1114, #1107)
-- `packages/plugin/src/client-locale.ts` (#1124, #1119, #1118, #1114, #1107, #990)
-- `packages/plugin/src/client-runtime-contract.ts` (#1124, #1009)
-- `packages/plugin/src/client-runtime.ts` (#1124, #1114, #1107, #1009)
-- `packages/plugin/src/client.ts` (#1124, #1118, #1114, #1107)
+- `packages/plugin/src/client-locale.ts` (#1119, #1118, #1114, #1107, #990)
+- `packages/plugin/src/client-runtime-contract.ts` (#1009)
+- `packages/plugin/src/client-runtime.ts` (#1114, #1107, #1009)
+- `packages/plugin/src/client.ts` (#1118, #1114, #1107)
 - `packages/plugin/src/client/account-verification.ts` (#990)
 - `packages/plugin/src/client/composer-keys.ts` (#1118)
 - `packages/plugin/src/client/federated-session-section.ts` (#1107)
 - `packages/plugin/src/client/footer-lane.ts` (#1114, #1113)
 - `packages/plugin/src/client/header.ts` (#1119, #1114)
 - `packages/plugin/src/client/login.ts` (#990)
-- `packages/plugin/src/client/navigation.ts` (#1124)
 - `packages/plugin/src/client/pairing.ts` (#990)
 - `packages/plugin/src/client/settings.ts` (#1118, #990)
 - `packages/plugin/src/client/shell.ts` (#1119, #1118, #1114, #1113, #1107, #990)
-- `packages/plugin/src/client/types.ts` (#1124, #1114, #1107)
-- `packages/plugin/src/client/workspaces.ts` (#1124, #1119, #1114, #1113, #1107, #990)
+- `packages/plugin/src/client/types.ts` (#1114, #1107)
+- `packages/plugin/src/client/workspaces.ts` (#1119, #1114, #1113, #1107, #990)
 - `packages/plugin/src/codex/rpc-handlers.ts` (#1126)
 - `packages/plugin/src/codex/thread-pages.ts` (#1126)
 - `packages/plugin/src/config.ts` (#1107)
 - `packages/plugin/src/connection-controller.ts` (#1009)
-- `packages/plugin/src/control-route.ts` (#1124)
-- `packages/plugin/src/control-runtime.ts` (#1124, #1107)
+- `packages/plugin/src/control-runtime.ts` (#1107)
 - `packages/plugin/src/federated-sessions.ts` (#1107)
 - `packages/plugin/src/harness-remote-bridge.ts` (#1009)
-- `packages/plugin/src/remote-file-upload.ts` (#1124, #1009)
-- `packages/plugin/src/remote-session-tools.ts` (#1124)
+- `packages/plugin/src/hive/dsh.ts` (#1135)
+- `packages/plugin/src/remote-file-upload.ts` (#1009)
 - `packages/plugin/src/remote-upload-client.ts` (#1009)
 - `packages/plugin/src/server-connection.ts` (#1009)
 - `packages/plugin/src/service.ts` (#1009)
@@ -224,6 +198,7 @@
 - `packages/plugin/src/werift-rtc.ts` (#1117)
 - `packages/plugin/src/workspace-transfer-limits.ts` (#1009)
 - `packages/plugin/src/workspace-upload.ts` (#1009)
+- `packages/protocol/fixtures/protocol/v1/control/connect.json` (#1009)
 - `packages/protocol/package.json` (#1009)
 - `packages/protocol/src/format.ts` (#1009)
 - `packages/protocol/src/index.ts` (#1009)
