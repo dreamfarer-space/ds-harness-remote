@@ -26,23 +26,31 @@
 | `dsh-plugin.json` | #1107 |
 | `package.json` | #1107 |
 | `packages/app-core` | #1107 |
-| `packages/app-core/src/screens` | #1137, #1120, #1009, #957 |
+| `packages/app-core/src/screens` | #1137, #1120, #1009 |
 | `packages/app-core/src/services` | #1137, #1126, #1009 |
 | `packages/app-core/src/state` | #1137, #1134 |
-| `packages/app-core/src/ui` | #957 |
 | `packages/client-core/src` | #1126, #1009 |
 | `packages/p2p` | #1107 |
-| `packages/p2p/src` | #1115 |
-| `packages/plugin` | #1107, #990 |
-| `packages/plugin/src` | #1122, #1121, #1119, #1118, #1117, #1114, #1107, #1009, #990 |
-| `packages/plugin/src/client` | #1119, #1118, #1114, #1113, #1107, #990 |
+| `packages/plugin` | #1107 |
+| `packages/plugin/src` | #1142, #1139, #1122, #1121, #1119, #1118, #1117, #1114, #1107, #1009 |
+| `packages/plugin/src/acp` | #1142 |
+| `packages/plugin/src/agent-manager` | #1142 |
+| `packages/plugin/src/client` | #1142, #1119, #1118, #1114, #1113, #1107 |
 | `packages/plugin/src/codex` | #1126 |
 | `packages/plugin/src/hive` | #1135 |
 | `packages/protocol` | #1009 |
 | `packages/protocol/src` | #1009 |
 | `packages/tui` | #1107 |
 
-## Active Upstream Open PRs (17)
+## Active Upstream Open PRs (16)
+
+### #1142: refactor(plugin): 移除远端 Agent 工作台
+- Author: `@gcnyin` | Branch: `refactor/remove-remote-workbench`
+- Touched files: `docs/remote-tools.md`, `packages/plugin/src/acp/image-content.ts`, `packages/plugin/src/acp/virtual-harness.ts`, `packages/plugin/src/acp/virtual-workspace-sessions.ts`, `packages/plugin/src/agent-manager/events.ts`, `packages/plugin/src/agent-manager/install.ts`, `packages/plugin/src/agent-manager/math.ts`, `packages/plugin/src/agent-manager/mermaid.ts`, `packages/plugin/src/agent-manager/model.ts`, `packages/plugin/src/agent-manager/service.ts`, `packages/plugin/src/agent-manager/stream.ts`, `packages/plugin/src/agent-manager/syntax.ts`, `packages/plugin/src/agent-manager/ui/command-palette.ts`, `packages/plugin/src/agent-manager/ui/composer.ts`, `packages/plugin/src/agent-manager/ui/header.ts`, _(+31 more)_
+
+### #1139: perf(plugin): bound native RTC helper IPC writes
+- Author: `@luojiyin1987` | Draft: yes | Branch: `perf/native-rtc-helper-ipc-backpressure`
+- Touched files: `packages/plugin/src/native-rtc-helper.ts`, `packages/plugin/tests/native-rtc-ipc-backpressure.test.ts`
 
 ### #1137: perf(app-core): reuse transcript layout, turn usage, search counts and preview encoding across deltas
 - Author: `@zzalancelot` | Branch: `perf/app-core-chat-transcript-reuse`
@@ -84,10 +92,6 @@
 - Author: `@karlmoriaty` | Branch: `feat/werift-stun-fallback`
 - Touched files: `packages/plugin/src/werift-rtc.ts`, `packages/plugin/tests/werift-rtc.test.ts`
 
-### #1115: perf(p2p): add WebRTC DataChannel send backpressure, cancellation, and timeouts
-- Author: `@luojiyin1987` | Draft: yes | Branch: `perf/rtc-datachannel-send-backpressure`
-- Touched files: `packages/p2p/src/connect-p2p.ts`, `packages/p2p/src/rtc-adapter.ts`, `packages/p2p/src/rtc-data-channel.ts`, `packages/p2p/tests/rtc-data-channel.test.ts`
-
 ### #1114: fix(plugin): stabilize the Remote sidebar entry and preserve connections when returning to local workspaces
 - Author: `@zzalancelot` | Branch: `codex/sidebar-back-keep-connection`
 - Touched files: `docs/design/plugin/functional-design.md`, `packages/plugin/src/client-control.ts`, `packages/plugin/src/client-locale.ts`, `packages/plugin/src/client-runtime.ts`, `packages/plugin/src/client.ts`, `packages/plugin/src/client/footer-lane.ts`, `packages/plugin/src/client/header.ts`, `packages/plugin/src/client/shell.ts`, `packages/plugin/src/client/types.ts`, `packages/plugin/src/client/workspaces.ts`, `packages/plugin/src/status-stream.ts`, `packages/plugin/tests/client-connection-pool.test.ts`, `packages/plugin/tests/footer-lane.test.ts`, `packages/plugin/tests/status-stream.test.ts`, `packages/plugin/tests/workspace-selection-resume.test.ts`
@@ -102,17 +106,9 @@
 
 ### #1009: feat(server): add configurable TURN/Relay upload limit
 - Author: `@Yubiao-Li` | Branch: `feat/server-configurable-relay-upload-limit`
-- Touched files: `apps/server/.env.example`, `apps/server/README.md`, `apps/server/README.zh.md`, `apps/server/compose.yaml`, `apps/server/src/config.ts`, `apps/server/src/gateway.ts`, `apps/server/src/main.ts`, `apps/server/src/server.ts`, `apps/server/tests/server.test.ts`, `docs/design/plugin/functional-design.md`, `docs/protocol.md`, `packages/app-core/src/screens/chat-files.ts`, `packages/app-core/src/screens/chat-screen.tsx`, `packages/app-core/src/screens/chat/use-chat-attachments.ts`, `packages/app-core/src/screens/workspace-file-viewer.tsx`, _(+28 more)_
+- Touched files: `apps/server/.env.example`, `apps/server/README.md`, `apps/server/README.zh.md`, `apps/server/compose.yaml`, `apps/server/src/config.ts`, `apps/server/src/gateway.ts`, `apps/server/src/main.ts`, `apps/server/src/server.ts`, `apps/server/tests/server.test.ts`, `docs/design/plugin/functional-design.md`, `docs/protocol.md`, `packages/app-core/src/screens/chat-files.ts`, `packages/app-core/src/screens/chat-screen.tsx`, `packages/app-core/src/screens/chat/use-chat-attachments.ts`, `packages/app-core/src/screens/workspace-file-viewer.tsx`, _(+29 more)_
 
-### #990: fix(plugin): 对齐远程工作台登录、配对与主机目录选择界面
-- Author: `@hairyfbot` | Branch: `dsh/rework-remote-workbench-ui`
-- Touched files: `packages/plugin/package.json`, `packages/plugin/scripts/build-bundles.mjs`, `packages/plugin/src/client-locale.ts`, `packages/plugin/src/client/account-verification.ts`, `packages/plugin/src/client/login.ts`, `packages/plugin/src/client/pairing.ts`, `packages/plugin/src/client/settings.ts`, `packages/plugin/src/client/shell.ts`, `packages/plugin/src/client/workspaces.ts`, `packages/plugin/tests/settings-inline-signin.test.ts`
-
-### #957: style(app-core): unify hairline borders, continuous corners, and inline elevation
-- Author: `@dreamfarer-space` | Branch: `upstream/unify-borders-corners-elevation`
-- Touched files: `packages/app-core/src/screens/chat-appearance-screen.tsx`, `packages/app-core/src/screens/chat/styles.ts`, `packages/app-core/src/ui/code-block.tsx`, `packages/app-core/src/ui/components.tsx`, `packages/app-core/src/ui/file-card.tsx`, `packages/app-core/src/ui/platform-style.ts`, `packages/app-core/src/ui/quote-preview.tsx`, `packages/app-core/src/ui/review-card.tsx`
-
-## Hot-Zone Source Files (102)
+## Hot-Zone Source Files (119)
 
 - `apps/android/app.json` (#1107)
 - `apps/android/package.json` (#1107)
@@ -132,12 +128,10 @@
 - `dsh-plugin.json` (#1107)
 - `package.json` (#1107)
 - `packages/app-core/package.json` (#1107)
-- `packages/app-core/src/screens/chat-appearance-screen.tsx` (#957)
 - `packages/app-core/src/screens/chat-files.ts` (#1009)
 - `packages/app-core/src/screens/chat-process.ts` (#1137)
 - `packages/app-core/src/screens/chat-screen.tsx` (#1137, #1009)
 - `packages/app-core/src/screens/chat/chat-search.ts` (#1137)
-- `packages/app-core/src/screens/chat/styles.ts` (#957)
 - `packages/app-core/src/screens/chat/transcript-chunks.ts` (#1137)
 - `packages/app-core/src/screens/chat/use-chat-attachments.ts` (#1009)
 - `packages/app-core/src/screens/chat/use-chat-transcript.ts` (#1137)
@@ -157,49 +151,68 @@
 - `packages/app-core/src/state/message-helpers.ts` (#1137)
 - `packages/app-core/src/state/session-event-actions.ts` (#1134)
 - `packages/app-core/src/state/ui-artifacts.ts` (#1137)
-- `packages/app-core/src/ui/code-block.tsx` (#957)
-- `packages/app-core/src/ui/components.tsx` (#957)
-- `packages/app-core/src/ui/file-card.tsx` (#957)
-- `packages/app-core/src/ui/platform-style.ts` (#957)
-- `packages/app-core/src/ui/quote-preview.tsx` (#957)
-- `packages/app-core/src/ui/review-card.tsx` (#957)
 - `packages/client-core/src/codex-client.ts` (#1126)
 - `packages/client-core/src/remote-gateway.ts` (#1009)
 - `packages/client-core/src/workspace-download.ts` (#1009)
 - `packages/p2p/package.json` (#1107)
-- `packages/p2p/src/connect-p2p.ts` (#1115)
-- `packages/p2p/src/rtc-adapter.ts` (#1115)
-- `packages/p2p/src/rtc-data-channel.ts` (#1115)
 - `packages/plugin/cordis.patch.yml` (#1107)
 - `packages/plugin/dsh-plugin.json` (#1107)
-- `packages/plugin/package.json` (#1107, #990)
-- `packages/plugin/scripts/build-bundles.mjs` (#990)
-- `packages/plugin/src/client-capabilities.ts` (#1009)
+- `packages/plugin/package.json` (#1107)
+- `packages/plugin/src/acp/image-content.ts` (#1142)
+- `packages/plugin/src/acp/virtual-harness.ts` (#1142)
+- `packages/plugin/src/acp/virtual-workspace-sessions.ts` (#1142)
+- `packages/plugin/src/agent-manager/events.ts` (#1142)
+- `packages/plugin/src/agent-manager/install.ts` (#1142)
+- `packages/plugin/src/agent-manager/math.ts` (#1142)
+- `packages/plugin/src/agent-manager/mermaid.ts` (#1142)
+- `packages/plugin/src/agent-manager/model.ts` (#1142)
+- `packages/plugin/src/agent-manager/service.ts` (#1142)
+- `packages/plugin/src/agent-manager/stream.ts` (#1142)
+- `packages/plugin/src/agent-manager/syntax.ts` (#1142)
+- `packages/plugin/src/agent-manager/ui/command-palette.ts` (#1142)
+- `packages/plugin/src/agent-manager/ui/composer.ts` (#1142)
+- `packages/plugin/src/agent-manager/ui/header.ts` (#1142)
+- `packages/plugin/src/agent-manager/ui/icons.ts` (#1142)
+- `packages/plugin/src/agent-manager/ui/interactions.ts` (#1142)
+- `packages/plugin/src/agent-manager/ui/modals.ts` (#1142)
+- `packages/plugin/src/agent-manager/ui/popover.ts` (#1142)
+- `packages/plugin/src/agent-manager/ui/queue-dock.ts` (#1142)
+- `packages/plugin/src/agent-manager/ui/shared.ts` (#1142)
+- `packages/plugin/src/agent-manager/ui/sidebar.ts` (#1142)
+- `packages/plugin/src/agent-manager/ui/styles.ts` (#1142)
+- `packages/plugin/src/agent-manager/ui/tab-bar.ts` (#1142)
+- `packages/plugin/src/agent-manager/ui/timeline.ts` (#1142)
+- `packages/plugin/src/agent-manager/ui/workspace-drawer.ts` (#1142)
+- `packages/plugin/src/agent-manager/ui/workspace-home.ts` (#1142)
+- `packages/plugin/src/agent-manager/view.ts` (#1142)
+- `packages/plugin/src/agent-manager/watch.ts` (#1142)
+- `packages/plugin/src/client-capabilities.ts` (#1142, #1009)
 - `packages/plugin/src/client-control.ts` (#1114, #1107)
-- `packages/plugin/src/client-locale.ts` (#1119, #1118, #1114, #1107, #990)
-- `packages/plugin/src/client-runtime-contract.ts` (#1009)
-- `packages/plugin/src/client-runtime.ts` (#1114, #1107, #1009)
-- `packages/plugin/src/client.ts` (#1118, #1114, #1107)
-- `packages/plugin/src/client/account-verification.ts` (#990)
+- `packages/plugin/src/client-locale.ts` (#1142, #1119, #1118, #1114, #1107)
+- `packages/plugin/src/client-runtime-contract.ts` (#1142, #1009)
+- `packages/plugin/src/client-runtime.ts` (#1142, #1114, #1107, #1009)
+- `packages/plugin/src/client.ts` (#1142, #1118, #1114, #1107)
 - `packages/plugin/src/client/composer-keys.ts` (#1118)
 - `packages/plugin/src/client/federated-session-section.ts` (#1107)
 - `packages/plugin/src/client/footer-lane.ts` (#1114, #1113)
 - `packages/plugin/src/client/header.ts` (#1119, #1114)
-- `packages/plugin/src/client/login.ts` (#990)
-- `packages/plugin/src/client/pairing.ts` (#990)
-- `packages/plugin/src/client/settings.ts` (#1118, #990)
-- `packages/plugin/src/client/shell.ts` (#1119, #1118, #1114, #1113, #1107, #990)
-- `packages/plugin/src/client/types.ts` (#1114, #1107)
-- `packages/plugin/src/client/workspaces.ts` (#1119, #1114, #1113, #1107, #990)
+- `packages/plugin/src/client/navigation.ts` (#1142)
+- `packages/plugin/src/client/settings.ts` (#1118)
+- `packages/plugin/src/client/shell.ts` (#1119, #1118, #1114, #1113, #1107)
+- `packages/plugin/src/client/types.ts` (#1142, #1114, #1107)
+- `packages/plugin/src/client/workspaces.ts` (#1142, #1119, #1114, #1113, #1107)
 - `packages/plugin/src/codex/rpc-handlers.ts` (#1126)
 - `packages/plugin/src/codex/thread-pages.ts` (#1126)
 - `packages/plugin/src/config.ts` (#1107)
 - `packages/plugin/src/connection-controller.ts` (#1009)
-- `packages/plugin/src/control-runtime.ts` (#1107)
+- `packages/plugin/src/control-route.ts` (#1142)
+- `packages/plugin/src/control-runtime.ts` (#1142, #1107)
 - `packages/plugin/src/federated-sessions.ts` (#1107)
 - `packages/plugin/src/harness-remote-bridge.ts` (#1009)
 - `packages/plugin/src/hive/dsh.ts` (#1135)
-- `packages/plugin/src/remote-file-upload.ts` (#1009)
+- `packages/plugin/src/native-rtc-helper.ts` (#1139)
+- `packages/plugin/src/remote-file-upload.ts` (#1142, #1009)
+- `packages/plugin/src/remote-session-tools.ts` (#1142)
 - `packages/plugin/src/remote-upload-client.ts` (#1009)
 - `packages/plugin/src/server-connection.ts` (#1009)
 - `packages/plugin/src/service.ts` (#1009)
@@ -219,6 +232,8 @@
 
 ## Recent Open Upstream Issues (Top 30)
 
+- #1141: [Bug]: Windows 桌面端任务通知清理疑似触发 TypeError: notice.close is not a function [area: host, area: plugins, area: ui, bug, compatibility]
+- #1138: [Feature/UX] Computer Use 本地审批被拦下时，请向远程客户端同步只读的「等待主机确认」状态 [area: host, area: ui, compatibility, enhancement, security]
 - #1133: [Feature]: 保存多个 Server 配置，并支持在自建 Server 与托管 Server 之间快速切换 [area: connection, area: ui, enhancement, platform: android, platform: ios]
 - #1132: [Bug] 远程 ACP 工作区（网页端与第三方客户端）新建会话后永久「运行中」，首条消息无法发出；启动帧先于事件流打开的竞态 [area: host, area: plugins, area: ui, bug, compatibility, platform: web]
 - #1131: [Bug]: 0.6.12 仍在 Android/Relay 下因并发 session/list 背压反复断线（#766 回归） [area: connection, area: host, bug, compatibility, performance, platform: android, status: upstream]
@@ -239,8 +254,6 @@
 - #1047: [Bug]: [iOS 0.6.11] 空闲会话中聊天列表约 12Hz 在两个滚动位置间反复回跳（相距 836px，期间零请求） [area: ui, bug, platform: ios, status: needs-reproduction]
 - #1044: [Bug]: 已发布的 ds-harness-remote-tui 0.6.11 在非 0.2.3-alpha.4 宿主上被 DSH 启动器版本检查禁用：13 行 disabled、Host 永远 pending [area: host, area: plugins, bug, compatibility]
 - #1037: [Bug]: Remote Web 连接 Codex 时，TURN 下工作区大图持续转圈并加载失败，切换 Relay 后正常 [area: connection, area: host, bug, platform: ios, platform: web, status: needs-info]
-- #1026: [Bug]: 跨设备模型共享流缓冲上限（512 chunk）过低，thinking 模型突发输出时触发 MODEL_SHARE_BUFFER_LIMIT [area: connection, area: host, area: plugins, bug, performance]
-- #1024: [Bug]: /ds-harness-remote/settings.get 与 /status 各重复请求 2 次，4 次累计 17.1s [area: host, area: plugins, area: ui, bug, performance]
 - #1023: [Feature]: Self-hosted Server: reauthorize a headless Host without allowing new enrollment [area: host, area: server, enhancement, question, security]
 - #1008: [Feature]: 移动端显示 DeepSeek 官方账户余额 [area: host, area: ui, enhancement, platform: android, platform: ios]
 - #829: [Bug]: Windows 上 Store（MSIX）安装的 Codex 探测不到，Codex 域一直 CODEX_BINARY_UNAVAILABLE [area: host, area: plugins, bug, compatibility]
