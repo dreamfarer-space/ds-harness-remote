@@ -26,9 +26,9 @@
 | `dsh-plugin.json` | #1107 |
 | `package.json` | #1107 |
 | `packages/app-core` | #1107 |
-| `packages/app-core/src/screens` | #1120, #1009, #957 |
-| `packages/app-core/src/services` | #1126, #1009 |
-| `packages/app-core/src/state` | #1134 |
+| `packages/app-core/src/screens` | #1137, #1120, #1009, #957 |
+| `packages/app-core/src/services` | #1137, #1126, #1009 |
+| `packages/app-core/src/state` | #1137, #1134 |
 | `packages/app-core/src/ui` | #957 |
 | `packages/client-core/src` | #1126, #1009 |
 | `packages/p2p` | #1107 |
@@ -42,7 +42,11 @@
 | `packages/protocol/src` | #1009 |
 | `packages/tui` | #1107 |
 
-## Active Upstream Open PRs (16)
+## Active Upstream Open PRs (17)
+
+### #1137: perf(app-core): reuse transcript layout, turn usage, search counts and preview encoding across deltas
+- Author: `@zzalancelot` | Branch: `perf/app-core-chat-transcript-reuse`
+- Touched files: `packages/app-core/src/screens/chat-process.ts`, `packages/app-core/src/screens/chat-screen.tsx`, `packages/app-core/src/screens/chat/chat-search.ts`, `packages/app-core/src/screens/chat/transcript-chunks.ts`, `packages/app-core/src/screens/chat/use-chat-transcript.ts`, `packages/app-core/src/screens/chat/use-session-ui-artifacts.ts`, `packages/app-core/src/services/workspace-file-preview.ts`, `packages/app-core/src/state/event-reducer.ts`, `packages/app-core/src/state/message-helpers.ts`, `packages/app-core/src/state/ui-artifacts.ts`, `packages/app-core/tests/chat-process.test.ts`, `packages/app-core/tests/chat-scroll-follow-intent.test.ts`, `packages/app-core/tests/event-reducer.test.ts`, `packages/app-core/tests/high-contrast-visuals.test.ts`, `packages/app-core/tests/markdown-incremental-parse.test.ts`, _(+2 more)_
 
 ### #1135: fix(plugin): accept DSH agent-instructions context in hive
 - Author: `@jsntcheng` | Branch: `fix/hive-dsh-agent-instructions`
@@ -108,7 +112,7 @@
 - Author: `@dreamfarer-space` | Branch: `upstream/unify-borders-corners-elevation`
 - Touched files: `packages/app-core/src/screens/chat-appearance-screen.tsx`, `packages/app-core/src/screens/chat/styles.ts`, `packages/app-core/src/ui/code-block.tsx`, `packages/app-core/src/ui/components.tsx`, `packages/app-core/src/ui/file-card.tsx`, `packages/app-core/src/ui/platform-style.ts`, `packages/app-core/src/ui/quote-preview.tsx`, `packages/app-core/src/ui/review-card.tsx`
 
-## Hot-Zone Source Files (93)
+## Hot-Zone Source Files (102)
 
 - `apps/android/app.json` (#1107)
 - `apps/android/package.json` (#1107)
@@ -130,9 +134,14 @@
 - `packages/app-core/package.json` (#1107)
 - `packages/app-core/src/screens/chat-appearance-screen.tsx` (#957)
 - `packages/app-core/src/screens/chat-files.ts` (#1009)
-- `packages/app-core/src/screens/chat-screen.tsx` (#1009)
+- `packages/app-core/src/screens/chat-process.ts` (#1137)
+- `packages/app-core/src/screens/chat-screen.tsx` (#1137, #1009)
+- `packages/app-core/src/screens/chat/chat-search.ts` (#1137)
 - `packages/app-core/src/screens/chat/styles.ts` (#957)
+- `packages/app-core/src/screens/chat/transcript-chunks.ts` (#1137)
 - `packages/app-core/src/screens/chat/use-chat-attachments.ts` (#1009)
+- `packages/app-core/src/screens/chat/use-chat-transcript.ts` (#1137)
+- `packages/app-core/src/screens/chat/use-session-ui-artifacts.ts` (#1137)
 - `packages/app-core/src/screens/host-sessions-drawer.tsx` (#1120)
 - `packages/app-core/src/screens/host-sessions-drawer/host-sessions-drawer-body.tsx` (#1120)
 - `packages/app-core/src/screens/host-sessions-drawer/session-list-row.tsx` (#1120)
@@ -143,7 +152,11 @@
 - `packages/app-core/src/services/codex.ts` (#1126)
 - `packages/app-core/src/services/connection.ts` (#1009)
 - `packages/app-core/src/services/inbound-share-apply.ts` (#1009)
+- `packages/app-core/src/services/workspace-file-preview.ts` (#1137)
+- `packages/app-core/src/state/event-reducer.ts` (#1137)
+- `packages/app-core/src/state/message-helpers.ts` (#1137)
 - `packages/app-core/src/state/session-event-actions.ts` (#1134)
+- `packages/app-core/src/state/ui-artifacts.ts` (#1137)
 - `packages/app-core/src/ui/code-block.tsx` (#957)
 - `packages/app-core/src/ui/components.tsx` (#957)
 - `packages/app-core/src/ui/file-card.tsx` (#957)
@@ -208,7 +221,7 @@
 
 - #1133: [Feature]: 保存多个 Server 配置，并支持在自建 Server 与托管 Server 之间快速切换 [area: connection, area: ui, enhancement, platform: android, platform: ios]
 - #1132: [Bug] 远程 ACP 工作区（网页端与第三方客户端）新建会话后永久「运行中」，首条消息无法发出；启动帧先于事件流打开的竞态 [area: host, area: plugins, area: ui, bug, compatibility, platform: web]
-- #1131: [Bug]: 0.6.12 仍在 Android/Relay 下因并发 session/list 背压反复断线（#766 回归） [area: connection, area: host, bug, performance, platform: android]
+- #1131: [Bug]: 0.6.12 仍在 Android/Relay 下因并发 session/list 背压反复断线（#766 回归） [area: connection, area: host, bug, compatibility, performance, platform: android, status: upstream]
 - #1130: [Feature]: 允许本机显式信任已登记的工作区根目录，解决 home 工作区与外部 Agent 路径守卫冲突 [area: host, area: plugins, compatibility, enhancement, security]
 - #1129: [Bug]: 直连外部 Agent 新对话打开即被判为已停止：同一认证连接上的后续 AgentChannel 被误当作 hiveOnly 访客 [area: host, area: plugins, bug, compatibility]
 - #1128: [Feature]: 同一账号下支持服务端强制的设备单向控制权限（全控 / 仅被控）与多控制端授权 [area: host, area: server, area: ui, enhancement, security]
