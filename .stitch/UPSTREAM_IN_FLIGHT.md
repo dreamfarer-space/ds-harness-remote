@@ -17,31 +17,70 @@
 | Directory / Area | Open Upstream PRs |
 | --- | --- |
 | `apps/android` | #1107 |
-| `apps/harmony` | #1107 |
+| `apps/harmony` | #1163, #1107 |
 | `apps/ios` | #1107 |
 | `apps/ios/ios` | #1107 |
 | `apps/server` | #1009 |
-| `apps/server/src` | #1009 |
+| `apps/server/src` | #1163, #1162, #1161, #1160, #1159, #1158, #1009 |
 | `cordis.patch.yml` | #1107 |
 | `dsh-plugin.json` | #1107 |
 | `package.json` | #1107 |
-| `packages/app-core` | #1107 |
-| `packages/app-core/src/locales` | #1147 |
-| `packages/app-core/src/screens` | #1147, #1120, #1009 |
-| `packages/app-core/src/services` | #1147, #1126, #1009 |
-| `packages/client-core/src` | #1126, #1009 |
+| `packages/app-core` | #1162, #1107 |
+| `packages/app-core/src` | #1162 |
+| `packages/app-core/src/locales` | #1162, #1147 |
+| `packages/app-core/src/screens` | #1162, #1147, #1120, #1009 |
+| `packages/app-core/src/services` | #1162, #1147, #1126, #1009 |
+| `packages/app-core/src/state` | #1162 |
+| `packages/client-core/src` | #1163, #1162, #1161, #1160, #1159, #1158, #1157, #1156, #1126, #1009 |
 | `packages/p2p` | #1107 |
 | `packages/p2p/src` | #1148 |
 | `packages/plugin` | #1107 |
-| `packages/plugin/src` | #1152, #1151, #1148, #1139, #1114, #1107, #1009 |
-| `packages/plugin/src/client` | #1114, #1107 |
+| `packages/plugin/src` | #1163, #1162, #1161, #1160, #1159, #1158, #1157, #1152, #1151, #1148, #1139, #1114, #1107, #1009 |
+| `packages/plugin/src/client` | #1163, #1162, #1161, #1160, #1114, #1107 |
 | `packages/plugin/src/codex` | #1151, #1126 |
 | `packages/plugin/src/hive` | #1154, #1151 |
-| `packages/protocol` | #1009 |
-| `packages/protocol/src` | #1009 |
+| `packages/protocol` | #1163, #1162, #1161, #1160, #1159, #1009 |
+| `packages/protocol/src` | #1163, #1162, #1161, #1160, #1159, #1009 |
 | `packages/tui` | #1107 |
+| `packages/webrtc/src` | #1163, #1162, #1161, #1160, #1159, #1158, #1157, #1156, #1155 |
 
-## Active Upstream Open PRs (11)
+## Active Upstream Open PRs (20)
+
+### #1163: feat(harmony): add connection admission
+- Author: `@bin-bash-dev` | Draft: yes | Branch: `stack/09-harmony-admission`
+- Touched files: `apps/harmony/entry/src/main/ets/net/ConnectionAdmission.ets`, `apps/harmony/entry/src/main/ets/net/RemoteClientCore.ets`, `apps/harmony/entry/src/main/ets/net/RemoteClientError.ets`, `apps/harmony/entry/src/main/ets/net/RemoteGateway.ets`, `apps/harmony/entry/src/main/ets/net/TransportUpgrader.ets`, `apps/harmony/entry/src/main/ets/pages/Index.ets`, `apps/harmony/entry/src/main/ets/services/AppRuntime.ets`, `apps/harmony/entry/src/main/ets/services/I18n.ets`, `apps/harmony/entry/src/main/ets/services/SecureStore.ets`, `apps/harmony/entry/src/main/ets/ui/ConnectionScreen.ets`, `apps/harmony/tests/connect-attempt.test.ts`, `apps/harmony/tests/connection-admission.test.ts`, `apps/harmony/tests/secure-store.test.ts`, `apps/server/src/store.ts`, `apps/server/tests/refresh-recovery.test.ts`, _(+59 more)_
+
+### #1162: feat(app-core): add mobile connection admission
+- Author: `@bin-bash-dev` | Draft: yes | Branch: `stack/08-mobile-admission`
+- Touched files: `apps/server/src/store.ts`, `apps/server/tests/refresh-recovery.test.ts`, `docs/design/plugin/functional-design.md`, `docs/device-pairing-v1.md`, `docs/end-to-end-encryption.md`, `docs/network.md`, `docs/plugin-integration.md`, `docs/protocol.md`, `packages/app-core/App.tsx`, `packages/app-core/src/locales/de-DE.ts`, `packages/app-core/src/locales/en-US.ts`, `packages/app-core/src/locales/es-ES.ts`, `packages/app-core/src/locales/fr-FR.ts`, `packages/app-core/src/locales/ja-JP.ts`, `packages/app-core/src/locales/pt-BR.ts`, _(+68 more)_
+
+### #1161: feat(plugin): add desktop connection admission
+- Author: `@bin-bash-dev` | Draft: yes | Branch: `stack/07-desktop-admission`
+- Touched files: `apps/server/src/store.ts`, `apps/server/tests/refresh-recovery.test.ts`, `docs/design/plugin/functional-design.md`, `docs/device-pairing-v1.md`, `docs/end-to-end-encryption.md`, `docs/network.md`, `docs/plugin-integration.md`, `docs/protocol.md`, `packages/client-core/src/acp-client.ts`, `packages/client-core/src/admission.ts`, `packages/client-core/src/chunked-transfer.ts`, `packages/client-core/src/codex-client.ts`, `packages/client-core/src/errors.ts`, `packages/client-core/src/index.ts`, `packages/client-core/tests/chunked-transfer.test.ts`, _(+63 more)_
+
+### #1160: feat(plugin): enforce post-Noise connection admission
+- Author: `@bin-bash-dev` | Draft: yes | Branch: `stack/06-host-admission`
+- Touched files: `apps/server/src/store.ts`, `apps/server/tests/refresh-recovery.test.ts`, `docs/design/plugin/functional-design.md`, `docs/device-pairing-v1.md`, `docs/end-to-end-encryption.md`, `docs/network.md`, `docs/plugin-integration.md`, `docs/protocol.md`, `packages/client-core/src/acp-client.ts`, `packages/client-core/src/admission.ts`, `packages/client-core/src/chunked-transfer.ts`, `packages/client-core/src/codex-client.ts`, `packages/client-core/src/errors.ts`, `packages/client-core/src/index.ts`, `packages/client-core/tests/chunked-transfer.test.ts`, _(+45 more)_
+
+### #1159: feat(protocol): add post-Noise admission core
+- Author: `@bin-bash-dev` | Draft: yes | Branch: `stack/05-admission-core`
+- Touched files: `apps/server/src/store.ts`, `apps/server/tests/refresh-recovery.test.ts`, `docs/end-to-end-encryption.md`, `docs/network.md`, `docs/protocol.md`, `packages/client-core/src/acp-client.ts`, `packages/client-core/src/admission.ts`, `packages/client-core/src/chunked-transfer.ts`, `packages/client-core/src/codex-client.ts`, `packages/client-core/src/errors.ts`, `packages/client-core/src/index.ts`, `packages/client-core/tests/chunked-transfer.test.ts`, `packages/client-core/tests/connection-admission.test.ts`, `packages/plugin/src/control-route.ts`, `packages/plugin/src/harness-remote-bridge.ts`, _(+27 more)_
+
+### #1158: fix(server): harden refresh history and device metadata
+- Author: `@bin-bash-dev` | Draft: yes | Branch: `stack/04-server-hardening`
+- Touched files: `apps/server/src/store.ts`, `apps/server/tests/refresh-recovery.test.ts`, `packages/client-core/src/acp-client.ts`, `packages/client-core/src/chunked-transfer.ts`, `packages/client-core/src/codex-client.ts`, `packages/client-core/tests/chunked-transfer.test.ts`, `packages/plugin/src/control-route.ts`, `packages/plugin/src/harness-remote-bridge.ts`, `packages/plugin/src/loopback-host.ts`, `packages/plugin/src/remote-directory-browser.ts`, `packages/plugin/src/remote-file-download.ts`, `packages/plugin/src/server-credentials.ts`, `packages/plugin/src/workspace-path-guard.ts`, `packages/plugin/src/workspace-upload.ts`, `packages/plugin/tests/control-stream.test.ts`, _(+12 more)_
+
+### #1157: fix(plugin): harden control and workspace boundaries
+- Author: `@bin-bash-dev` | Draft: yes | Branch: `stack/03-host-boundaries`
+- Touched files: `packages/client-core/src/acp-client.ts`, `packages/client-core/src/chunked-transfer.ts`, `packages/client-core/src/codex-client.ts`, `packages/client-core/tests/chunked-transfer.test.ts`, `packages/plugin/src/control-route.ts`, `packages/plugin/src/harness-remote-bridge.ts`, `packages/plugin/src/loopback-host.ts`, `packages/plugin/src/remote-directory-browser.ts`, `packages/plugin/src/remote-file-download.ts`, `packages/plugin/src/server-credentials.ts`, `packages/plugin/src/workspace-path-guard.ts`, `packages/plugin/src/workspace-upload.ts`, `packages/plugin/tests/control-stream.test.ts`, `packages/plugin/tests/harness-remote-bridge.test.ts`, `packages/plugin/tests/host-pairing.test.ts`, _(+10 more)_
+
+### #1156: refactor(client-core): share bounded chunk transfers
+- Author: `@bin-bash-dev` | Draft: yes | Branch: `stack/02-client-transfer`
+- Touched files: `packages/client-core/src/acp-client.ts`, `packages/client-core/src/chunked-transfer.ts`, `packages/client-core/src/codex-client.ts`, `packages/client-core/tests/chunked-transfer.test.ts`, `packages/webrtc/src/adaptive-transport.ts`, `packages/webrtc/src/control-lease.ts`, `packages/webrtc/tests/adaptive-transport-boundaries.test.ts`, `packages/webrtc/tests/control-lease.test.ts`
+
+### #1155: fix(webrtc): close relay recovery races
+- Author: `@bin-bash-dev` | Draft: yes | Branch: `stack/01-webrtc-recovery`
+- Touched files: `packages/webrtc/src/adaptive-transport.ts`, `packages/webrtc/src/control-lease.ts`, `packages/webrtc/tests/adaptive-transport-boundaries.test.ts`, `packages/webrtc/tests/control-lease.test.ts`
 
 ### #1154: fix(plugin): follow the directly connected Hive node (#1127)
 - Author: `@RamiNoodle733` | Branch: `fix/hive-direct-owner-discovery`
@@ -87,12 +126,22 @@
 - Author: `@Yubiao-Li` | Branch: `feat/server-configurable-relay-upload-limit`
 - Touched files: `apps/server/.env.example`, `apps/server/README.md`, `apps/server/README.zh.md`, `apps/server/compose.yaml`, `apps/server/src/config.ts`, `apps/server/src/gateway.ts`, `apps/server/src/main.ts`, `apps/server/src/server.ts`, `apps/server/tests/server.test.ts`, `docs/design/plugin/functional-design.md`, `docs/protocol.md`, `packages/app-core/src/screens/chat-files.ts`, `packages/app-core/src/screens/chat-screen.tsx`, `packages/app-core/src/screens/chat/use-chat-attachments.ts`, `packages/app-core/src/screens/workspace-file-viewer.tsx`, _(+29 more)_
 
-## Hot-Zone Source Files (102)
+## Hot-Zone Source Files (150)
 
 - `apps/android/app.json` (#1107)
 - `apps/android/package.json` (#1107)
 - `apps/harmony/AppScope/app.json5` (#1107)
+- `apps/harmony/entry/src/main/ets/net/ConnectionAdmission.ets` (#1163)
+- `apps/harmony/entry/src/main/ets/net/RemoteClientCore.ets` (#1163)
+- `apps/harmony/entry/src/main/ets/net/RemoteClientError.ets` (#1163)
+- `apps/harmony/entry/src/main/ets/net/RemoteGateway.ets` (#1163)
 - `apps/harmony/entry/src/main/ets/net/ServerApi.ets` (#1107)
+- `apps/harmony/entry/src/main/ets/net/TransportUpgrader.ets` (#1163)
+- `apps/harmony/entry/src/main/ets/pages/Index.ets` (#1163)
+- `apps/harmony/entry/src/main/ets/services/AppRuntime.ets` (#1163)
+- `apps/harmony/entry/src/main/ets/services/I18n.ets` (#1163)
+- `apps/harmony/entry/src/main/ets/services/SecureStore.ets` (#1163)
+- `apps/harmony/entry/src/main/ets/ui/ConnectionScreen.ets` (#1163)
 - `apps/ios/app.json` (#1107)
 - `apps/ios/ios/DSHRemote.xcodeproj/project.pbxproj` (#1107)
 - `apps/ios/ios/DSHRemote/Info.plist` (#1107)
@@ -103,20 +152,23 @@
 - `apps/server/src/gateway.ts` (#1009)
 - `apps/server/src/main.ts` (#1009)
 - `apps/server/src/server.ts` (#1009)
+- `apps/server/src/store.ts` (#1163, #1162, #1161, #1160, #1159, #1158)
 - `cordis.patch.yml` (#1107)
 - `dsh-plugin.json` (#1107)
 - `package.json` (#1107)
+- `packages/app-core/App.tsx` (#1162)
 - `packages/app-core/package.json` (#1107)
-- `packages/app-core/src/locales/de-DE.ts` (#1147)
-- `packages/app-core/src/locales/en-US.ts` (#1147)
-- `packages/app-core/src/locales/es-ES.ts` (#1147)
-- `packages/app-core/src/locales/fr-FR.ts` (#1147)
-- `packages/app-core/src/locales/ja-JP.ts` (#1147)
-- `packages/app-core/src/locales/pt-BR.ts` (#1147)
-- `packages/app-core/src/locales/ru-RU.ts` (#1147)
-- `packages/app-core/src/locales/uk-UA.ts` (#1147)
-- `packages/app-core/src/locales/zh-CN.ts` (#1147)
-- `packages/app-core/src/locales/zh-TW.ts` (#1147)
+- `packages/app-core/src/locales/de-DE.ts` (#1162, #1147)
+- `packages/app-core/src/locales/en-US.ts` (#1162, #1147)
+- `packages/app-core/src/locales/es-ES.ts` (#1162, #1147)
+- `packages/app-core/src/locales/fr-FR.ts` (#1162, #1147)
+- `packages/app-core/src/locales/ja-JP.ts` (#1162, #1147)
+- `packages/app-core/src/locales/pt-BR.ts` (#1162, #1147)
+- `packages/app-core/src/locales/ru-RU.ts` (#1162, #1147)
+- `packages/app-core/src/locales/uk-UA.ts` (#1162, #1147)
+- `packages/app-core/src/locales/zh-CN.ts` (#1162, #1147)
+- `packages/app-core/src/locales/zh-TW.ts` (#1162, #1147)
+- `packages/app-core/src/screens/admission-prompt.tsx` (#1162)
 - `packages/app-core/src/screens/chat-files.ts` (#1009)
 - `packages/app-core/src/screens/chat-screen.tsx` (#1009)
 - `packages/app-core/src/screens/chat/use-chat-attachments.ts` (#1009)
@@ -128,12 +180,24 @@
 - `packages/app-core/src/screens/html-preview.tsx` (#1147)
 - `packages/app-core/src/screens/workspace-file-viewer.tsx` (#1147, #1009)
 - `packages/app-core/src/screens/workspace-files-panel.tsx` (#1009)
+- `packages/app-core/src/services/admission.ts` (#1162)
 - `packages/app-core/src/services/codex.ts` (#1126)
-- `packages/app-core/src/services/connection.ts` (#1009)
+- `packages/app-core/src/services/connection.ts` (#1162, #1009)
 - `packages/app-core/src/services/html-preview.ts` (#1147)
 - `packages/app-core/src/services/inbound-share-apply.ts` (#1009)
+- `packages/app-core/src/services/secure-store.ts` (#1162)
+- `packages/app-core/src/services/secure-transport.ts` (#1162)
+- `packages/app-core/src/services/storage.ts` (#1162)
 - `packages/app-core/src/services/workspace-file-preview.ts` (#1147)
-- `packages/client-core/src/codex-client.ts` (#1126)
+- `packages/app-core/src/state/connection-actions.ts` (#1162)
+- `packages/app-core/src/state/store-state.ts` (#1162)
+- `packages/app-core/src/types.ts` (#1162)
+- `packages/client-core/src/acp-client.ts` (#1163, #1162, #1161, #1160, #1159, #1158, #1157, #1156)
+- `packages/client-core/src/admission.ts` (#1163, #1162, #1161, #1160, #1159)
+- `packages/client-core/src/chunked-transfer.ts` (#1163, #1162, #1161, #1160, #1159, #1158, #1157, #1156)
+- `packages/client-core/src/codex-client.ts` (#1163, #1162, #1161, #1160, #1159, #1158, #1157, #1156, #1126)
+- `packages/client-core/src/errors.ts` (#1163, #1162, #1161, #1160, #1159)
+- `packages/client-core/src/index.ts` (#1163, #1162, #1161, #1160, #1159)
 - `packages/client-core/src/remote-gateway.ts` (#1009)
 - `packages/client-core/src/workspace-download.ts` (#1009)
 - `packages/p2p/package.json` (#1107)
@@ -141,18 +205,27 @@
 - `packages/plugin/cordis.patch.yml` (#1107)
 - `packages/plugin/dsh-plugin.json` (#1107)
 - `packages/plugin/package.json` (#1107)
+- `packages/plugin/src/admission-token-store.ts` (#1161)
+- `packages/plugin/src/admission-ui-contract.ts` (#1161)
+- `packages/plugin/src/client-admission.ts` (#1161)
 - `packages/plugin/src/client-capabilities.ts` (#1009)
-- `packages/plugin/src/client-control.ts` (#1114, #1107)
-- `packages/plugin/src/client-locale.ts` (#1114, #1107)
-- `packages/plugin/src/client-runtime-contract.ts` (#1009)
-- `packages/plugin/src/client-runtime.ts` (#1114, #1107, #1009)
-- `packages/plugin/src/client.ts` (#1114, #1107)
+- `packages/plugin/src/client-connection.ts` (#1161)
+- `packages/plugin/src/client-control.ts` (#1161, #1114, #1107)
+- `packages/plugin/src/client-locale.ts` (#1163, #1162, #1161, #1160, #1114, #1107)
+- `packages/plugin/src/client-runtime-contract.ts` (#1163, #1162, #1161, #1160, #1009)
+- `packages/plugin/src/client-runtime.ts` (#1161, #1114, #1107, #1009)
+- `packages/plugin/src/client-secure-transport.ts` (#1161)
+- `packages/plugin/src/client.ts` (#1161, #1114, #1107)
+- `packages/plugin/src/client/admission.ts` (#1161)
 - `packages/plugin/src/client/federated-session-section.ts` (#1107)
 - `packages/plugin/src/client/footer-lane.ts` (#1114)
 - `packages/plugin/src/client/header.ts` (#1114)
+- `packages/plugin/src/client/host-admission.ts` (#1163, #1162, #1161, #1160)
+- `packages/plugin/src/client/presentation.ts` (#1161)
+- `packages/plugin/src/client/settings.ts` (#1163, #1162, #1161, #1160)
 - `packages/plugin/src/client/shell.ts` (#1114, #1107)
-- `packages/plugin/src/client/types.ts` (#1114, #1107)
-- `packages/plugin/src/client/workspaces.ts` (#1114, #1107)
+- `packages/plugin/src/client/types.ts` (#1161, #1114, #1107)
+- `packages/plugin/src/client/workspaces.ts` (#1161, #1114, #1107)
 - `packages/plugin/src/codex/desktop-activity.ts` (#1151)
 - `packages/plugin/src/codex/domain.ts` (#1151)
 - `packages/plugin/src/codex/history-reader.ts` (#1151)
@@ -164,9 +237,10 @@
 - `packages/plugin/src/codex/workspace-authority.ts` (#1126)
 - `packages/plugin/src/config.ts` (#1107)
 - `packages/plugin/src/connection-controller.ts` (#1152, #1009)
-- `packages/plugin/src/control-runtime.ts` (#1107)
+- `packages/plugin/src/control-route.ts` (#1163, #1162, #1161, #1160, #1159, #1158, #1157)
+- `packages/plugin/src/control-runtime.ts` (#1163, #1162, #1161, #1160, #1107)
 - `packages/plugin/src/federated-sessions.ts` (#1107)
-- `packages/plugin/src/harness-remote-bridge.ts` (#1151, #1009)
+- `packages/plugin/src/harness-remote-bridge.ts` (#1163, #1162, #1161, #1160, #1159, #1158, #1157, #1151, #1009)
 - `packages/plugin/src/hive/codex-observers.ts` (#1151)
 - `packages/plugin/src/hive/codex-submissions.ts` (#1151)
 - `packages/plugin/src/hive/feed.ts` (#1154, #1151)
@@ -174,23 +248,36 @@
 - `packages/plugin/src/hive/host.ts` (#1151)
 - `packages/plugin/src/hive/neighbours.ts` (#1154)
 - `packages/plugin/src/hive/not-live.ts` (#1151)
+- `packages/plugin/src/host-admission.ts` (#1163, #1162, #1161, #1160)
+- `packages/plugin/src/identity-store.ts` (#1163, #1162, #1161, #1160)
+- `packages/plugin/src/index.ts` (#1161)
+- `packages/plugin/src/loopback-host.ts` (#1163, #1162, #1161, #1160, #1159, #1158, #1157)
 - `packages/plugin/src/native-rtc-helper.ts` (#1139)
 - `packages/plugin/src/relay-session-queue.ts` (#1152)
+- `packages/plugin/src/remote-directory-browser.ts` (#1163, #1162, #1161, #1160, #1159, #1158, #1157)
+- `packages/plugin/src/remote-file-download.ts` (#1163, #1162, #1161, #1160, #1159, #1158, #1157)
 - `packages/plugin/src/remote-file-upload.ts` (#1009)
 - `packages/plugin/src/remote-upload-client.ts` (#1009)
-- `packages/plugin/src/server-connection.ts` (#1148, #1009)
-- `packages/plugin/src/service.ts` (#1151, #1009)
+- `packages/plugin/src/server-connection.ts` (#1163, #1162, #1161, #1160, #1148, #1009)
+- `packages/plugin/src/server-credentials.ts` (#1163, #1162, #1161, #1160, #1159, #1158, #1157)
+- `packages/plugin/src/service.ts` (#1163, #1162, #1161, #1160, #1151, #1009)
 - `packages/plugin/src/status-stream.ts` (#1114)
 - `packages/plugin/src/typert-gateway-switch.ts` (#1107)
 - `packages/plugin/src/types.ts` (#1009)
 - `packages/plugin/src/version.ts` (#1107)
+- `packages/plugin/src/workspace-path-guard.ts` (#1163, #1162, #1161, #1160, #1159, #1158, #1157)
 - `packages/plugin/src/workspace-transfer-limits.ts` (#1009)
-- `packages/plugin/src/workspace-upload.ts` (#1009)
+- `packages/plugin/src/workspace-upload.ts` (#1163, #1162, #1161, #1160, #1159, #1158, #1157, #1009)
+- `packages/protocol/fixtures/protocol/v1/admission/policy.json` (#1163, #1162, #1161, #1160, #1159)
 - `packages/protocol/fixtures/protocol/v1/control/connect.json` (#1009)
+- `packages/protocol/fixtures/protocol/v1/manifest.json` (#1163, #1162, #1161, #1160, #1159)
 - `packages/protocol/package.json` (#1009)
+- `packages/protocol/src/admission.ts` (#1163, #1162, #1161, #1160, #1159)
 - `packages/protocol/src/format.ts` (#1009)
-- `packages/protocol/src/index.ts` (#1009)
+- `packages/protocol/src/index.ts` (#1163, #1162, #1161, #1160, #1159, #1009)
 - `packages/tui/package.json` (#1107)
+- `packages/webrtc/src/adaptive-transport.ts` (#1163, #1162, #1161, #1160, #1159, #1158, #1157, #1156, #1155)
+- `packages/webrtc/src/control-lease.ts` (#1163, #1162, #1161, #1160, #1159, #1158, #1157, #1156, #1155)
 
 ## Recent Open Upstream Issues (Top 30)
 
