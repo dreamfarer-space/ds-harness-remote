@@ -25,15 +25,19 @@
 | `cordis.patch.yml` | #1107 |
 | `dsh-plugin.json` | #1107 |
 | `package.json` | #1107 |
-| `packages/app-core` | #1107 |
-| `packages/app-core/src/locales` | #1147 |
-| `packages/app-core/src/screens` | #1147, #1120, #1009 |
-| `packages/app-core/src/services` | #1147, #1126, #1009 |
+| `packages/app-core` | #1174, #1107 |
+| `packages/app-core/src` | #1174 |
+| `packages/app-core/src/app` | #1174 |
+| `packages/app-core/src/lib` | #1174 |
+| `packages/app-core/src/locales` | #1174, #1147 |
+| `packages/app-core/src/screens` | #1174, #1147, #1120, #1009 |
+| `packages/app-core/src/services` | #1174, #1171, #1147, #1126, #1009 |
+| `packages/app-core/src/state` | #1174, #1171 |
 | `packages/client-core/src` | #1126, #1009 |
 | `packages/p2p` | #1107 |
 | `packages/p2p/src` | #1148 |
 | `packages/plugin` | #1107 |
-| `packages/plugin/src` | #1164, #1152, #1151, #1148, #1114, #1107, #1009 |
+| `packages/plugin/src` | #1169, #1168, #1164, #1152, #1151, #1148, #1114, #1107, #1009 |
 | `packages/plugin/src/client` | #1114, #1107 |
 | `packages/plugin/src/codex` | #1151, #1126 |
 | `packages/plugin/src/hive` | #1154, #1151 |
@@ -42,7 +46,23 @@
 | `packages/tui` | #1107 |
 | `packages/webrtc/src` | #1152 |
 
-## Active Upstream Open PRs (11)
+## Active Upstream Open PRs (15)
+
+### #1174: feat(app-core): 支持多Server配置和切换
+- Author: `@canghai666x` | Branch: `feat/multi-server-profiles`
+- Touched files: `packages/app-core/App.tsx`, `packages/app-core/src/app/root-overlays.tsx`, `packages/app-core/src/app/route-screen-renderer.tsx`, `packages/app-core/src/lib/navigation.ts`, `packages/app-core/src/lib/server-url.ts`, `packages/app-core/src/locales/de-DE.ts`, `packages/app-core/src/locales/en-US.ts`, `packages/app-core/src/locales/es-ES.ts`, `packages/app-core/src/locales/fr-FR.ts`, `packages/app-core/src/locales/ja-JP.ts`, `packages/app-core/src/locales/pt-BR.ts`, `packages/app-core/src/locales/ru-RU.ts`, `packages/app-core/src/locales/uk-UA.ts`, `packages/app-core/src/locales/zh-CN.ts`, `packages/app-core/src/locales/zh-TW.ts`, _(+23 more)_
+
+### #1171: fix(app-core): 清理已移除主机的工作区收藏及最近连接状态
+- Author: `@kasnars` | Branch: `fix/mobile-remembered-host-cleanup`
+- Touched files: `packages/app-core/src/services/device-directory.ts`, `packages/app-core/src/state/account-actions.ts`, `packages/app-core/src/state/account-effects.ts`, `packages/app-core/src/state/connection-actions.ts`, `packages/app-core/src/state/session-runtime.ts`, `packages/app-core/src/state/store.ts`, `packages/app-core/src/state/workspace-actions.ts`, `packages/app-core/tests/account-workspace-cleanup.test.ts`, `packages/app-core/tests/device-directory.test.ts`, `packages/app-core/tests/error-banner.test.ts`, `packages/app-core/tests/state-operation-isolation.test.ts`
+
+### #1169: fix(plugin): forward Timeline edit RPC over Remote (#1167)
+- Author: `@karlmoriaty` | Branch: `fix/timeline-edit-remote-forward`
+- Touched files: `packages/plugin/src/plugin-http-policy.ts`, `packages/plugin/src/plugin-http.ts`, `packages/plugin/src/remote-rpc-plugins.ts`, `packages/plugin/tests/plugin-http.test.ts`, `packages/plugin/tests/plugin-route-client.test.ts`
+
+### #1168: fix(plugin): keep localized Hyper-V switch as sole LAN uplink (#1165)
+- Author: `@karlmoriaty` | Branch: `fix/hyperv-virtual-switch-egress`
+- Touched files: `packages/plugin/src/werift-rtc.ts`, `packages/plugin/tests/werift-rtc.test.ts`
 
 ### #1164: fix(plugin): 修复 Windows 宿主读取 WSL 工作区图片报 outside-root
 - Author: `@IosephusChen` | Branch: `fix/wsl-workspace-file-paths`
@@ -88,7 +108,7 @@
 - Author: `@Yubiao-Li` | Branch: `feat/server-configurable-relay-upload-limit`
 - Touched files: `apps/server/.env.example`, `apps/server/README.md`, `apps/server/README.zh.md`, `apps/server/compose.yaml`, `apps/server/src/config.ts`, `apps/server/src/gateway.ts`, `apps/server/src/main.ts`, `apps/server/src/server.ts`, `apps/server/tests/server.test.ts`, `docs/design/plugin/functional-design.md`, `docs/protocol.md`, `packages/app-core/src/screens/chat-files.ts`, `packages/app-core/src/screens/chat-screen.tsx`, `packages/app-core/src/screens/chat/use-chat-attachments.ts`, `packages/app-core/src/screens/workspace-file-viewer.tsx`, _(+28 more)_
 
-## Hot-Zone Source Files (103)
+## Hot-Zone Source Files (131)
 
 - `apps/android/app.json` (#1107)
 - `apps/android/package.json` (#1107)
@@ -107,33 +127,57 @@
 - `cordis.patch.yml` (#1107)
 - `dsh-plugin.json` (#1107)
 - `package.json` (#1107)
+- `packages/app-core/App.tsx` (#1174)
 - `packages/app-core/package.json` (#1107)
-- `packages/app-core/src/locales/de-DE.ts` (#1147)
-- `packages/app-core/src/locales/en-US.ts` (#1147)
-- `packages/app-core/src/locales/es-ES.ts` (#1147)
-- `packages/app-core/src/locales/fr-FR.ts` (#1147)
-- `packages/app-core/src/locales/ja-JP.ts` (#1147)
-- `packages/app-core/src/locales/pt-BR.ts` (#1147)
-- `packages/app-core/src/locales/ru-RU.ts` (#1147)
-- `packages/app-core/src/locales/uk-UA.ts` (#1147)
-- `packages/app-core/src/locales/zh-CN.ts` (#1147)
-- `packages/app-core/src/locales/zh-TW.ts` (#1147)
+- `packages/app-core/src/app/root-overlays.tsx` (#1174)
+- `packages/app-core/src/app/route-screen-renderer.tsx` (#1174)
+- `packages/app-core/src/lib/navigation.ts` (#1174)
+- `packages/app-core/src/lib/server-url.ts` (#1174)
+- `packages/app-core/src/locales/de-DE.ts` (#1174, #1147)
+- `packages/app-core/src/locales/en-US.ts` (#1174, #1147)
+- `packages/app-core/src/locales/es-ES.ts` (#1174, #1147)
+- `packages/app-core/src/locales/fr-FR.ts` (#1174, #1147)
+- `packages/app-core/src/locales/ja-JP.ts` (#1174, #1147)
+- `packages/app-core/src/locales/pt-BR.ts` (#1174, #1147)
+- `packages/app-core/src/locales/ru-RU.ts` (#1174, #1147)
+- `packages/app-core/src/locales/uk-UA.ts` (#1174, #1147)
+- `packages/app-core/src/locales/zh-CN.ts` (#1174, #1147)
+- `packages/app-core/src/locales/zh-TW.ts` (#1174, #1147)
 - `packages/app-core/src/screens/chat-files.ts` (#1009)
-- `packages/app-core/src/screens/chat-screen.tsx` (#1009)
+- `packages/app-core/src/screens/chat-screen.tsx` (#1174, #1009)
 - `packages/app-core/src/screens/chat/use-chat-attachments.ts` (#1009)
-- `packages/app-core/src/screens/host-sessions-drawer.tsx` (#1120)
-- `packages/app-core/src/screens/host-sessions-drawer/host-sessions-drawer-body.tsx` (#1120)
+- `packages/app-core/src/screens/home-actions-menu.tsx` (#1174)
+- `packages/app-core/src/screens/host-sessions-drawer.tsx` (#1174, #1120)
+- `packages/app-core/src/screens/host-sessions-drawer/drawer-chrome.tsx` (#1174)
+- `packages/app-core/src/screens/host-sessions-drawer/drawer-modals.tsx` (#1174)
+- `packages/app-core/src/screens/host-sessions-drawer/host-sessions-drawer-body.tsx` (#1174, #1120)
 - `packages/app-core/src/screens/host-sessions-drawer/session-list-row.tsx` (#1120)
-- `packages/app-core/src/screens/host-sessions-drawer/styles.ts` (#1120)
-- `packages/app-core/src/screens/host-sessions-drawer/types.ts` (#1120)
+- `packages/app-core/src/screens/host-sessions-drawer/styles.ts` (#1174, #1120)
+- `packages/app-core/src/screens/host-sessions-drawer/types.ts` (#1174, #1120)
+- `packages/app-core/src/screens/host-switcher-sheet.tsx` (#1174)
 - `packages/app-core/src/screens/html-preview.tsx` (#1147)
+- `packages/app-core/src/screens/server-profiles-sheet.tsx` (#1174)
+- `packages/app-core/src/screens/settings-screen.tsx` (#1174)
+- `packages/app-core/src/screens/setup-screens.tsx` (#1174)
 - `packages/app-core/src/screens/workspace-file-viewer.tsx` (#1147, #1009)
 - `packages/app-core/src/screens/workspace-files-panel.tsx` (#1009)
+- `packages/app-core/src/services/browse-memory.ts` (#1174)
 - `packages/app-core/src/services/codex.ts` (#1126)
 - `packages/app-core/src/services/connection.ts` (#1009)
+- `packages/app-core/src/services/device-directory.ts` (#1171)
 - `packages/app-core/src/services/html-preview.ts` (#1147)
 - `packages/app-core/src/services/inbound-share-apply.ts` (#1009)
+- `packages/app-core/src/services/server-session-manager.ts` (#1174)
+- `packages/app-core/src/services/storage.ts` (#1174)
 - `packages/app-core/src/services/workspace-file-preview.ts` (#1147)
+- `packages/app-core/src/state/account-actions.ts` (#1174, #1171)
+- `packages/app-core/src/state/account-effects.ts` (#1171)
+- `packages/app-core/src/state/connection-actions.ts` (#1171)
+- `packages/app-core/src/state/session-runtime.ts` (#1171)
+- `packages/app-core/src/state/store-state.ts` (#1174)
+- `packages/app-core/src/state/store.ts` (#1174, #1171)
+- `packages/app-core/src/state/workspace-actions.ts` (#1171)
+- `packages/app-core/src/types.ts` (#1174)
 - `packages/client-core/src/codex-client.ts` (#1126)
 - `packages/client-core/src/remote-gateway.ts` (#1009)
 - `packages/client-core/src/workspace-download.ts` (#1009)
@@ -175,8 +219,11 @@
 - `packages/plugin/src/hive/host.ts` (#1151)
 - `packages/plugin/src/hive/neighbours.ts` (#1154)
 - `packages/plugin/src/hive/not-live.ts` (#1151)
+- `packages/plugin/src/plugin-http-policy.ts` (#1169)
+- `packages/plugin/src/plugin-http.ts` (#1169)
 - `packages/plugin/src/relay-session-queue.ts` (#1152)
 - `packages/plugin/src/remote-file-upload.ts` (#1009)
+- `packages/plugin/src/remote-rpc-plugins.ts` (#1169)
 - `packages/plugin/src/remote-upload-client.ts` (#1009)
 - `packages/plugin/src/server-connection.ts` (#1152, #1148, #1009)
 - `packages/plugin/src/service.ts` (#1151, #1009)
@@ -184,6 +231,7 @@
 - `packages/plugin/src/typert-gateway-switch.ts` (#1107)
 - `packages/plugin/src/types.ts` (#1152, #1009)
 - `packages/plugin/src/version.ts` (#1107)
+- `packages/plugin/src/werift-rtc.ts` (#1168)
 - `packages/plugin/src/workspace-file-policy.ts` (#1164)
 - `packages/plugin/src/workspace-transfer-limits.ts` (#1009)
 - `packages/plugin/src/workspace-upload.ts` (#1009)
@@ -196,6 +244,8 @@
 
 ## Recent Open Upstream Issues (Top 30)
 
+- #1172: [Feature]: Host 插件连接改为「启动完成后空闲再连 + 指数退避」，避免开机阶段占用启动窗口 [area: connection, area: host, enhancement, performance]
+- #1170: [Bug]: 移动端换账号重新登录后，已移除主机的工作区收藏和最近连接状态仍有残留 [area: ui, bug, platform: android, platform: ios]
 - #1167: [Bug]: 通过 Remote 访问时 Timeline 讨论无法发送，点「发送给智能体」提示「未能确认是否保存」 [area: host, area: plugins, bug, compatibility, platform: web]
 - #1166: [Feature]: Host 单端配置自建 Relay，App 和 Web 通过现有加密连接协商切换 [area: connection, area: host, area: server, compatibility, enhancement, platform: android, platform: ios, platform: web, security]
 - #1165: [Bug]: 使用虚拟交换机作为网络出口时，LAN无法握手 [area: connection, area: host, bug, compatibility]
@@ -220,9 +270,7 @@
 - #996: [性能]: Host 与 React Native 客户端高频热路径排查（按触发频率排序） [area: connection, area: host, area: plugins, area: ui, enhancement, performance, platform: android, platform: ios]
 - #980: [Bug]: 远程工作台 UI 全面排查与修复：统一各页面的视觉层级、布局与交互反馈 [area: host, area: plugins, area: ui, bug]
 - #873: [Bug]: ACP 与 AGY (Antigravity) 在移动端 App 使用体验现状问题梳理 [area: host, area: plugins, area: ui, bug, platform: android, platform: ios]
-- #826: [Bug][v0.6.9] Host↔Server 控制连接心跳精确 3×25s 超时（silentMs 75014~75019），credential_refresh 重试把恢复拖到 196 秒 [area: connection, area: host, bug, performance]
 - #739: [Bug]: 事件序列模型失效 [area: connection, area: host, area: ui, bug, compatibility, platform: android]
 - #736: [Bug][Android] 回复中的段落/列表项无法跨块选择，只能一段一段复制（RN 选区绑定单个 Text；电脑端正常） [area: ui, bug, enhancement, platform: android, platform: ios]
-- #698: [Bug][Android] 切后台/息屏即断：WebRTC 数据通道被系统冻结，主机侧确认为对端主动关闭（821 次全为 WebRTC data channel closed.） [area: connection, bug, platform: android, status: needs-info]
 - #119: DS Harness Remote 内测群招募 / Beta Testing Group [announcement]
 - #20: iOS 版本内测招募 / iOS Beta Testing [announcement, platform: ios]
