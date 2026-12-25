@@ -28,12 +28,12 @@
 | `packages/app-core` | #1174, #1107 |
 | `packages/app-core/src` | #1174 |
 | `packages/app-core/src/app` | #1174 |
-| `packages/app-core/src/lib` | #1174 |
+| `packages/app-core/src/lib` | #1184, #1174 |
 | `packages/app-core/src/locales` | #1174, #1147, #1009 |
-| `packages/app-core/src/screens` | #1174, #1147, #1120, #1009 |
+| `packages/app-core/src/screens` | #1182, #1174, #1147, #1120, #1009 |
 | `packages/app-core/src/services` | #1178, #1174, #1171, #1147, #1126, #1009 |
 | `packages/app-core/src/state` | #1174, #1171 |
-| `packages/client-core/src` | #1126, #1009 |
+| `packages/client-core/src` | #1184, #1126, #1009 |
 | `packages/p2p` | #1107 |
 | `packages/p2p/src` | #1148 |
 | `packages/plugin` | #1107 |
@@ -46,7 +46,15 @@
 | `packages/tui` | #1107 |
 | `packages/webrtc/src` | #1152 |
 
-## Active Upstream Open PRs (16)
+## Active Upstream Open PRs (18)
+
+### #1184: fix(app-core): 修复 OpenCode 工作区超过 100 条后旧会话和置顶项消失的问题
+- Author: `@gcnyin` | Branch: `fix/opencode-mobile-catalog-pagination`
+- Touched files: `packages/app-core/src/lib/workspace-key.ts`, `packages/app-core/tests/opencode.test.ts`, `packages/client-core/src/acp-client.ts`, `packages/client-core/tests/acp-client.test.ts`
+
+### #1182: fix(app-core): 移除会话中的鲸鱼图标与正在思考状态栏
+- Author: `@dreamfarer-space` | Branch: `fix/remove-chat-thinking-banner`
+- Touched files: `packages/app-core/src/screens/chat-screen.tsx`, `packages/app-core/src/screens/chat/messages.tsx`
 
 ### #1178: fix(server): add relay-only WebRTC switch
 - Author: `@luojiyin1987` | Branch: `fix/server-webrtc-relay-only`
@@ -112,7 +120,7 @@
 - Author: `@Yubiao-Li` | Branch: `feat/server-configurable-relay-upload-limit`
 - Touched files: `apps/server/.env.example`, `apps/server/README.md`, `apps/server/README.zh.md`, `apps/server/compose.yaml`, `apps/server/src/config.ts`, `apps/server/src/gateway.ts`, `apps/server/src/main.ts`, `apps/server/src/server.ts`, `apps/server/tests/server.test.ts`, `docs/design/plugin/functional-design.md`, `docs/protocol.md`, `packages/app-core/src/locales/de-DE.ts`, `packages/app-core/src/locales/en-US.ts`, `packages/app-core/src/locales/es-ES.ts`, `packages/app-core/src/locales/fr-FR.ts`, _(+42 more)_
 
-## Hot-Zone Source Files (135)
+## Hot-Zone Source Files (138)
 
 - `apps/android/app.json` (#1107)
 - `apps/android/package.json` (#1107)
@@ -139,6 +147,7 @@
 - `packages/app-core/src/app/route-screen-renderer.tsx` (#1174)
 - `packages/app-core/src/lib/navigation.ts` (#1174)
 - `packages/app-core/src/lib/server-url.ts` (#1174)
+- `packages/app-core/src/lib/workspace-key.ts` (#1184)
 - `packages/app-core/src/locales/de-DE.ts` (#1174, #1147, #1009)
 - `packages/app-core/src/locales/en-US.ts` (#1174, #1147, #1009)
 - `packages/app-core/src/locales/es-ES.ts` (#1174, #1147, #1009)
@@ -150,7 +159,8 @@
 - `packages/app-core/src/locales/zh-CN.ts` (#1174, #1147, #1009)
 - `packages/app-core/src/locales/zh-TW.ts` (#1174, #1147, #1009)
 - `packages/app-core/src/screens/chat-files.ts` (#1009)
-- `packages/app-core/src/screens/chat-screen.tsx` (#1174, #1009)
+- `packages/app-core/src/screens/chat-screen.tsx` (#1182, #1174, #1009)
+- `packages/app-core/src/screens/chat/messages.tsx` (#1182)
 - `packages/app-core/src/screens/chat/use-chat-attachments.ts` (#1009)
 - `packages/app-core/src/screens/home-actions-menu.tsx` (#1174)
 - `packages/app-core/src/screens/host-sessions-drawer.tsx` (#1174, #1120)
@@ -184,6 +194,7 @@
 - `packages/app-core/src/state/store.ts` (#1174, #1171)
 - `packages/app-core/src/state/workspace-actions.ts` (#1171)
 - `packages/app-core/src/types.ts` (#1174)
+- `packages/client-core/src/acp-client.ts` (#1184)
 - `packages/client-core/src/codex-client.ts` (#1126)
 - `packages/client-core/src/remote-gateway.ts` (#1009)
 - `packages/client-core/src/workspace-download.ts` (#1009)
@@ -252,7 +263,12 @@
 
 ## Recent Open Upstream Issues (Top 30)
 
-- #1181: [Bug/噪声] 客户端在 loopback / macOS 桌面页面上仍会请求 /__remote/lan-status 并产生 404
+- #1188: [Bug]: OpenCode 新建会话时 AgentAcpClient 回显请求的 plan 模式，实际回读为 build [area: connection, area: host, area: plugins, bug, compatibility]
+- #1187: [Bug]: RN 刷新 OpenCode 目录后，未发过消息的空会话以时间戳标题出现在列表和搜索中 [area: plugins, area: ui, bug, platform: android, platform: ios]
+- #1186: [Bug]: OpenCode v2 仅支持 stdio 时 Host 仍声明可归档，RN 确认后必然失败 [area: host, area: plugins, area: ui, bug, compatibility, platform: android, platform: ios]
+- #1185: [Bug]: OpenCode 中断后的部分回复在 RN 重新加载历史时被标为已完成 [area: host, area: plugins, area: ui, bug, compatibility, platform: android, platform: ios]
+- #1183: [Bug]: React Native 的 OpenCode 工作区只显示前 100 条会话，刷新后较早的置顶会话也会消失 [bug]
+- #1181: [Bug/噪声] 客户端在 loopback / macOS 桌面页面上仍会请求 /__remote/lan-status 并产生 404 [area: host, area: plugins, bug, platform: web]
 - #1180: [确认] 远程会话审批被第三方镜像客户端已答后，原生审批 UI 是否仍会保留/二次弹卡？ [area: host, area: plugins, area: ui, compatibility, question]
 - #1179: gw03.r2049.cn 缺少 AAAA 记录：IPv6 可达环境下 Relay 仍回退 IPv4 网关 [area: connection, area: server, bug, status: upstream]
 - #1177: [Feature]: 进行中的目标增加暂停恢复功能 [area: ui, enhancement, platform: android, platform: ios]
@@ -275,10 +291,5 @@
 - #1123: [Feature]: 公司受限网络下 relay 分配 100% 命中不可达节点（*.r2049.cn 被防火墙拦截），希望支持多中继候选或中继偏好 [area: connection, area: host, area: server, compatibility, enhancement]
 - #1108: [Bug]: "system/message" carries non-JSON-serializable data on DSH 0.3.0-rc.4 [area: host, bug, compatibility]
 - #1100: [Bug] Self-hosted Server: Host remains MEMBERSHIP_REQUIRED after device removal and re-login [area: connection, area: server, bug]
-- #1084: [Bug]: Desktop Remote mode still freezes after #1079: endpoint is not allowed and UI unresponsive over TURN, P2P and pure Relay
-- #1066: [Bug]: dsh.r2049.cn 控制连接频繁超时 / 每 40–60 秒重连，手机端主机显示离线 [area: connection, area: host, area: server, bug, status: upstream]
-- #1008: [Feature]: 移动端显示 DeepSeek 官方账户余额 [area: host, area: ui, enhancement, platform: android, platform: ios]
-- #739: [Bug]: 事件序列模型失效 [area: connection, area: host, area: ui, bug, compatibility, platform: android]
-- #736: [Bug][Android] 回复中的段落/列表项无法跨块选择，只能一段一段复制（RN 选区绑定单个 Text；电脑端正常） [area: ui, bug, enhancement, platform: android, platform: ios]
 - #119: DS Harness Remote 内测群招募 / Beta Testing Group [announcement]
 - #20: iOS 版本内测招募 / iOS Beta Testing [announcement, platform: ios]
