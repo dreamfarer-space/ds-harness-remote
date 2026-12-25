@@ -29,7 +29,7 @@
 | `packages/app-core/src` | #1174 |
 | `packages/app-core/src/app` | #1174 |
 | `packages/app-core/src/lib` | #1174 |
-| `packages/app-core/src/locales` | #1174, #1147 |
+| `packages/app-core/src/locales` | #1174, #1147, #1009 |
 | `packages/app-core/src/screens` | #1174, #1147, #1120, #1009 |
 | `packages/app-core/src/services` | #1174, #1171, #1147, #1126, #1009 |
 | `packages/app-core/src/state` | #1174, #1171 |
@@ -54,7 +54,7 @@
 
 ### #1171: fix(app-core): 清理已移除主机的工作区收藏及最近连接状态
 - Author: `@kasnars` | Branch: `fix/mobile-remembered-host-cleanup`
-- Touched files: `packages/app-core/src/services/device-directory.ts`, `packages/app-core/src/state/account-actions.ts`, `packages/app-core/src/state/account-effects.ts`, `packages/app-core/src/state/connection-actions.ts`, `packages/app-core/src/state/session-runtime.ts`, `packages/app-core/src/state/store.ts`, `packages/app-core/src/state/workspace-actions.ts`, `packages/app-core/tests/account-workspace-cleanup.test.ts`, `packages/app-core/tests/device-directory.test.ts`, `packages/app-core/tests/error-banner.test.ts`, `packages/app-core/tests/state-operation-isolation.test.ts`
+- Touched files: `packages/app-core/src/services/device-directory.ts`, `packages/app-core/src/state/account-actions.ts`, `packages/app-core/src/state/account-effects.ts`, `packages/app-core/src/state/connection-actions.ts`, `packages/app-core/src/state/session-runtime.ts`, `packages/app-core/src/state/store.ts`, `packages/app-core/src/state/workspace-actions.ts`, `packages/app-core/tests/account-workspace-cleanup.test.ts`, `packages/app-core/tests/device-directory.test.ts`, `packages/app-core/tests/error-banner.test.ts`, `packages/app-core/tests/session-recovery.test.ts`, `packages/app-core/tests/state-operation-isolation.test.ts`
 
 ### #1169: fix(plugin): forward Timeline edit RPC over Remote (#1167)
 - Author: `@karlmoriaty` | Branch: `fix/timeline-edit-remote-forward`
@@ -106,9 +106,9 @@
 
 ### #1009: feat(server): add configurable TURN/Relay upload limit
 - Author: `@Yubiao-Li` | Branch: `feat/server-configurable-relay-upload-limit`
-- Touched files: `apps/server/.env.example`, `apps/server/README.md`, `apps/server/README.zh.md`, `apps/server/compose.yaml`, `apps/server/src/config.ts`, `apps/server/src/gateway.ts`, `apps/server/src/main.ts`, `apps/server/src/server.ts`, `apps/server/tests/server.test.ts`, `docs/design/plugin/functional-design.md`, `docs/protocol.md`, `packages/app-core/src/screens/chat-files.ts`, `packages/app-core/src/screens/chat-screen.tsx`, `packages/app-core/src/screens/chat/use-chat-attachments.ts`, `packages/app-core/src/screens/workspace-file-viewer.tsx`, _(+28 more)_
+- Touched files: `apps/server/.env.example`, `apps/server/README.md`, `apps/server/README.zh.md`, `apps/server/compose.yaml`, `apps/server/src/config.ts`, `apps/server/src/gateway.ts`, `apps/server/src/main.ts`, `apps/server/src/server.ts`, `apps/server/tests/server.test.ts`, `docs/design/plugin/functional-design.md`, `docs/protocol.md`, `packages/app-core/src/locales/de-DE.ts`, `packages/app-core/src/locales/en-US.ts`, `packages/app-core/src/locales/es-ES.ts`, `packages/app-core/src/locales/fr-FR.ts`, _(+40 more)_
 
-## Hot-Zone Source Files (131)
+## Hot-Zone Source Files (132)
 
 - `apps/android/app.json` (#1107)
 - `apps/android/package.json` (#1107)
@@ -133,16 +133,16 @@
 - `packages/app-core/src/app/route-screen-renderer.tsx` (#1174)
 - `packages/app-core/src/lib/navigation.ts` (#1174)
 - `packages/app-core/src/lib/server-url.ts` (#1174)
-- `packages/app-core/src/locales/de-DE.ts` (#1174, #1147)
-- `packages/app-core/src/locales/en-US.ts` (#1174, #1147)
-- `packages/app-core/src/locales/es-ES.ts` (#1174, #1147)
-- `packages/app-core/src/locales/fr-FR.ts` (#1174, #1147)
-- `packages/app-core/src/locales/ja-JP.ts` (#1174, #1147)
-- `packages/app-core/src/locales/pt-BR.ts` (#1174, #1147)
-- `packages/app-core/src/locales/ru-RU.ts` (#1174, #1147)
-- `packages/app-core/src/locales/uk-UA.ts` (#1174, #1147)
-- `packages/app-core/src/locales/zh-CN.ts` (#1174, #1147)
-- `packages/app-core/src/locales/zh-TW.ts` (#1174, #1147)
+- `packages/app-core/src/locales/de-DE.ts` (#1174, #1147, #1009)
+- `packages/app-core/src/locales/en-US.ts` (#1174, #1147, #1009)
+- `packages/app-core/src/locales/es-ES.ts` (#1174, #1147, #1009)
+- `packages/app-core/src/locales/fr-FR.ts` (#1174, #1147, #1009)
+- `packages/app-core/src/locales/ja-JP.ts` (#1174, #1147, #1009)
+- `packages/app-core/src/locales/pt-BR.ts` (#1174, #1147, #1009)
+- `packages/app-core/src/locales/ru-RU.ts` (#1174, #1147, #1009)
+- `packages/app-core/src/locales/uk-UA.ts` (#1174, #1147, #1009)
+- `packages/app-core/src/locales/zh-CN.ts` (#1174, #1147, #1009)
+- `packages/app-core/src/locales/zh-TW.ts` (#1174, #1147, #1009)
 - `packages/app-core/src/screens/chat-files.ts` (#1009)
 - `packages/app-core/src/screens/chat-screen.tsx` (#1174, #1009)
 - `packages/app-core/src/screens/chat/use-chat-attachments.ts` (#1009)
@@ -231,6 +231,7 @@
 - `packages/plugin/src/typert-gateway-switch.ts` (#1107)
 - `packages/plugin/src/types.ts` (#1152, #1009)
 - `packages/plugin/src/version.ts` (#1107)
+- `packages/plugin/src/virtual-peer-transfer.ts` (#1009)
 - `packages/plugin/src/werift-rtc.ts` (#1168)
 - `packages/plugin/src/workspace-file-policy.ts` (#1164)
 - `packages/plugin/src/workspace-transfer-limits.ts` (#1009)
@@ -244,6 +245,9 @@
 
 ## Recent Open Upstream Issues (Top 30)
 
+- #1177: [Feature]: 进行中的目标增加暂停恢复功能 [area: ui, enhancement, platform: android, platform: ios]
+- #1176: [Feature]: 希望添加类型dsh-go页面的原生插件使用 [area: host, area: plugins, area: ui, enhancement, platform: android, platform: ios]
+- #1175: [Bug]: DSH_SERVER_P2P_ENABLED=0 仍通告 transport.lan / transport.p2p 并允许 WebRTC 直连 [area: connection, area: server, bug, documentation]
 - #1172: [Feature]: Host 插件连接改为「启动完成后空闲再连 + 指数退避」，避免开机阶段占用启动窗口 [area: connection, area: host, enhancement, performance]
 - #1170: [Bug]: 移动端换账号重新登录后，已移除主机的工作区收藏和最近连接状态仍有残留 [area: ui, bug, platform: android, platform: ios]
 - #1167: [Bug]: 通过 Remote 访问时 Timeline 讨论无法发送，点「发送给智能体」提示「未能确认是否保存」 [area: host, area: plugins, bug, compatibility, platform: web]
@@ -267,9 +271,6 @@
 - #1047: [Bug]: [iOS 0.6.11] 空闲会话中聊天列表约 12Hz 在两个滚动位置间反复回跳（相距 836px，期间零请求） [area: ui, bug, platform: ios, status: needs-reproduction]
 - #1037: [Bug]: Remote Web 连接 Codex 时，TURN 下工作区大图持续转圈并加载失败，切换 Relay 后正常 [area: connection, area: host, bug, platform: ios, platform: web, status: needs-info]
 - #1008: [Feature]: 移动端显示 DeepSeek 官方账户余额 [area: host, area: ui, enhancement, platform: android, platform: ios]
-- #996: [性能]: Host 与 React Native 客户端高频热路径排查（按触发频率排序） [area: connection, area: host, area: plugins, area: ui, enhancement, performance, platform: android, platform: ios]
-- #980: [Bug]: 远程工作台 UI 全面排查与修复：统一各页面的视觉层级、布局与交互反馈 [area: host, area: plugins, area: ui, bug]
-- #873: [Bug]: ACP 与 AGY (Antigravity) 在移动端 App 使用体验现状问题梳理 [area: host, area: plugins, area: ui, bug, platform: android, platform: ios]
 - #739: [Bug]: 事件序列模型失效 [area: connection, area: host, area: ui, bug, compatibility, platform: android]
 - #736: [Bug][Android] 回复中的段落/列表项无法跨块选择，只能一段一段复制（RN 选区绑定单个 Text；电脑端正常） [area: ui, bug, enhancement, platform: android, platform: ios]
 - #119: DS Harness Remote 内测群招募 / Beta Testing Group [announcement]
