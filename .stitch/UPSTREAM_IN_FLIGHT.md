@@ -16,22 +16,32 @@
 
 | Directory / Area | Open Upstream PRs |
 | --- | --- |
+| `apps/server` | #1205 |
+| `package.json` | #1205 |
 | `packages/app-core` | #1174 |
 | `packages/app-core/src` | #1174 |
 | `packages/app-core/src/app` | #1174 |
 | `packages/app-core/src/lib` | #1174 |
-| `packages/app-core/src/locales` | #1196, #1174, #1147 |
-| `packages/app-core/src/screens` | #1196, #1174, #1147, #1120 |
-| `packages/app-core/src/services` | #1174, #1171, #1147, #1126 |
-| `packages/app-core/src/state` | #1174, #1171 |
-| `packages/client-core/src` | #1126 |
-| `packages/plugin/src` | #1169, #1168, #1164, #1152, #1151, #1114 |
+| `packages/app-core/src/locales` | #1196, #1174 |
+| `packages/app-core/src/screens` | #1196, #1174, #1120 |
+| `packages/app-core/src/services` | #1205, #1174, #1171 |
+| `packages/app-core/src/state` | #1206, #1174, #1171 |
+| `packages/plugin` | #1205 |
+| `packages/plugin/src` | #1152, #1151, #1114 |
 | `packages/plugin/src/client` | #1114 |
-| `packages/plugin/src/codex` | #1151, #1126 |
+| `packages/plugin/src/codex` | #1151 |
 | `packages/plugin/src/hive` | #1151 |
 | `packages/webrtc/src` | #1152 |
 
-## Active Upstream Open PRs (12)
+## Active Upstream Open PRs (9)
+
+### #1206: fix(mobile): refresh Codex goal state when returning to a conversation
+- Author: `@liguobao` | Branch: `codex/fix-mobile-goal-sync`
+- Touched files: `packages/app-core/src/state/codex-reconcile.ts`, `packages/app-core/src/state/connection-actions.ts`, `packages/app-core/tests/codex-turn-completion-recovery.test.ts`
+
+### #1205: fix: bound mobile HTTP reads and expedite confirmed network recovery
+- Author: `@liguobao` | Draft: yes | Branch: `codex/release-readiness-review`
+- Touched files: `apps/server/package.json`, `docs/network.md`, `package.json`, `packages/app-core/src/services/api.ts`, `packages/app-core/src/services/connection-recovery.ts`, `packages/app-core/tests/api.test.ts`, `packages/app-core/tests/connection-recovery.test.ts`, `packages/plugin/package.json`
 
 ### #1196: feat(app-core): 重构会话导航页布局与底部新建/搜索悬浮栏
 - Author: `@dreamfarer-space` | Branch: `feat/redesign-session-nav-drawer`
@@ -43,19 +53,7 @@
 
 ### #1171: fix(app-core): 清理已移除主机的工作区收藏及最近连接状态
 - Author: `@kasnars` | Branch: `fix/mobile-remembered-host-cleanup`
-- Touched files: `packages/app-core/src/services/device-directory.ts`, `packages/app-core/src/state/account-actions.ts`, `packages/app-core/src/state/account-effects.ts`, `packages/app-core/src/state/connection-actions.ts`, `packages/app-core/src/state/session-runtime.ts`, `packages/app-core/src/state/store.ts`, `packages/app-core/src/state/workspace-actions.ts`, `packages/app-core/tests/account-workspace-cleanup.test.ts`, `packages/app-core/tests/device-directory.test.ts`, `packages/app-core/tests/error-banner.test.ts`, `packages/app-core/tests/session-recovery.test.ts`, `packages/app-core/tests/state-operation-isolation.test.ts`
-
-### #1169: fix(plugin): forward Timeline edit RPC over Remote (#1167)
-- Author: `@karlmoriaty` | Branch: `fix/timeline-edit-remote-forward`
-- Touched files: `packages/plugin/src/plugin-http-policy.ts`, `packages/plugin/src/plugin-http.ts`, `packages/plugin/src/remote-rpc-plugins.ts`, `packages/plugin/tests/plugin-http.test.ts`, `packages/plugin/tests/plugin-route-client.test.ts`
-
-### #1168: fix(plugin): keep localized Hyper-V switch as sole LAN uplink (#1165)
-- Author: `@karlmoriaty` | Branch: `fix/hyperv-virtual-switch-egress`
-- Touched files: `packages/plugin/src/werift-rtc.ts`, `packages/plugin/tests/werift-rtc.test.ts`
-
-### #1164: fix(plugin): 修复 Windows 宿主读取 WSL 工作区图片报 outside-root
-- Author: `@IosephusChen` | Branch: `fix/wsl-workspace-file-paths`
-- Touched files: `packages/plugin/src/harness-remote-bridge.ts`, `packages/plugin/src/workspace-file-policy.ts`, `packages/plugin/tests/workspace-wsl-path.test.ts`
+- Touched files: `packages/app-core/src/services/device-directory.ts`, `packages/app-core/src/services/storage.ts`, `packages/app-core/src/state/account-actions.ts`, `packages/app-core/src/state/account-effects.ts`, `packages/app-core/src/state/connection-actions.ts`, `packages/app-core/src/state/session-runtime.ts`, `packages/app-core/src/state/store.ts`, `packages/app-core/src/state/workspace-actions.ts`, `packages/app-core/tests/account-workspace-cleanup.test.ts`, `packages/app-core/tests/device-directory.test.ts`, `packages/app-core/tests/error-banner.test.ts`, `packages/app-core/tests/session-recovery.test.ts`, `packages/app-core/tests/state-operation-isolation.test.ts`
 
 ### #1152: perf(plugin): 中继重连时优先发送会话首屏与上翻历史
 - Author: `@ltmroberthk915` | Branch: `fix/go-relay-recovery`
@@ -65,14 +63,6 @@
 - Author: `@ltmroberthk915` | Branch: `fix/go-codex-recovery`
 - Touched files: `docs/codex-remote.md`, `packages/plugin/src/codex/desktop-activity.ts`, `packages/plugin/src/codex/domain.ts`, `packages/plugin/src/codex/history-reader.ts`, `packages/plugin/src/codex/peer-bridge.ts`, `packages/plugin/src/codex/rpc-handlers.ts`, `packages/plugin/src/codex/visible-drafts.ts`, `packages/plugin/src/harness-remote-bridge.ts`, `packages/plugin/src/hive/codex-observers.ts`, `packages/plugin/src/hive/codex-submissions.ts`, `packages/plugin/src/hive/feed.ts`, `packages/plugin/src/hive/history.ts`, `packages/plugin/src/hive/host.ts`, `packages/plugin/src/hive/not-live.ts`, `packages/plugin/src/service.ts`, _(+14 more)_
 
-### #1147: feat(app-core): add static HTML workspace file preview
-- Author: `@rong5690001` | Branch: `feat/android-html-preview`
-- Touched files: `apps/android/README.md`, `docs/design/DESIGN.md`, `packages/app-core/AGENTS.md`, `packages/app-core/src/locales/de-DE.ts`, `packages/app-core/src/locales/en-US.ts`, `packages/app-core/src/locales/es-ES.ts`, `packages/app-core/src/locales/fr-FR.ts`, `packages/app-core/src/locales/ja-JP.ts`, `packages/app-core/src/locales/pt-BR.ts`, `packages/app-core/src/locales/ru-RU.ts`, `packages/app-core/src/locales/uk-UA.ts`, `packages/app-core/src/locales/zh-CN.ts`, `packages/app-core/src/locales/zh-TW.ts`, `packages/app-core/src/screens/html-preview.tsx`, `packages/app-core/src/screens/workspace-file-viewer.tsx`, _(+3 more)_
-
-### #1126: fix(codex): list writer-locked and CLI/exec-lineage threads across remote clients
-- Author: `@gongfpp` | Branch: `fix/1125-thread-list-full-visibility`
-- Touched files: `packages/app-core/src/services/codex.ts`, `packages/app-core/tests/codex.test.ts`, `packages/client-core/src/codex-client.ts`, `packages/client-core/tests/codex-client.test.ts`, `packages/plugin/src/codex/rpc-handlers.ts`, `packages/plugin/src/codex/thread-pages.ts`, `packages/plugin/src/codex/virtual-catalog.ts`, `packages/plugin/src/codex/workspace-authority.ts`, `packages/plugin/tests/codex-domain.test.ts`, `packages/plugin/tests/codex-subsystems.test.ts`, `packages/plugin/tests/hive.test.ts`
-
 ### #1120: feat(app-core): 增强会话列表 5 态语义化状态指示（手机与平板通用）
 - Author: `@canghai666x` | Branch: `feat/session-row-status-indicator`
 - Touched files: `packages/app-core/src/screens/host-sessions-drawer.tsx`, `packages/app-core/src/screens/host-sessions-drawer/host-sessions-drawer-body.tsx`, `packages/app-core/src/screens/host-sessions-drawer/session-list-row.tsx`, `packages/app-core/src/screens/host-sessions-drawer/styles.ts`, `packages/app-core/src/screens/host-sessions-drawer/types.ts`
@@ -81,23 +71,25 @@
 - Author: `@zzalancelot` | Branch: `codex/sidebar-back-keep-connection`
 - Touched files: `docs/design/plugin/functional-design.md`, `packages/plugin/src/client-control.ts`, `packages/plugin/src/client-locale.ts`, `packages/plugin/src/client-runtime.ts`, `packages/plugin/src/client.ts`, `packages/plugin/src/client/footer-lane.ts`, `packages/plugin/src/client/header.ts`, `packages/plugin/src/client/shell.ts`, `packages/plugin/src/client/types.ts`, `packages/plugin/src/client/workspaces.ts`, `packages/plugin/src/status-stream.ts`, `packages/plugin/tests/client-connection-pool.test.ts`, `packages/plugin/tests/footer-lane.test.ts`, `packages/plugin/tests/status-stream.test.ts`, `packages/plugin/tests/workspace-selection-resume.test.ts`
 
-## Hot-Zone Source Files (88)
+## Hot-Zone Source Files (80)
 
+- `apps/server/package.json` (#1205)
+- `package.json` (#1205)
 - `packages/app-core/App.tsx` (#1174)
 - `packages/app-core/src/app/root-overlays.tsx` (#1174)
 - `packages/app-core/src/app/route-screen-renderer.tsx` (#1174)
 - `packages/app-core/src/lib/navigation.ts` (#1174)
 - `packages/app-core/src/lib/server-url.ts` (#1174)
-- `packages/app-core/src/locales/de-DE.ts` (#1196, #1174, #1147)
-- `packages/app-core/src/locales/en-US.ts` (#1196, #1174, #1147)
-- `packages/app-core/src/locales/es-ES.ts` (#1196, #1174, #1147)
-- `packages/app-core/src/locales/fr-FR.ts` (#1196, #1174, #1147)
-- `packages/app-core/src/locales/ja-JP.ts` (#1196, #1174, #1147)
-- `packages/app-core/src/locales/pt-BR.ts` (#1196, #1174, #1147)
-- `packages/app-core/src/locales/ru-RU.ts` (#1196, #1174, #1147)
-- `packages/app-core/src/locales/uk-UA.ts` (#1196, #1174, #1147)
-- `packages/app-core/src/locales/zh-CN.ts` (#1196, #1174, #1147)
-- `packages/app-core/src/locales/zh-TW.ts` (#1196, #1174, #1147)
+- `packages/app-core/src/locales/de-DE.ts` (#1196, #1174)
+- `packages/app-core/src/locales/en-US.ts` (#1196, #1174)
+- `packages/app-core/src/locales/es-ES.ts` (#1196, #1174)
+- `packages/app-core/src/locales/fr-FR.ts` (#1196, #1174)
+- `packages/app-core/src/locales/ja-JP.ts` (#1196, #1174)
+- `packages/app-core/src/locales/pt-BR.ts` (#1196, #1174)
+- `packages/app-core/src/locales/ru-RU.ts` (#1196, #1174)
+- `packages/app-core/src/locales/uk-UA.ts` (#1196, #1174)
+- `packages/app-core/src/locales/zh-CN.ts` (#1196, #1174)
+- `packages/app-core/src/locales/zh-TW.ts` (#1196, #1174)
 - `packages/app-core/src/screens/attention-inbox/attention-inbox-pill.tsx` (#1196)
 - `packages/app-core/src/screens/chat-screen.tsx` (#1196, #1174)
 - `packages/app-core/src/screens/home-actions-menu.tsx` (#1174)
@@ -113,27 +105,25 @@
 - `packages/app-core/src/screens/host-sessions-drawer/view-config-popover.tsx` (#1196)
 - `packages/app-core/src/screens/host-sessions-drawer/workspace-section-chrome.tsx` (#1196)
 - `packages/app-core/src/screens/host-switcher-sheet.tsx` (#1174)
-- `packages/app-core/src/screens/html-preview.tsx` (#1147)
 - `packages/app-core/src/screens/server-profiles-sheet.tsx` (#1174)
 - `packages/app-core/src/screens/settings-screen.tsx` (#1174)
 - `packages/app-core/src/screens/setup-screens.tsx` (#1174)
-- `packages/app-core/src/screens/workspace-file-viewer.tsx` (#1147)
+- `packages/app-core/src/services/api.ts` (#1205)
 - `packages/app-core/src/services/browse-memory.ts` (#1174)
-- `packages/app-core/src/services/codex.ts` (#1126)
+- `packages/app-core/src/services/connection-recovery.ts` (#1205)
 - `packages/app-core/src/services/device-directory.ts` (#1171)
-- `packages/app-core/src/services/html-preview.ts` (#1147)
 - `packages/app-core/src/services/server-session-manager.ts` (#1174)
-- `packages/app-core/src/services/storage.ts` (#1174)
-- `packages/app-core/src/services/workspace-file-preview.ts` (#1147)
+- `packages/app-core/src/services/storage.ts` (#1174, #1171)
 - `packages/app-core/src/state/account-actions.ts` (#1174, #1171)
 - `packages/app-core/src/state/account-effects.ts` (#1171)
-- `packages/app-core/src/state/connection-actions.ts` (#1171)
+- `packages/app-core/src/state/codex-reconcile.ts` (#1206)
+- `packages/app-core/src/state/connection-actions.ts` (#1206, #1171)
 - `packages/app-core/src/state/session-runtime.ts` (#1171)
 - `packages/app-core/src/state/store-state.ts` (#1174)
 - `packages/app-core/src/state/store.ts` (#1174, #1171)
 - `packages/app-core/src/state/workspace-actions.ts` (#1171)
 - `packages/app-core/src/types.ts` (#1174)
-- `packages/client-core/src/codex-client.ts` (#1126)
+- `packages/plugin/package.json` (#1205)
 - `packages/plugin/src/client-control.ts` (#1114)
 - `packages/plugin/src/client-locale.ts` (#1114)
 - `packages/plugin/src/client-runtime.ts` (#1114)
@@ -147,33 +137,26 @@
 - `packages/plugin/src/codex/domain.ts` (#1151)
 - `packages/plugin/src/codex/history-reader.ts` (#1151)
 - `packages/plugin/src/codex/peer-bridge.ts` (#1151)
-- `packages/plugin/src/codex/rpc-handlers.ts` (#1151, #1126)
-- `packages/plugin/src/codex/thread-pages.ts` (#1126)
-- `packages/plugin/src/codex/virtual-catalog.ts` (#1126)
+- `packages/plugin/src/codex/rpc-handlers.ts` (#1151)
 - `packages/plugin/src/codex/visible-drafts.ts` (#1151)
-- `packages/plugin/src/codex/workspace-authority.ts` (#1126)
 - `packages/plugin/src/connection-controller.ts` (#1152)
-- `packages/plugin/src/harness-remote-bridge.ts` (#1164, #1151)
+- `packages/plugin/src/harness-remote-bridge.ts` (#1151)
 - `packages/plugin/src/hive/codex-observers.ts` (#1151)
 - `packages/plugin/src/hive/codex-submissions.ts` (#1151)
 - `packages/plugin/src/hive/feed.ts` (#1151)
 - `packages/plugin/src/hive/history.ts` (#1151)
 - `packages/plugin/src/hive/host.ts` (#1151)
 - `packages/plugin/src/hive/not-live.ts` (#1151)
-- `packages/plugin/src/plugin-http-policy.ts` (#1169)
-- `packages/plugin/src/plugin-http.ts` (#1169)
 - `packages/plugin/src/relay-session-queue.ts` (#1152)
-- `packages/plugin/src/remote-rpc-plugins.ts` (#1169)
 - `packages/plugin/src/server-connection.ts` (#1152)
 - `packages/plugin/src/service.ts` (#1151)
 - `packages/plugin/src/status-stream.ts` (#1114)
 - `packages/plugin/src/types.ts` (#1152)
-- `packages/plugin/src/werift-rtc.ts` (#1168)
-- `packages/plugin/src/workspace-file-policy.ts` (#1164)
 - `packages/webrtc/src/serial-send.ts` (#1152)
 
 ## Recent Open Upstream Issues (Top 30)
 
+- #1202: [Feature]: Windows Host 支持 WSL 里的 ACP 后端（如 WSL 中的 Hermes），供 DSH Go 使用 [area: host, area: plugins, compatibility, enhancement]
 - #1197: [Bug]: React Native App 平板体验问题梳理（竖屏布局、双栏覆盖、外部键盘与内容查看器） [accessibility, area: ui, bug, platform: android, platform: ios]
 - #1195: [P1] 实验 Relay 自适应流量控制与动态发送窗口 [area: connection, area: host, area: server, compatibility, enhancement, performance]
 - #1194: [P1] 长会话流式更新仅重算当前轮，建立性能基线并验证结果一致性 [area: ui, enhancement, performance, platform: android, platform: ios]
@@ -194,7 +177,6 @@
 - #1133: [Feature]: 保存多个 Server 配置，并支持在自建 Server 与托管 Server 之间快速切换 [area: connection, area: ui, enhancement, platform: android, platform: ios]
 - #1130: [Feature]: 允许本机显式信任已登记的工作区根目录，解决 home 工作区与外部 Agent 路径守卫冲突 [area: host, area: plugins, compatibility, enhancement, security]
 - #1129: [Bug]: 直连外部 Agent 新对话打开即被判为已停止：同一认证连接上的后续 AgentChannel 被误当作 hiveOnly 访客 [area: host, area: plugins, bug, compatibility]
-- #1125: [Codex] thread/list default view hides writer-locked threads and exec/CLI-lineage sessions from remote clients (pass useStateDbOnly: true + full sourceKinds) [area: host, area: plugins, bug, compatibility]
 - #1108: [Bug]: "system/message" carries non-JSON-serializable data on DSH 0.3.0-rc.4 [area: host, bug, compatibility]
 - #1100: [Bug] Self-hosted Server: Host remains MEMBERSHIP_REQUIRED after device removal and re-login [area: connection, area: server, bug]
 - #1084: [Bug]: Desktop Remote mode still freezes after #1079: endpoint is not allowed and UI unresponsive over TURN, P2P and pure Relay
