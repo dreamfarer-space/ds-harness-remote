@@ -53,12 +53,12 @@ describe('host-sessions-drawer pure section and filtering helpers', () => {
         },
       },
       {
-        name: 'formats minutes, hours, days, and ISO strings',
+        name: 'formats minutes, hours, days, and ISO strings using localized short units',
         run: () => {
-          expect(formatRelativeTime(now - 5 * 60_000, now)).toBe('5m')
-          expect(formatRelativeTime(now - 3 * 3600_000, now)).toBe('3h')
-          expect(formatRelativeTime(now - 2 * 86_400_000, now)).toBe('2d')
-          expect(formatRelativeTime(new Date(now - 12 * 60_000).toISOString(), now)).toBe('12m')
+          expect(formatRelativeTime(now - 5 * 60_000, now)).toBe(strings.time.shortMinutes(5))
+          expect(formatRelativeTime(now - 3 * 3600_000, now)).toBe(strings.time.shortHours(3))
+          expect(formatRelativeTime(now - 2 * 86_400_000, now)).toBe(strings.time.shortDays(2))
+          expect(formatRelativeTime(new Date(now - 12 * 60_000).toISOString(), now)).toBe(strings.time.shortMinutes(12))
         },
       },
     ])
