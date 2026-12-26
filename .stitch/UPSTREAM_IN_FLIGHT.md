@@ -17,11 +17,11 @@
 | Directory / Area | Open Upstream PRs |
 | --- | --- |
 | `apps/android` | #1107 |
-| `apps/harmony` | #1178, #1107 |
+| `apps/harmony` | #1107 |
 | `apps/ios` | #1107 |
 | `apps/ios/ios` | #1107 |
-| `apps/server` | #1178, #1009 |
-| `apps/server/src` | #1178, #1009 |
+| `apps/server` | #1009 |
+| `apps/server/src` | #1009 |
 | `cordis.patch.yml` | #1107 |
 | `dsh-plugin.json` | #1107 |
 | `package.json` | #1107 |
@@ -29,15 +29,16 @@
 | `packages/app-core/src` | #1174 |
 | `packages/app-core/src/app` | #1174 |
 | `packages/app-core/src/lib` | #1184, #1174 |
-| `packages/app-core/src/locales` | #1174, #1147, #1009 |
-| `packages/app-core/src/screens` | #1182, #1174, #1147, #1120, #1009 |
-| `packages/app-core/src/services` | #1178, #1174, #1171, #1147, #1126, #1009 |
-| `packages/app-core/src/state` | #1174, #1171 |
+| `packages/app-core/src/locales` | #1184, #1174, #1147, #1009 |
+| `packages/app-core/src/screens` | #1184, #1174, #1147, #1120, #1009 |
+| `packages/app-core/src/services` | #1184, #1174, #1171, #1147, #1126, #1009 |
+| `packages/app-core/src/state` | #1184, #1174, #1171 |
 | `packages/client-core/src` | #1184, #1126, #1009 |
 | `packages/p2p` | #1107 |
 | `packages/p2p/src` | #1148 |
 | `packages/plugin` | #1107 |
-| `packages/plugin/src` | #1178, #1169, #1168, #1164, #1152, #1151, #1148, #1114, #1107, #1009 |
+| `packages/plugin/src` | #1184, #1169, #1168, #1164, #1152, #1151, #1148, #1114, #1107, #1009 |
+| `packages/plugin/src/acp` | #1184 |
 | `packages/plugin/src/client` | #1114, #1107 |
 | `packages/plugin/src/codex` | #1151, #1126 |
 | `packages/plugin/src/hive` | #1154, #1151 |
@@ -46,19 +47,11 @@
 | `packages/tui` | #1107 |
 | `packages/webrtc/src` | #1152 |
 
-## Active Upstream Open PRs (18)
+## Active Upstream Open PRs (16)
 
-### #1184: fix(app-core): 修复 OpenCode 工作区超过 100 条后旧会话和置顶项消失的问题
+### #1184: fix(acp): 修复 React Native 中 OpenCode 会话目录、续聊、历史状态与能力同步
 - Author: `@gcnyin` | Branch: `fix/opencode-mobile-catalog-pagination`
-- Touched files: `packages/app-core/src/lib/workspace-key.ts`, `packages/app-core/tests/opencode.test.ts`, `packages/client-core/src/acp-client.ts`, `packages/client-core/tests/acp-client.test.ts`
-
-### #1182: fix(app-core): 移除会话中的鲸鱼图标与正在思考状态栏
-- Author: `@dreamfarer-space` | Branch: `fix/remove-chat-thinking-banner`
-- Touched files: `packages/app-core/src/screens/chat-screen.tsx`, `packages/app-core/src/screens/chat/messages.tsx`
-
-### #1178: fix(server): add relay-only WebRTC switch
-- Author: `@luojiyin1987` | Branch: `fix/server-webrtc-relay-only`
-- Touched files: `apps/harmony/entry/src/main/ets/net/RelayTransport.ets`, `apps/harmony/entry/src/main/ets/services/AppRuntime.ets`, `apps/harmony/tests/webrtc-selection.test.ts`, `apps/server/.env.example`, `apps/server/README.md`, `apps/server/README.zh.md`, `apps/server/compose.yaml`, `apps/server/src/gateway.ts`, `apps/server/src/main.ts`, `apps/server/src/server.ts`, `apps/server/tests/server.test.ts`, `docs/plugin-integration.md`, `docs/server.md`, `packages/app-core/src/services/connection.ts`, `packages/app-core/tests/connection.test.ts`, _(+2 more)_
+- Touched files: `docs/acp-remote.md`, `docs/protocol.md`, `packages/app-core/src/lib/workspace-key.ts`, `packages/app-core/src/locales/de-DE.ts`, `packages/app-core/src/locales/en-US.ts`, `packages/app-core/src/locales/es-ES.ts`, `packages/app-core/src/locales/fr-FR.ts`, `packages/app-core/src/locales/ja-JP.ts`, `packages/app-core/src/locales/pt-BR.ts`, `packages/app-core/src/locales/ru-RU.ts`, `packages/app-core/src/locales/uk-UA.ts`, `packages/app-core/src/locales/zh-CN.ts`, `packages/app-core/src/locales/zh-TW.ts`, `packages/app-core/src/screens/chat-screen.tsx`, `packages/app-core/src/services/acp-backends.ts`, _(+22 more)_
 
 ### #1174: feat(app-core): 支持多Server配置和切换
 - Author: `@canghai666x` | Branch: `feat/multi-server-profiles`
@@ -120,24 +113,22 @@
 - Author: `@Yubiao-Li` | Branch: `feat/server-configurable-relay-upload-limit`
 - Touched files: `apps/server/.env.example`, `apps/server/README.md`, `apps/server/README.zh.md`, `apps/server/compose.yaml`, `apps/server/src/config.ts`, `apps/server/src/gateway.ts`, `apps/server/src/main.ts`, `apps/server/src/server.ts`, `apps/server/tests/server.test.ts`, `docs/design/plugin/functional-design.md`, `docs/protocol.md`, `packages/app-core/src/locales/de-DE.ts`, `packages/app-core/src/locales/en-US.ts`, `packages/app-core/src/locales/es-ES.ts`, `packages/app-core/src/locales/fr-FR.ts`, _(+42 more)_
 
-## Hot-Zone Source Files (138)
+## Hot-Zone Source Files (145)
 
 - `apps/android/app.json` (#1107)
 - `apps/android/package.json` (#1107)
 - `apps/harmony/AppScope/app.json5` (#1107)
-- `apps/harmony/entry/src/main/ets/net/RelayTransport.ets` (#1178)
 - `apps/harmony/entry/src/main/ets/net/ServerApi.ets` (#1107)
-- `apps/harmony/entry/src/main/ets/services/AppRuntime.ets` (#1178)
 - `apps/ios/app.json` (#1107)
 - `apps/ios/ios/DSHRemote.xcodeproj/project.pbxproj` (#1107)
 - `apps/ios/ios/DSHRemote/Info.plist` (#1107)
 - `apps/ios/package.json` (#1107)
-- `apps/server/.env.example` (#1178, #1009)
-- `apps/server/compose.yaml` (#1178, #1009)
+- `apps/server/.env.example` (#1009)
+- `apps/server/compose.yaml` (#1009)
 - `apps/server/src/config.ts` (#1009)
-- `apps/server/src/gateway.ts` (#1178, #1009)
-- `apps/server/src/main.ts` (#1178, #1009)
-- `apps/server/src/server.ts` (#1178, #1009)
+- `apps/server/src/gateway.ts` (#1009)
+- `apps/server/src/main.ts` (#1009)
+- `apps/server/src/server.ts` (#1009)
 - `cordis.patch.yml` (#1107)
 - `dsh-plugin.json` (#1107)
 - `package.json` (#1107)
@@ -148,19 +139,18 @@
 - `packages/app-core/src/lib/navigation.ts` (#1174)
 - `packages/app-core/src/lib/server-url.ts` (#1174)
 - `packages/app-core/src/lib/workspace-key.ts` (#1184)
-- `packages/app-core/src/locales/de-DE.ts` (#1174, #1147, #1009)
-- `packages/app-core/src/locales/en-US.ts` (#1174, #1147, #1009)
-- `packages/app-core/src/locales/es-ES.ts` (#1174, #1147, #1009)
-- `packages/app-core/src/locales/fr-FR.ts` (#1174, #1147, #1009)
-- `packages/app-core/src/locales/ja-JP.ts` (#1174, #1147, #1009)
-- `packages/app-core/src/locales/pt-BR.ts` (#1174, #1147, #1009)
-- `packages/app-core/src/locales/ru-RU.ts` (#1174, #1147, #1009)
-- `packages/app-core/src/locales/uk-UA.ts` (#1174, #1147, #1009)
-- `packages/app-core/src/locales/zh-CN.ts` (#1174, #1147, #1009)
-- `packages/app-core/src/locales/zh-TW.ts` (#1174, #1147, #1009)
+- `packages/app-core/src/locales/de-DE.ts` (#1184, #1174, #1147, #1009)
+- `packages/app-core/src/locales/en-US.ts` (#1184, #1174, #1147, #1009)
+- `packages/app-core/src/locales/es-ES.ts` (#1184, #1174, #1147, #1009)
+- `packages/app-core/src/locales/fr-FR.ts` (#1184, #1174, #1147, #1009)
+- `packages/app-core/src/locales/ja-JP.ts` (#1184, #1174, #1147, #1009)
+- `packages/app-core/src/locales/pt-BR.ts` (#1184, #1174, #1147, #1009)
+- `packages/app-core/src/locales/ru-RU.ts` (#1184, #1174, #1147, #1009)
+- `packages/app-core/src/locales/uk-UA.ts` (#1184, #1174, #1147, #1009)
+- `packages/app-core/src/locales/zh-CN.ts` (#1184, #1174, #1147, #1009)
+- `packages/app-core/src/locales/zh-TW.ts` (#1184, #1174, #1147, #1009)
 - `packages/app-core/src/screens/chat-files.ts` (#1009)
-- `packages/app-core/src/screens/chat-screen.tsx` (#1182, #1174, #1009)
-- `packages/app-core/src/screens/chat/messages.tsx` (#1182)
+- `packages/app-core/src/screens/chat-screen.tsx` (#1184, #1174, #1009)
 - `packages/app-core/src/screens/chat/use-chat-attachments.ts` (#1009)
 - `packages/app-core/src/screens/home-actions-menu.tsx` (#1174)
 - `packages/app-core/src/screens/host-sessions-drawer.tsx` (#1174, #1120)
@@ -177,22 +167,28 @@
 - `packages/app-core/src/screens/setup-screens.tsx` (#1174)
 - `packages/app-core/src/screens/workspace-file-viewer.tsx` (#1147, #1009)
 - `packages/app-core/src/screens/workspace-files-panel.tsx` (#1009)
+- `packages/app-core/src/services/acp-backends.ts` (#1184)
 - `packages/app-core/src/services/browse-memory.ts` (#1174)
 - `packages/app-core/src/services/codex.ts` (#1126)
-- `packages/app-core/src/services/connection.ts` (#1178, #1009)
+- `packages/app-core/src/services/connection.ts` (#1184, #1009)
+- `packages/app-core/src/services/cursor.ts` (#1184)
 - `packages/app-core/src/services/device-directory.ts` (#1171)
 - `packages/app-core/src/services/html-preview.ts` (#1147)
 - `packages/app-core/src/services/inbound-share-apply.ts` (#1009)
+- `packages/app-core/src/services/remote-runtime.ts` (#1184)
 - `packages/app-core/src/services/server-session-manager.ts` (#1174)
 - `packages/app-core/src/services/storage.ts` (#1174)
 - `packages/app-core/src/services/workspace-file-preview.ts` (#1147)
 - `packages/app-core/src/state/account-actions.ts` (#1174, #1171)
 - `packages/app-core/src/state/account-effects.ts` (#1171)
-- `packages/app-core/src/state/connection-actions.ts` (#1171)
-- `packages/app-core/src/state/session-runtime.ts` (#1171)
-- `packages/app-core/src/state/store-state.ts` (#1174)
-- `packages/app-core/src/state/store.ts` (#1174, #1171)
-- `packages/app-core/src/state/workspace-actions.ts` (#1171)
+- `packages/app-core/src/state/acp-reconcile.ts` (#1184)
+- `packages/app-core/src/state/connection-actions.ts` (#1184, #1171)
+- `packages/app-core/src/state/event-reducer.ts` (#1184)
+- `packages/app-core/src/state/session-actions.ts` (#1184)
+- `packages/app-core/src/state/session-runtime.ts` (#1184, #1171)
+- `packages/app-core/src/state/store-state.ts` (#1184, #1174)
+- `packages/app-core/src/state/store.ts` (#1184, #1174, #1171)
+- `packages/app-core/src/state/workspace-actions.ts` (#1184, #1171)
 - `packages/app-core/src/types.ts` (#1174)
 - `packages/client-core/src/acp-client.ts` (#1184)
 - `packages/client-core/src/codex-client.ts` (#1126)
@@ -203,6 +199,10 @@
 - `packages/plugin/cordis.patch.yml` (#1107)
 - `packages/plugin/dsh-plugin.json` (#1107)
 - `packages/plugin/package.json` (#1107)
+- `packages/plugin/src/acp/adapters/cursor-process.ts` (#1184)
+- `packages/plugin/src/acp/adapters/opencode-process.ts` (#1184)
+- `packages/plugin/src/acp/gateway.ts` (#1184)
+- `packages/plugin/src/acp/history-events.ts` (#1184)
 - `packages/plugin/src/client-capabilities.ts` (#1009)
 - `packages/plugin/src/client-control.ts` (#1114, #1107)
 - `packages/plugin/src/client-locale.ts` (#1114, #1107)
@@ -243,8 +243,8 @@
 - `packages/plugin/src/remote-rpc-plugins.ts` (#1169)
 - `packages/plugin/src/remote-typert-gateway.ts` (#1009)
 - `packages/plugin/src/remote-upload-client.ts` (#1009)
-- `packages/plugin/src/server-connection.ts` (#1178, #1152, #1148, #1009)
-- `packages/plugin/src/service.ts` (#1151, #1009)
+- `packages/plugin/src/server-connection.ts` (#1152, #1148, #1009)
+- `packages/plugin/src/service.ts` (#1184, #1151, #1009)
 - `packages/plugin/src/status-stream.ts` (#1114)
 - `packages/plugin/src/typert-gateway-switch.ts` (#1107)
 - `packages/plugin/src/types.ts` (#1152, #1009)
@@ -267,10 +267,9 @@
 - #1187: [Bug]: RN 刷新 OpenCode 目录后，未发过消息的空会话以时间戳标题出现在列表和搜索中 [area: plugins, area: ui, bug, platform: android, platform: ios]
 - #1186: [Bug]: OpenCode v2 仅支持 stdio 时 Host 仍声明可归档，RN 确认后必然失败 [area: host, area: plugins, area: ui, bug, compatibility, platform: android, platform: ios]
 - #1185: [Bug]: OpenCode 中断后的部分回复在 RN 重新加载历史时被标为已完成 [area: host, area: plugins, area: ui, bug, compatibility, platform: android, platform: ios]
-- #1183: [Bug]: React Native 的 OpenCode 工作区只显示前 100 条会话，刷新后较早的置顶会话也会消失 [bug]
+- #1183: [Bug]: React Native 的 OpenCode 工作区只显示前 100 条会话，刷新后较早的置顶会话也会消失 [area: plugins, area: ui, bug, platform: android, platform: ios]
 - #1181: [Bug/噪声] 客户端在 loopback / macOS 桌面页面上仍会请求 /__remote/lan-status 并产生 404 [area: host, area: plugins, bug, platform: web]
 - #1180: [确认] 远程会话审批被第三方镜像客户端已答后，原生审批 UI 是否仍会保留/二次弹卡？ [area: host, area: plugins, area: ui, compatibility, question]
-- #1179: gw03.r2049.cn 缺少 AAAA 记录：IPv6 可达环境下 Relay 仍回退 IPv4 网关 [area: connection, area: server, bug, status: upstream]
 - #1177: [Feature]: 进行中的目标增加暂停恢复功能 [area: ui, enhancement, platform: android, platform: ios]
 - #1176: [Feature]: 希望添加类型dsh-go页面的原生插件使用 [area: host, area: plugins, area: ui, enhancement, platform: android, platform: ios]
 - #1175: [Bug]: DSH_SERVER_P2P_ENABLED=0 仍通告 transport.lan / transport.p2p 并允许 WebRTC 直连 [area: connection, area: server, bug, documentation]
@@ -291,5 +290,6 @@
 - #1123: [Feature]: 公司受限网络下 relay 分配 100% 命中不可达节点（*.r2049.cn 被防火墙拦截），希望支持多中继候选或中继偏好 [area: connection, area: host, area: server, compatibility, enhancement]
 - #1108: [Bug]: "system/message" carries non-JSON-serializable data on DSH 0.3.0-rc.4 [area: host, bug, compatibility]
 - #1100: [Bug] Self-hosted Server: Host remains MEMBERSHIP_REQUIRED after device removal and re-login [area: connection, area: server, bug]
+- #1084: [Bug]: Desktop Remote mode still freezes after #1079: endpoint is not allowed and UI unresponsive over TURN, P2P and pure Relay
 - #119: DS Harness Remote 内测群招募 / Beta Testing Group [announcement]
 - #20: iOS 版本内测招募 / iOS Beta Testing [announcement, platform: ios]
