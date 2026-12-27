@@ -23,41 +23,25 @@
 | `packages/app-core/src/app` | #1174 |
 | `packages/app-core/src/lib` | #1174 |
 | `packages/app-core/src/locales` | #1196, #1174 |
-| `packages/app-core/src/screens` | #1243, #1242, #1196, #1174 |
+| `packages/app-core/src/screens` | #1196, #1174 |
 | `packages/app-core/src/services` | #1174, #1171 |
 | `packages/app-core/src/state` | #1174, #1171 |
-| `packages/client-core/src` | #1236 |
-| `packages/plugin/src` | #1237, #1236, #1235, #1221, #1152, #1151, #1114 |
-| `packages/plugin/src/acp` | #1236, #1208 |
-| `packages/plugin/src/client` | #1237, #1235, #1221, #1114 |
-| `packages/plugin/src/codex` | #1236, #1235, #1151 |
-| `packages/plugin/src/hive` | #1151 |
-| `packages/plugin/src/rpc-router` | #1235 |
-| `packages/protocol` | #1235 |
-| `packages/protocol/src` | #1235 |
+| `packages/plugin/src` | #1237, #1221, #1152, #1151, #1114 |
+| `packages/plugin/src/acp` | #1208 |
+| `packages/plugin/src/client` | #1237, #1221, #1114 |
+| `packages/plugin/src/codex` | #1151 |
+| `packages/plugin/src/hive` | #1254, #1151 |
 | `packages/webrtc/src` | #1152 |
 
-## Active Upstream Open PRs (13)
+## Active Upstream Open PRs (10)
 
-### #1243: fix(app-core): 修复右滑手势被拒绝后会话抽屉无法点击的问题
-- Author: `@canghai666x` | Branch: `fix/ios-drawer-reject`
-- Touched files: `packages/app-core/src/screens/chat-screen.tsx`
-
-### #1242: fix(app-core): 对齐 iPhone 和 iPad 聊天输入框的占位文字
-- Author: `@canghai666x` | Branch: `fix/ios-composer-placeholder`
-- Touched files: `packages/app-core/src/screens/chat/styles.ts`
+### #1254: fix(plugin): accept structured members[] when opening Hive rooms
+- Author: `@gongfpp` | Branch: `fix/1233-hive-members`
+- Touched files: `docs/protocol.md`, `packages/plugin/src/hive/host.ts`, `packages/plugin/src/hive/room.ts`, `packages/plugin/tests/hive.test.ts`
 
 ### #1237: fix(remote): handle hosts page navigation and clarify local host status
 - Author: `@0047ol` | Branch: `fix/workbench-hosts-1231`
 - Touched files: `apps/server/src/hosts-navigation.ts`, `apps/server/src/server.ts`, `apps/server/tests/hosts-navigation.test.ts`, `apps/server/web/src/main.tsx`, `packages/plugin/src/client-locale.ts`, `packages/plugin/src/client/workspaces.ts`
-
-### #1236: fix(plugin): 修复 Codex 与 ACP 工作区和会话拖动排序
-- Author: `@liguobao` | Branch: `fix/desktop-workspace-session-order`
-- Touched files: `docs/acp-remote.md`, `docs/codex-remote.md`, `packages/client-core/src/acp-client.ts`, `packages/client-core/tests/acp-client.test.ts`, `packages/plugin/src/acp/gateway.ts`, `packages/plugin/src/acp/virtual-harness.ts`, `packages/plugin/src/acp/virtual-prompt-commands.ts`, `packages/plugin/src/acp/virtual-rpc-router.ts`, `packages/plugin/src/acp/virtual-workspace-sessions.ts`, `packages/plugin/src/acp/workspace-store.ts`, `packages/plugin/src/client-capabilities.ts`, `packages/plugin/src/client-runtime-contract.ts`, `packages/plugin/src/client-runtime.ts`, `packages/plugin/src/codex/virtual-catalog.ts`, `packages/plugin/src/codex/virtual-harness.ts`, _(+7 more)_
-
-### #1235: feat(plugin): 扩展桌面 Codex 指令菜单并同步本地界面语言
-- Author: `@liguobao` | Branch: `feat/desktop-codex-commands`
-- Touched files: `docs/codex-remote.md`, `docs/protocol.md`, `packages/plugin/src/client-capabilities.ts`, `packages/plugin/src/client-control.ts`, `packages/plugin/src/client-runtime-contract.ts`, `packages/plugin/src/client-runtime.ts`, `packages/plugin/src/client.ts`, `packages/plugin/src/client/codex-command-locale.ts`, `packages/plugin/src/codex/command-locale.ts`, `packages/plugin/src/codex/method-policy.ts`, `packages/plugin/src/codex/rpc-handlers.ts`, `packages/plugin/src/codex/virtual-commands.ts`, `packages/plugin/src/codex/virtual-contract.ts`, `packages/plugin/src/codex/virtual-harness.ts`, `packages/plugin/src/codex/virtual-live.ts`, _(+10 more)_
 
 ### #1221: feat(plugin): aggregate remote sessions with review fixes
 - Author: `@Railhz` | Branch: `feat/session-aggregation`
@@ -69,7 +53,7 @@
 
 ### #1196: feat(app-core): 重构会话导航页布局与底部新建/搜索悬浮栏
 - Author: `@dreamfarer-space` | Branch: `feat/redesign-session-nav-drawer`
-- Touched files: `packages/app-core/src/locales/de-DE.ts`, `packages/app-core/src/locales/en-US.ts`, `packages/app-core/src/locales/es-ES.ts`, `packages/app-core/src/locales/fr-FR.ts`, `packages/app-core/src/locales/ja-JP.ts`, `packages/app-core/src/locales/pt-BR.ts`, `packages/app-core/src/locales/ru-RU.ts`, `packages/app-core/src/locales/uk-UA.ts`, `packages/app-core/src/locales/zh-CN.ts`, `packages/app-core/src/locales/zh-TW.ts`, `packages/app-core/src/screens/attention-inbox/attention-inbox-pill.tsx`, `packages/app-core/src/screens/chat-screen.tsx`, `packages/app-core/src/screens/chat/composer.tsx`, `packages/app-core/src/screens/chat/messages.tsx`, `packages/app-core/src/screens/chat/new-session-chrome.tsx`, _(+16 more)_
+- Touched files: `packages/app-core/src/locales/de-DE.ts`, `packages/app-core/src/locales/en-US.ts`, `packages/app-core/src/locales/es-ES.ts`, `packages/app-core/src/locales/fr-FR.ts`, `packages/app-core/src/locales/ja-JP.ts`, `packages/app-core/src/locales/pt-BR.ts`, `packages/app-core/src/locales/ru-RU.ts`, `packages/app-core/src/locales/uk-UA.ts`, `packages/app-core/src/locales/zh-CN.ts`, `packages/app-core/src/locales/zh-TW.ts`, `packages/app-core/src/screens/attention-inbox/attention-inbox-pill.tsx`, `packages/app-core/src/screens/chat-screen.tsx`, `packages/app-core/src/screens/chat/messages.tsx`, `packages/app-core/src/screens/chat/new-session-chrome.tsx`, `packages/app-core/src/screens/chat/styles.ts`, _(+14 more)_
 
 ### #1174: feat(app-core): 支持多Server配置和切换
 - Author: `@canghai666x` | Branch: `feat/multi-server-profiles`
@@ -91,7 +75,7 @@
 - Author: `@zzalancelot` | Branch: `codex/sidebar-back-keep-connection`
 - Touched files: `docs/design/plugin/functional-design.md`, `packages/plugin/src/client-control.ts`, `packages/plugin/src/client-locale.ts`, `packages/plugin/src/client-runtime.ts`, `packages/plugin/src/client.ts`, `packages/plugin/src/client/footer-lane.ts`, `packages/plugin/src/client/header.ts`, `packages/plugin/src/client/shell.ts`, `packages/plugin/src/client/types.ts`, `packages/plugin/src/client/workspaces.ts`, `packages/plugin/src/status-stream.ts`, `packages/plugin/tests/client-connection-pool.test.ts`, `packages/plugin/tests/footer-lane.test.ts`, `packages/plugin/tests/status-stream.test.ts`, `packages/plugin/tests/workspace-selection-resume.test.ts`
 
-## Hot-Zone Source Files (111)
+## Hot-Zone Source Files (90)
 
 - `apps/server/src/hosts-navigation.ts` (#1237)
 - `apps/server/src/server.ts` (#1237)
@@ -112,12 +96,11 @@
 - `packages/app-core/src/locales/zh-CN.ts` (#1196, #1174)
 - `packages/app-core/src/locales/zh-TW.ts` (#1196, #1174)
 - `packages/app-core/src/screens/attention-inbox/attention-inbox-pill.tsx` (#1196)
-- `packages/app-core/src/screens/chat-screen.tsx` (#1243, #1196, #1174)
-- `packages/app-core/src/screens/chat/composer.tsx` (#1196)
+- `packages/app-core/src/screens/chat-screen.tsx` (#1196, #1174)
 - `packages/app-core/src/screens/chat/messages.tsx` (#1196)
 - `packages/app-core/src/screens/chat/new-session-chrome.tsx` (#1196)
-- `packages/app-core/src/screens/chat/styles.ts` (#1242, #1196)
-- `packages/app-core/src/screens/home-actions-menu.tsx` (#1196, #1174)
+- `packages/app-core/src/screens/chat/styles.ts` (#1196)
+- `packages/app-core/src/screens/home-actions-menu.tsx` (#1174)
 - `packages/app-core/src/screens/host-sessions-drawer.tsx` (#1196, #1174)
 - `packages/app-core/src/screens/host-sessions-drawer/drawer-chrome.tsx` (#1196, #1174)
 - `packages/app-core/src/screens/host-sessions-drawer/drawer-modals.tsx` (#1196, #1174)
@@ -145,42 +128,25 @@
 - `packages/app-core/src/state/store.ts` (#1174, #1171)
 - `packages/app-core/src/state/workspace-actions.ts` (#1171)
 - `packages/app-core/src/types.ts` (#1174)
-- `packages/client-core/src/acp-client.ts` (#1236)
 - `packages/plugin/src/acp/adapters/cursor-process.ts` (#1208)
 - `packages/plugin/src/acp/adapters/isolated-process.ts` (#1208)
 - `packages/plugin/src/acp/cursor-workspaces.ts` (#1208)
-- `packages/plugin/src/acp/gateway.ts` (#1236, #1208)
-- `packages/plugin/src/acp/virtual-harness.ts` (#1236)
-- `packages/plugin/src/acp/virtual-prompt-commands.ts` (#1236)
-- `packages/plugin/src/acp/virtual-rpc-router.ts` (#1236)
-- `packages/plugin/src/acp/virtual-workspace-sessions.ts` (#1236)
-- `packages/plugin/src/acp/workspace-store.ts` (#1236)
-- `packages/plugin/src/client-capabilities.ts` (#1236, #1235)
-- `packages/plugin/src/client-control.ts` (#1235, #1221, #1114)
+- `packages/plugin/src/acp/gateway.ts` (#1208)
+- `packages/plugin/src/client-control.ts` (#1221, #1114)
 - `packages/plugin/src/client-locale.ts` (#1237, #1221, #1114)
-- `packages/plugin/src/client-runtime-contract.ts` (#1236, #1235)
-- `packages/plugin/src/client-runtime.ts` (#1236, #1235, #1221, #1114)
-- `packages/plugin/src/client.ts` (#1235, #1221, #1114)
-- `packages/plugin/src/client/codex-command-locale.ts` (#1235)
+- `packages/plugin/src/client-runtime.ts` (#1221, #1114)
+- `packages/plugin/src/client.ts` (#1221, #1114)
 - `packages/plugin/src/client/federated-session-section.ts` (#1221)
 - `packages/plugin/src/client/footer-lane.ts` (#1114)
 - `packages/plugin/src/client/header.ts` (#1114)
 - `packages/plugin/src/client/shell.ts` (#1221, #1114)
 - `packages/plugin/src/client/types.ts` (#1221, #1114)
 - `packages/plugin/src/client/workspaces.ts` (#1237, #1221, #1114)
-- `packages/plugin/src/codex/command-locale.ts` (#1235)
 - `packages/plugin/src/codex/desktop-activity.ts` (#1151)
 - `packages/plugin/src/codex/domain.ts` (#1151)
 - `packages/plugin/src/codex/history-reader.ts` (#1151)
-- `packages/plugin/src/codex/method-policy.ts` (#1235)
 - `packages/plugin/src/codex/peer-bridge.ts` (#1151)
-- `packages/plugin/src/codex/rpc-handlers.ts` (#1235, #1151)
-- `packages/plugin/src/codex/virtual-catalog.ts` (#1236)
-- `packages/plugin/src/codex/virtual-commands.ts` (#1235)
-- `packages/plugin/src/codex/virtual-contract.ts` (#1235)
-- `packages/plugin/src/codex/virtual-harness.ts` (#1236, #1235)
-- `packages/plugin/src/codex/virtual-live.ts` (#1235)
-- `packages/plugin/src/codex/virtual-order.ts` (#1236)
+- `packages/plugin/src/codex/rpc-handlers.ts` (#1151)
 - `packages/plugin/src/codex/visible-drafts.ts` (#1151)
 - `packages/plugin/src/config.ts` (#1221)
 - `packages/plugin/src/connection-controller.ts` (#1152)
@@ -191,22 +157,20 @@
 - `packages/plugin/src/hive/codex-submissions.ts` (#1151)
 - `packages/plugin/src/hive/feed.ts` (#1151)
 - `packages/plugin/src/hive/history.ts` (#1151)
-- `packages/plugin/src/hive/host.ts` (#1151)
+- `packages/plugin/src/hive/host.ts` (#1254, #1151)
 - `packages/plugin/src/hive/not-live.ts` (#1151)
+- `packages/plugin/src/hive/room.ts` (#1254)
 - `packages/plugin/src/relay-session-queue.ts` (#1152)
-- `packages/plugin/src/rpc-router/types.ts` (#1235)
 - `packages/plugin/src/server-connection.ts` (#1152)
-- `packages/plugin/src/service.ts` (#1235, #1151)
+- `packages/plugin/src/service.ts` (#1151)
 - `packages/plugin/src/status-stream.ts` (#1114)
 - `packages/plugin/src/typert-gateway-switch.ts` (#1221)
 - `packages/plugin/src/types.ts` (#1152)
-- `packages/plugin/src/virtual-order.ts` (#1236)
-- `packages/protocol/fixtures/protocol/v1/negotiation/capabilities.json` (#1235)
-- `packages/protocol/src/index.ts` (#1235)
 - `packages/webrtc/src/serial-send.ts` (#1152)
 
 ## Recent Open Upstream Issues (Top 30)
 
+- #1246: [Bug]: DSH 0.3.0-rc.4 下 Remote Web 打开工作区文件失败：workspaceFiles/readBytes 仍发送 range，Host 要求 options [area: host, bug, compatibility, platform: web, status: needs-info]
 - #1241: [Bug]: [Android][OPPO] 亮屏切后台约 5 秒被 Hans 冻结进程，LAN WebRTC 约 18 秒后断开（0.6.13，前台服务已运行，Relay 对照存活） [area: connection, area: host, bug, compatibility, platform: android, status: upstream]
 - #1233: [Bug]: DSH Go 手机端建群发送 members[]，主机只接受 agents，返回 room-open.agents/invalid_type [area: host, area: plugins, bug, compatibility, platform: android, status: upstream]
 - #1231: [Bug]: 本地 Web 工作台点击「管理设备」显示 AUTH_INVALID，单主机空状态易误解 [area: host, area: server, area: ui, bug, platform: web]
@@ -234,6 +198,5 @@
 - #1108: [Bug]: "system/message" carries non-JSON-serializable data on DSH 0.3.0-rc.4 [area: host, bug, compatibility]
 - #1100: [Bug] Self-hosted Server: Host remains MEMBERSHIP_REQUIRED after device removal and re-login [area: connection, area: server, bug]
 - #1084: [Bug]: Desktop Remote mode still freezes after #1079: endpoint is not allowed and UI unresponsive over TURN, P2P and pure Relay
-- #1008: [Feature]: 移动端显示 DeepSeek 官方账户余额 [area: host, area: ui, enhancement, platform: android, platform: ios]
 - #119: DS Harness Remote 内测群招募 / Beta Testing Group [announcement]
 - #20: iOS 版本内测招募 / iOS Beta Testing [announcement, platform: ios]
