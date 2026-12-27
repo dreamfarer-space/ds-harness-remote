@@ -16,32 +16,44 @@
 
 | Directory / Area | Open Upstream PRs |
 | --- | --- |
-| `apps/server` | #1205 |
-| `package.json` | #1205 |
 | `packages/app-core` | #1174 |
 | `packages/app-core/src` | #1174 |
 | `packages/app-core/src/app` | #1174 |
-| `packages/app-core/src/lib` | #1174 |
+| `packages/app-core/src/lib` | #1220, #1174 |
 | `packages/app-core/src/locales` | #1196, #1174 |
-| `packages/app-core/src/screens` | #1196, #1174, #1120 |
-| `packages/app-core/src/services` | #1205, #1174, #1171 |
-| `packages/app-core/src/state` | #1206, #1174, #1171 |
-| `packages/plugin` | #1205 |
-| `packages/plugin/src` | #1152, #1151, #1114 |
-| `packages/plugin/src/client` | #1114 |
+| `packages/app-core/src/screens` | #1220, #1196, #1174, #1120 |
+| `packages/app-core/src/services` | #1209, #1174, #1171 |
+| `packages/app-core/src/state` | #1209, #1174, #1171 |
+| `packages/client-core/src` | #1209 |
+| `packages/plugin/src` | #1221, #1214, #1152, #1151, #1114 |
+| `packages/plugin/src/acp` | #1208 |
+| `packages/plugin/src/client` | #1221, #1114 |
 | `packages/plugin/src/codex` | #1151 |
 | `packages/plugin/src/hive` | #1151 |
 | `packages/webrtc/src` | #1152 |
+| `scripts/check-repository-contracts.mjs` | #1214 |
 
-## Active Upstream Open PRs (9)
+## Active Upstream Open PRs (12)
 
-### #1206: fix(mobile): refresh Codex goal state when returning to a conversation
-- Author: `@liguobao` | Branch: `codex/fix-mobile-goal-sync`
-- Touched files: `packages/app-core/src/state/codex-reconcile.ts`, `packages/app-core/src/state/connection-actions.ts`, `packages/app-core/tests/codex-turn-completion-recovery.test.ts`
+### #1221: feat(plugin): aggregate remote sessions with review fixes
+- Author: `@Railhz` | Branch: `feat/session-aggregation`
+- Touched files: `README.md`, `docs/CHANGELOG.md`, `docs/session-aggregation.md`, `docs/session-aggregation.zh.md`, `packages/plugin/README.md`, `packages/plugin/src/client-control.ts`, `packages/plugin/src/client-locale.ts`, `packages/plugin/src/client-runtime.ts`, `packages/plugin/src/client.ts`, `packages/plugin/src/client/federated-session-section.ts`, `packages/plugin/src/client/shell.ts`, `packages/plugin/src/client/types.ts`, `packages/plugin/src/client/workspaces.ts`, `packages/plugin/src/config.ts`, `packages/plugin/src/control-runtime.ts`, _(+7 more)_
 
-### #1205: fix: bound mobile HTTP reads and expedite confirmed network recovery
-- Author: `@liguobao` | Draft: yes | Branch: `codex/release-readiness-review`
-- Touched files: `apps/server/package.json`, `docs/network.md`, `package.json`, `packages/app-core/src/services/api.ts`, `packages/app-core/src/services/connection-recovery.ts`, `packages/app-core/tests/api.test.ts`, `packages/app-core/tests/connection-recovery.test.ts`, `packages/plugin/package.json`
+### #1220: fix(app-core): 修复 Android 抽屉新建会话后首次点击发送无反应
+- Author: `@gcnyin` | Branch: `fix/app-core-chat-slide-hit-test`
+- Touched files: `packages/app-core/src/lib/gesture-swipe-rules.ts`, `packages/app-core/src/screens/chat-screen.tsx`, `packages/app-core/tests/drawer-swipe-gesture.test.ts`
+
+### #1214: fix(plugin): detect Windows Hyper-V external uplinks via gateway routes (#1165)
+- Author: `@luojiyin1987` | Branch: `fix/hyperv-gateway-route-1165`
+- Touched files: `packages/plugin/src/werift-rtc.ts`, `packages/plugin/src/windows-gateway-routes.ts`, `packages/plugin/tests/werift-rtc.test.ts`, `scripts/check-repository-contracts.mjs`
+
+### #1209: fix(app-core): 合并迟到历史与实时回复，隔离会话恢复和 ACP 分页Fix/session ledger reconciliation
+- Author: `@canghai666x` | Branch: `fix/session-ledger-reconciliation`
+- Touched files: `packages/app-core/src/services/cursor.ts`, `packages/app-core/src/state/acp-reconcile.ts`, `packages/app-core/src/state/codex-reconcile.ts`, `packages/app-core/src/state/connection-actions.ts`, `packages/app-core/src/state/message-helpers.ts`, `packages/app-core/src/state/session-actions.ts`, `packages/app-core/src/state/session-event-actions.ts`, `packages/app-core/src/state/session-ledger.ts`, `packages/app-core/src/state/session-runtime.ts`, `packages/app-core/tests/codex-turn-completion-recovery.test.ts`, `packages/app-core/tests/handoff.test.ts`, `packages/app-core/tests/opencode.test.ts`, `packages/app-core/tests/pinned-sessions-reconnect.test.ts`, `packages/app-core/tests/session-ledger.test.ts`, `packages/app-core/tests/session-recovery.test.ts`, _(+2 more)_
+
+### #1208: fix(plugin): discover Cursor desktop workspaces
+- Author: `@zzalancelot` | Draft: yes | Branch: `codex/fix-cursor-workspace-discovery`
+- Touched files: `docs/acp-remote.md`, `packages/plugin/src/acp/adapters/cursor-process.ts`, `packages/plugin/src/acp/adapters/isolated-process.ts`, `packages/plugin/src/acp/cursor-workspaces.ts`, `packages/plugin/src/acp/gateway.ts`, `packages/plugin/tests/acp-gateway.test.ts`, `packages/plugin/tests/cursor-workspaces.test.ts`
 
 ### #1196: feat(app-core): 重构会话导航页布局与底部新建/搜索悬浮栏
 - Author: `@dreamfarer-space` | Branch: `feat/redesign-session-nav-drawer`
@@ -71,13 +83,12 @@
 - Author: `@zzalancelot` | Branch: `codex/sidebar-back-keep-connection`
 - Touched files: `docs/design/plugin/functional-design.md`, `packages/plugin/src/client-control.ts`, `packages/plugin/src/client-locale.ts`, `packages/plugin/src/client-runtime.ts`, `packages/plugin/src/client.ts`, `packages/plugin/src/client/footer-lane.ts`, `packages/plugin/src/client/header.ts`, `packages/plugin/src/client/shell.ts`, `packages/plugin/src/client/types.ts`, `packages/plugin/src/client/workspaces.ts`, `packages/plugin/src/status-stream.ts`, `packages/plugin/tests/client-connection-pool.test.ts`, `packages/plugin/tests/footer-lane.test.ts`, `packages/plugin/tests/status-stream.test.ts`, `packages/plugin/tests/workspace-selection-resume.test.ts`
 
-## Hot-Zone Source Files (80)
+## Hot-Zone Source Files (95)
 
-- `apps/server/package.json` (#1205)
-- `package.json` (#1205)
 - `packages/app-core/App.tsx` (#1174)
 - `packages/app-core/src/app/root-overlays.tsx` (#1174)
 - `packages/app-core/src/app/route-screen-renderer.tsx` (#1174)
+- `packages/app-core/src/lib/gesture-swipe-rules.ts` (#1220)
 - `packages/app-core/src/lib/navigation.ts` (#1174)
 - `packages/app-core/src/lib/server-url.ts` (#1174)
 - `packages/app-core/src/locales/de-DE.ts` (#1196, #1174)
@@ -91,7 +102,7 @@
 - `packages/app-core/src/locales/zh-CN.ts` (#1196, #1174)
 - `packages/app-core/src/locales/zh-TW.ts` (#1196, #1174)
 - `packages/app-core/src/screens/attention-inbox/attention-inbox-pill.tsx` (#1196)
-- `packages/app-core/src/screens/chat-screen.tsx` (#1196, #1174)
+- `packages/app-core/src/screens/chat-screen.tsx` (#1220, #1196, #1174)
 - `packages/app-core/src/screens/home-actions-menu.tsx` (#1174)
 - `packages/app-core/src/screens/host-sessions-drawer.tsx` (#1196, #1174, #1120)
 - `packages/app-core/src/screens/host-sessions-drawer/drawer-chrome.tsx` (#1196, #1174)
@@ -108,38 +119,50 @@
 - `packages/app-core/src/screens/server-profiles-sheet.tsx` (#1174)
 - `packages/app-core/src/screens/settings-screen.tsx` (#1174)
 - `packages/app-core/src/screens/setup-screens.tsx` (#1174)
-- `packages/app-core/src/services/api.ts` (#1205)
 - `packages/app-core/src/services/browse-memory.ts` (#1174)
-- `packages/app-core/src/services/connection-recovery.ts` (#1205)
+- `packages/app-core/src/services/cursor.ts` (#1209)
 - `packages/app-core/src/services/device-directory.ts` (#1171)
 - `packages/app-core/src/services/server-session-manager.ts` (#1174)
 - `packages/app-core/src/services/storage.ts` (#1174, #1171)
 - `packages/app-core/src/state/account-actions.ts` (#1174, #1171)
 - `packages/app-core/src/state/account-effects.ts` (#1171)
-- `packages/app-core/src/state/codex-reconcile.ts` (#1206)
-- `packages/app-core/src/state/connection-actions.ts` (#1206, #1171)
-- `packages/app-core/src/state/session-runtime.ts` (#1171)
+- `packages/app-core/src/state/acp-reconcile.ts` (#1209)
+- `packages/app-core/src/state/codex-reconcile.ts` (#1209)
+- `packages/app-core/src/state/connection-actions.ts` (#1209, #1171)
+- `packages/app-core/src/state/message-helpers.ts` (#1209)
+- `packages/app-core/src/state/session-actions.ts` (#1209)
+- `packages/app-core/src/state/session-event-actions.ts` (#1209)
+- `packages/app-core/src/state/session-ledger.ts` (#1209)
+- `packages/app-core/src/state/session-runtime.ts` (#1209, #1171)
 - `packages/app-core/src/state/store-state.ts` (#1174)
 - `packages/app-core/src/state/store.ts` (#1174, #1171)
 - `packages/app-core/src/state/workspace-actions.ts` (#1171)
 - `packages/app-core/src/types.ts` (#1174)
-- `packages/plugin/package.json` (#1205)
-- `packages/plugin/src/client-control.ts` (#1114)
-- `packages/plugin/src/client-locale.ts` (#1114)
-- `packages/plugin/src/client-runtime.ts` (#1114)
-- `packages/plugin/src/client.ts` (#1114)
+- `packages/client-core/src/harness-alpha-client.ts` (#1209)
+- `packages/plugin/src/acp/adapters/cursor-process.ts` (#1208)
+- `packages/plugin/src/acp/adapters/isolated-process.ts` (#1208)
+- `packages/plugin/src/acp/cursor-workspaces.ts` (#1208)
+- `packages/plugin/src/acp/gateway.ts` (#1208)
+- `packages/plugin/src/client-control.ts` (#1221, #1114)
+- `packages/plugin/src/client-locale.ts` (#1221, #1114)
+- `packages/plugin/src/client-runtime.ts` (#1221, #1114)
+- `packages/plugin/src/client.ts` (#1221, #1114)
+- `packages/plugin/src/client/federated-session-section.ts` (#1221)
 - `packages/plugin/src/client/footer-lane.ts` (#1114)
 - `packages/plugin/src/client/header.ts` (#1114)
-- `packages/plugin/src/client/shell.ts` (#1114)
-- `packages/plugin/src/client/types.ts` (#1114)
-- `packages/plugin/src/client/workspaces.ts` (#1114)
+- `packages/plugin/src/client/shell.ts` (#1221, #1114)
+- `packages/plugin/src/client/types.ts` (#1221, #1114)
+- `packages/plugin/src/client/workspaces.ts` (#1221, #1114)
 - `packages/plugin/src/codex/desktop-activity.ts` (#1151)
 - `packages/plugin/src/codex/domain.ts` (#1151)
 - `packages/plugin/src/codex/history-reader.ts` (#1151)
 - `packages/plugin/src/codex/peer-bridge.ts` (#1151)
 - `packages/plugin/src/codex/rpc-handlers.ts` (#1151)
 - `packages/plugin/src/codex/visible-drafts.ts` (#1151)
+- `packages/plugin/src/config.ts` (#1221)
 - `packages/plugin/src/connection-controller.ts` (#1152)
+- `packages/plugin/src/control-runtime.ts` (#1221)
+- `packages/plugin/src/federated-sessions.ts` (#1221)
 - `packages/plugin/src/harness-remote-bridge.ts` (#1151)
 - `packages/plugin/src/hive/codex-observers.ts` (#1151)
 - `packages/plugin/src/hive/codex-submissions.ts` (#1151)
@@ -151,8 +174,12 @@
 - `packages/plugin/src/server-connection.ts` (#1152)
 - `packages/plugin/src/service.ts` (#1151)
 - `packages/plugin/src/status-stream.ts` (#1114)
+- `packages/plugin/src/typert-gateway-switch.ts` (#1221)
 - `packages/plugin/src/types.ts` (#1152)
+- `packages/plugin/src/werift-rtc.ts` (#1214)
+- `packages/plugin/src/windows-gateway-routes.ts` (#1214)
 - `packages/webrtc/src/serial-send.ts` (#1152)
+- `scripts/check-repository-contracts.mjs` (#1214)
 
 ## Recent Open Upstream Issues (Top 30)
 
