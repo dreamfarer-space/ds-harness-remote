@@ -18,23 +18,43 @@
 | --- | --- |
 | `apps/server/src` | #1237 |
 | `apps/server/web` | #1237 |
-| `packages/app-core` | #1174 |
+| `packages/app-core` | #1265, #1174 |
 | `packages/app-core/src` | #1174 |
-| `packages/app-core/src/app` | #1174 |
-| `packages/app-core/src/lib` | #1174 |
-| `packages/app-core/src/locales` | #1196, #1174 |
-| `packages/app-core/src/screens` | #1196, #1174 |
-| `packages/app-core/src/services` | #1174, #1171, #1152 |
-| `packages/app-core/src/state` | #1256, #1174, #1171, #1152 |
-| `packages/client-core/src` | #1256, #1208 |
-| `packages/plugin/src` | #1255, #1237, #1221, #1152, #1151, #1114 |
+| `packages/app-core/src/app` | #1266, #1265, #1174 |
+| `packages/app-core/src/lib` | #1266, #1265, #1174 |
+| `packages/app-core/src/locales` | #1266, #1265, #1196, #1174 |
+| `packages/app-core/src/screens` | #1266, #1265, #1196, #1174 |
+| `packages/app-core/src/services` | #1266, #1174, #1171, #1152 |
+| `packages/app-core/src/state` | #1266, #1256, #1196, #1174, #1171, #1152 |
+| `packages/app-core/src/ui` | #1266, #1265 |
+| `packages/client-core/src` | #1266, #1256, #1208 |
+| `packages/plugin/src` | #1266, #1264, #1258, #1255, #1237, #1221, #1152, #1151, #1114 |
 | `packages/plugin/src/acp` | #1208 |
 | `packages/plugin/src/client` | #1255, #1237, #1221, #1114 |
-| `packages/plugin/src/codex` | #1151 |
+| `packages/plugin/src/codex` | #1266, #1151 |
 | `packages/plugin/src/hive` | #1254, #1151 |
+| `packages/plugin/src/rpc-router` | #1266 |
+| `packages/protocol` | #1266 |
+| `packages/protocol/src` | #1266 |
 | `packages/webrtc/src` | #1152 |
 
-## Active Upstream Open PRs (12)
+## Active Upstream Open PRs (16)
+
+### #1266: feat(quota): 新增多后端用量概览与 DeepSeek 官方账户余额展示
+- Author: `@dreamfarer-space` | Branch: `feat/usage-quota-overview`
+- Touched files: `docs/protocol.md`, `packages/app-core/src/app/route-screen-renderer.tsx`, `packages/app-core/src/lib/navigation.ts`, `packages/app-core/src/locales/de-DE.ts`, `packages/app-core/src/locales/en-US.ts`, `packages/app-core/src/locales/es-ES.ts`, `packages/app-core/src/locales/fr-FR.ts`, `packages/app-core/src/locales/ja-JP.ts`, `packages/app-core/src/locales/pt-BR.ts`, `packages/app-core/src/locales/ru-RU.ts`, `packages/app-core/src/locales/uk-UA.ts`, `packages/app-core/src/locales/zh-CN.ts`, `packages/app-core/src/locales/zh-TW.ts`, `packages/app-core/src/screens/chat-screen.tsx`, `packages/app-core/src/screens/chat/pickers.tsx`, _(+40 more)_
+
+### #1265: refactor(app-core): 重构移动端分组设置页并统一多级导航
+- Author: `@canghai666x` | Branch: `refactor/ios-style-settings`
+- Touched files: `docs/design/DESIGN.md`, `packages/app-core/App.tsx`, `packages/app-core/src/app/route-screen-renderer.tsx`, `packages/app-core/src/app/use-navigation-stack.ts`, `packages/app-core/src/lib/navigation.ts`, `packages/app-core/src/locales/de-DE.ts`, `packages/app-core/src/locales/en-US.ts`, `packages/app-core/src/locales/es-ES.ts`, `packages/app-core/src/locales/fr-FR.ts`, `packages/app-core/src/locales/ja-JP.ts`, `packages/app-core/src/locales/pt-BR.ts`, `packages/app-core/src/locales/ru-RU.ts`, `packages/app-core/src/locales/uk-UA.ts`, `packages/app-core/src/locales/zh-CN.ts`, `packages/app-core/src/locales/zh-TW.ts`, _(+18 more)_
+
+### #1264: fix(plugin): 支持 DSH 0.4 exec-host 工作区路径
+- Author: `@IosephusChen` | Branch: `fix/exec-host-workspace-paths`
+- Touched files: `docs/compatibility.zh.md`, `packages/plugin/src/exec-host-workspace.ts`, `packages/plugin/src/harness-carrier-compat.ts`, `packages/plugin/src/harness-remote-bridge.ts`, `packages/plugin/src/index.ts`, `packages/plugin/src/service.ts`, `packages/plugin/src/workspace-git.ts`, `packages/plugin/src/workspace-turn-diff.ts`, `packages/plugin/src/workspace-upload-authority.ts`, `packages/plugin/src/workspace-upload-budget.ts`, `packages/plugin/src/workspace-upload.ts`, `packages/plugin/tests/exec-host-fixture.ts`, `packages/plugin/tests/workspace-exec-host-operations.test.ts`, `packages/plugin/tests/workspace-exec-host-scope.test.ts`
+
+### #1258: test(plugin): cover relay upload limit edge cases
+- Author: `@Yubiao-Li` | Branch: `fix/relay-upload-limit-followups`
+- Touched files: `packages/plugin/src/remote-upload-client.ts`, `packages/plugin/tests/harness-remote-bridge.test.ts`, `packages/plugin/tests/remote-typert-gateway.test.ts`, `packages/plugin/tests/remote-upload.test.ts`, `packages/plugin/tests/server-connection.test.ts`
 
 ### #1256: fix(attention): install initial follow snapshot before buffered events
 - Author: `@luojiyin1987` | Draft: yes | Branch: `fix/attention-follow-snapshot-race-1193`
@@ -50,7 +70,7 @@
 
 ### #1237: fix(remote): handle hosts page navigation and clarify local host status
 - Author: `@0047ol` | Branch: `fix/workbench-hosts-1231`
-- Touched files: `apps/server/src/hosts-navigation.ts`, `apps/server/src/server.ts`, `apps/server/tests/hosts-navigation.test.ts`, `apps/server/web/src/main.tsx`, `packages/plugin/src/client-locale.ts`, `packages/plugin/src/client/workspaces.ts`
+- Touched files: `apps/server/src/hosts-navigation.ts`, `apps/server/src/server.ts`, `apps/server/tests/device-route.test.ts`, `apps/server/tests/hosts-navigation.test.ts`, `apps/server/web/src/device-route.ts`, `apps/server/web/src/main.tsx`, `packages/plugin/src/client-locale.ts`, `packages/plugin/src/client/workspaces.ts`
 
 ### #1221: feat(plugin): aggregate remote sessions with review fixes
 - Author: `@Railhz` | Branch: `feat/session-aggregation`
@@ -62,7 +82,7 @@
 
 ### #1196: feat(app-core): 重构会话导航页布局与底部新建/搜索悬浮栏
 - Author: `@dreamfarer-space` | Branch: `feat/redesign-session-nav-drawer`
-- Touched files: `packages/app-core/src/locales/de-DE.ts`, `packages/app-core/src/locales/en-US.ts`, `packages/app-core/src/locales/es-ES.ts`, `packages/app-core/src/locales/fr-FR.ts`, `packages/app-core/src/locales/ja-JP.ts`, `packages/app-core/src/locales/pt-BR.ts`, `packages/app-core/src/locales/ru-RU.ts`, `packages/app-core/src/locales/uk-UA.ts`, `packages/app-core/src/locales/zh-CN.ts`, `packages/app-core/src/locales/zh-TW.ts`, `packages/app-core/src/screens/attention-inbox/attention-inbox-pill.tsx`, `packages/app-core/src/screens/chat-screen.tsx`, `packages/app-core/src/screens/chat/messages.tsx`, `packages/app-core/src/screens/chat/new-session-chrome.tsx`, `packages/app-core/src/screens/chat/styles.ts`, _(+14 more)_
+- Touched files: `packages/app-core/src/locales/de-DE.ts`, `packages/app-core/src/locales/en-US.ts`, `packages/app-core/src/locales/es-ES.ts`, `packages/app-core/src/locales/fr-FR.ts`, `packages/app-core/src/locales/ja-JP.ts`, `packages/app-core/src/locales/pt-BR.ts`, `packages/app-core/src/locales/ru-RU.ts`, `packages/app-core/src/locales/uk-UA.ts`, `packages/app-core/src/locales/zh-CN.ts`, `packages/app-core/src/locales/zh-TW.ts`, `packages/app-core/src/screens/attention-inbox/attention-inbox-pill.tsx`, `packages/app-core/src/screens/chat-screen.tsx`, `packages/app-core/src/screens/chat/messages.tsx`, `packages/app-core/src/screens/chat/new-session-actions.ts`, `packages/app-core/src/screens/chat/new-session-chrome.tsx`, _(+18 more)_
 
 ### #1174: feat(app-core): 支持多Server配置和切换
 - Author: `@canghai666x` | Branch: `feat/multi-server-profiles`
@@ -84,64 +104,94 @@
 - Author: `@zzalancelot` | Branch: `codex/sidebar-back-keep-connection`
 - Touched files: `docs/design/plugin/functional-design.md`, `packages/plugin/src/client-control.ts`, `packages/plugin/src/client-locale.ts`, `packages/plugin/src/client-runtime.ts`, `packages/plugin/src/client.ts`, `packages/plugin/src/client/footer-lane.ts`, `packages/plugin/src/client/header.ts`, `packages/plugin/src/client/shell.ts`, `packages/plugin/src/client/types.ts`, `packages/plugin/src/client/workspaces.ts`, `packages/plugin/src/status-stream.ts`, `packages/plugin/tests/client-connection-pool.test.ts`, `packages/plugin/tests/footer-lane.test.ts`, `packages/plugin/tests/status-stream.test.ts`, `packages/plugin/tests/workspace-selection-resume.test.ts`
 
-## Hot-Zone Source Files (103)
+## Hot-Zone Source Files (150)
 
 - `apps/server/src/hosts-navigation.ts` (#1237)
 - `apps/server/src/server.ts` (#1237)
+- `apps/server/web/src/device-route.ts` (#1237)
 - `apps/server/web/src/main.tsx` (#1237)
-- `packages/app-core/App.tsx` (#1174)
+- `packages/app-core/App.tsx` (#1265, #1174)
 - `packages/app-core/src/app/root-overlays.tsx` (#1174)
-- `packages/app-core/src/app/route-screen-renderer.tsx` (#1174)
-- `packages/app-core/src/lib/navigation.ts` (#1174)
+- `packages/app-core/src/app/route-screen-renderer.tsx` (#1266, #1265, #1174)
+- `packages/app-core/src/app/use-navigation-stack.ts` (#1265)
+- `packages/app-core/src/lib/navigation.ts` (#1266, #1265, #1174)
 - `packages/app-core/src/lib/server-url.ts` (#1174)
-- `packages/app-core/src/locales/de-DE.ts` (#1196, #1174)
-- `packages/app-core/src/locales/en-US.ts` (#1196, #1174)
-- `packages/app-core/src/locales/es-ES.ts` (#1196, #1174)
-- `packages/app-core/src/locales/fr-FR.ts` (#1196, #1174)
-- `packages/app-core/src/locales/ja-JP.ts` (#1196, #1174)
-- `packages/app-core/src/locales/pt-BR.ts` (#1196, #1174)
-- `packages/app-core/src/locales/ru-RU.ts` (#1196, #1174)
-- `packages/app-core/src/locales/uk-UA.ts` (#1196, #1174)
-- `packages/app-core/src/locales/zh-CN.ts` (#1196, #1174)
-- `packages/app-core/src/locales/zh-TW.ts` (#1196, #1174)
+- `packages/app-core/src/locales/de-DE.ts` (#1266, #1265, #1196, #1174)
+- `packages/app-core/src/locales/en-US.ts` (#1266, #1265, #1196, #1174)
+- `packages/app-core/src/locales/es-ES.ts` (#1266, #1265, #1196, #1174)
+- `packages/app-core/src/locales/fr-FR.ts` (#1266, #1265, #1196, #1174)
+- `packages/app-core/src/locales/ja-JP.ts` (#1266, #1265, #1196, #1174)
+- `packages/app-core/src/locales/pt-BR.ts` (#1266, #1265, #1196, #1174)
+- `packages/app-core/src/locales/ru-RU.ts` (#1266, #1265, #1196, #1174)
+- `packages/app-core/src/locales/uk-UA.ts` (#1266, #1265, #1196, #1174)
+- `packages/app-core/src/locales/zh-CN.ts` (#1266, #1265, #1196, #1174)
+- `packages/app-core/src/locales/zh-TW.ts` (#1266, #1265, #1196, #1174)
+- `packages/app-core/src/screens/about-screen.tsx` (#1265)
 - `packages/app-core/src/screens/attention-inbox/attention-inbox-pill.tsx` (#1196)
-- `packages/app-core/src/screens/chat-screen.tsx` (#1196, #1174)
+- `packages/app-core/src/screens/bot/ds-bot-settings-screen.tsx` (#1265)
+- `packages/app-core/src/screens/chat-appearance-screen.tsx` (#1265)
+- `packages/app-core/src/screens/chat-screen.tsx` (#1266, #1196, #1174)
 - `packages/app-core/src/screens/chat/messages.tsx` (#1196)
+- `packages/app-core/src/screens/chat/new-session-actions.ts` (#1196)
 - `packages/app-core/src/screens/chat/new-session-chrome.tsx` (#1196)
-- `packages/app-core/src/screens/chat/styles.ts` (#1196)
-- `packages/app-core/src/screens/home-actions-menu.tsx` (#1174)
-- `packages/app-core/src/screens/host-sessions-drawer.tsx` (#1196, #1174)
+- `packages/app-core/src/screens/chat/pickers.tsx` (#1266)
+- `packages/app-core/src/screens/chat/session-info.tsx` (#1266)
+- `packages/app-core/src/screens/chat/styles.ts` (#1266, #1196)
+- `packages/app-core/src/screens/device-screens.tsx` (#1265)
+- `packages/app-core/src/screens/diagnostics-screen.tsx` (#1265)
+- `packages/app-core/src/screens/home-actions-menu.tsx` (#1266, #1174)
+- `packages/app-core/src/screens/host-sessions-drawer.tsx` (#1266, #1196, #1174)
 - `packages/app-core/src/screens/host-sessions-drawer/drawer-chrome.tsx` (#1196, #1174)
-- `packages/app-core/src/screens/host-sessions-drawer/drawer-modals.tsx` (#1196, #1174)
+- `packages/app-core/src/screens/host-sessions-drawer/drawer-modals.tsx` (#1266, #1196, #1174)
 - `packages/app-core/src/screens/host-sessions-drawer/drawer-sections.ts` (#1196)
-- `packages/app-core/src/screens/host-sessions-drawer/host-sessions-drawer-body.tsx` (#1196, #1174)
+- `packages/app-core/src/screens/host-sessions-drawer/host-sessions-drawer-body.tsx` (#1266, #1196, #1174)
 - `packages/app-core/src/screens/host-sessions-drawer/session-list-row.tsx` (#1196)
 - `packages/app-core/src/screens/host-sessions-drawer/styles.ts` (#1196, #1174)
-- `packages/app-core/src/screens/host-sessions-drawer/types.ts` (#1196, #1174)
+- `packages/app-core/src/screens/host-sessions-drawer/types.ts` (#1266, #1196, #1174)
 - `packages/app-core/src/screens/host-sessions-drawer/use-drawer-drag-reorder.ts` (#1196)
 - `packages/app-core/src/screens/host-sessions-drawer/view-config-popover.tsx` (#1196)
 - `packages/app-core/src/screens/host-sessions-drawer/workspace-section-chrome.tsx` (#1196)
 - `packages/app-core/src/screens/host-switcher-sheet.tsx` (#1174)
 - `packages/app-core/src/screens/server-profiles-sheet.tsx` (#1174)
-- `packages/app-core/src/screens/settings-screen.tsx` (#1174)
+- `packages/app-core/src/screens/settings-screen.tsx` (#1265, #1174)
+- `packages/app-core/src/screens/settings/account-server-screen.tsx` (#1265)
+- `packages/app-core/src/screens/settings/chat-settings-screen.tsx` (#1265)
+- `packages/app-core/src/screens/settings/connection-security-screen.tsx` (#1265)
+- `packages/app-core/src/screens/settings/network-details-screen.tsx` (#1265)
+- `packages/app-core/src/screens/settings/notifications-screen.tsx` (#1265)
+- `packages/app-core/src/screens/settings/settings-picker-screen.tsx` (#1265)
+- `packages/app-core/src/screens/settings/storage-screen.tsx` (#1265)
+- `packages/app-core/src/screens/settings/types.ts` (#1265)
 - `packages/app-core/src/screens/setup-screens.tsx` (#1174)
+- `packages/app-core/src/screens/usage-quota/drawer-quota-card.tsx` (#1266)
+- `packages/app-core/src/screens/usage-quota/format.ts` (#1266)
+- `packages/app-core/src/screens/usage-quota/quota-columns.tsx` (#1266)
+- `packages/app-core/src/screens/usage-quota/quota-tube.tsx` (#1266)
+- `packages/app-core/src/screens/usage-quota/usage-quota-screen.tsx` (#1266)
 - `packages/app-core/src/services/browse-memory.ts` (#1174)
+- `packages/app-core/src/services/connection.ts` (#1266)
 - `packages/app-core/src/services/device-directory.ts` (#1171)
 - `packages/app-core/src/services/message-actions.ts` (#1152)
+- `packages/app-core/src/services/remote-runtime.ts` (#1266)
 - `packages/app-core/src/services/server-session-manager.ts` (#1174)
 - `packages/app-core/src/services/storage.ts` (#1174, #1171)
-- `packages/app-core/src/state/account-actions.ts` (#1174, #1171)
+- `packages/app-core/src/state/account-actions.ts` (#1266, #1174, #1171)
 - `packages/app-core/src/state/account-effects.ts` (#1171)
 - `packages/app-core/src/state/attention-store.ts` (#1256)
-- `packages/app-core/src/state/connection-actions.ts` (#1171)
-- `packages/app-core/src/state/session-actions.ts` (#1152)
+- `packages/app-core/src/state/connection-actions.ts` (#1266, #1171)
+- `packages/app-core/src/state/session-actions.ts` (#1196, #1152)
 - `packages/app-core/src/state/session-runtime.ts` (#1171)
-- `packages/app-core/src/state/store-state.ts` (#1174)
-- `packages/app-core/src/state/store.ts` (#1174, #1171)
+- `packages/app-core/src/state/store-state.ts` (#1266, #1196, #1174)
+- `packages/app-core/src/state/store.ts` (#1266, #1174, #1171)
+- `packages/app-core/src/state/usage-quota-store.ts` (#1266)
 - `packages/app-core/src/state/workspace-actions.ts` (#1171)
 - `packages/app-core/src/types.ts` (#1174)
+- `packages/app-core/src/ui/brand-icons.tsx` (#1266)
+- `packages/app-core/src/ui/components.tsx` (#1265)
 - `packages/client-core/src/acp-client.ts` (#1208)
 - `packages/client-core/src/attention-client.ts` (#1256)
+- `packages/client-core/src/index.ts` (#1266)
+- `packages/client-core/src/usage-quota-client.ts` (#1266)
 - `packages/plugin/src/acp/adapters/cursor-process.ts` (#1208)
 - `packages/plugin/src/acp/adapters/isolated-process.ts` (#1208)
 - `packages/plugin/src/acp/cursor-workspaces.ts` (#1208)
@@ -161,7 +211,7 @@
 - `packages/plugin/src/client/types.ts` (#1255, #1221, #1114)
 - `packages/plugin/src/client/workspaces.ts` (#1237, #1221, #1114)
 - `packages/plugin/src/codex/desktop-activity.ts` (#1151)
-- `packages/plugin/src/codex/domain.ts` (#1151)
+- `packages/plugin/src/codex/domain.ts` (#1266, #1151)
 - `packages/plugin/src/codex/history-reader.ts` (#1151)
 - `packages/plugin/src/codex/peer-bridge.ts` (#1151)
 - `packages/plugin/src/codex/rpc-handlers.ts` (#1151)
@@ -169,8 +219,10 @@
 - `packages/plugin/src/config.ts` (#1255, #1221)
 - `packages/plugin/src/connection-controller.ts` (#1255, #1152)
 - `packages/plugin/src/control-runtime.ts` (#1255, #1221)
+- `packages/plugin/src/exec-host-workspace.ts` (#1264)
 - `packages/plugin/src/federated-sessions.ts` (#1221)
-- `packages/plugin/src/harness-remote-bridge.ts` (#1151)
+- `packages/plugin/src/harness-carrier-compat.ts` (#1264)
+- `packages/plugin/src/harness-remote-bridge.ts` (#1264, #1151)
 - `packages/plugin/src/hive/codex-observers.ts` (#1151)
 - `packages/plugin/src/hive/codex-submissions.ts` (#1151)
 - `packages/plugin/src/hive/feed.ts` (#1151)
@@ -179,20 +231,35 @@
 - `packages/plugin/src/hive/not-live.ts` (#1151)
 - `packages/plugin/src/hive/room.ts` (#1254)
 - `packages/plugin/src/idle-upgrade.ts` (#1255)
-- `packages/plugin/src/index.ts` (#1255)
+- `packages/plugin/src/index.ts` (#1264, #1255)
 - `packages/plugin/src/plugin-self-update.ts` (#1255)
 - `packages/plugin/src/relay-session-queue.ts` (#1152)
+- `packages/plugin/src/remote-upload-client.ts` (#1258)
+- `packages/plugin/src/rpc-router/options.ts` (#1266)
+- `packages/plugin/src/rpc-router/routes-features.ts` (#1266)
+- `packages/plugin/src/rpc-router/transport-describe.ts` (#1266)
+- `packages/plugin/src/rpc-router/types.ts` (#1266)
 - `packages/plugin/src/server-connection.ts` (#1255, #1152)
-- `packages/plugin/src/service.ts` (#1255, #1151)
+- `packages/plugin/src/service.ts` (#1266, #1264, #1255, #1151)
 - `packages/plugin/src/status-stream.ts` (#1114)
 - `packages/plugin/src/typert-gateway-switch.ts` (#1221)
 - `packages/plugin/src/types.ts` (#1152)
 - `packages/plugin/src/update-check.ts` (#1255)
+- `packages/plugin/src/usage-quota.ts` (#1266)
+- `packages/plugin/src/workspace-git.ts` (#1264)
+- `packages/plugin/src/workspace-turn-diff.ts` (#1264)
+- `packages/plugin/src/workspace-upload-authority.ts` (#1264)
+- `packages/plugin/src/workspace-upload-budget.ts` (#1264)
+- `packages/plugin/src/workspace-upload.ts` (#1264)
+- `packages/protocol/fixtures/protocol/v1/manifest.json` (#1266)
+- `packages/protocol/fixtures/protocol/v1/negotiation/usage-quota.json` (#1266)
+- `packages/protocol/src/index.ts` (#1266)
+- `packages/protocol/src/usage-quota.ts` (#1266)
 - `packages/webrtc/src/serial-send.ts` (#1152)
 
 ## Recent Open Upstream Issues (Top 30)
 
-- #1257: [Feature]: remote_send_message 支持中途插话（mode: "steer"），而不是只能排队到回合结束 [area: host, area: plugins, enhancement]
+- #1260: [Feature]: 设置页整理 [area: ui, enhancement, platform: android, platform: ios]
 - #1246: [Bug]: DSH 0.3.0-rc.4 下 Remote Web 打开工作区文件失败：workspaceFiles/readBytes 仍发送 range，Host 要求 options [area: host, bug, compatibility, platform: web, status: needs-info]
 - #1241: [Bug]: [Android][OPPO] 亮屏切后台约 5 秒被 Hans 冻结进程，LAN WebRTC 约 18 秒后断开（0.6.13，前台服务已运行，Relay 对照存活） [area: connection, area: host, bug, compatibility, platform: android, status: upstream]
 - #1233: [Bug]: DSH Go 手机端建群发送 members[]，主机只接受 agents，返回 room-open.agents/invalid_type [area: host, area: plugins, bug, compatibility, platform: android, status: upstream]
@@ -218,7 +285,7 @@
 - #1133: [Feature]: 保存多个 Server 配置，并支持在自建 Server 与托管 Server 之间快速切换 [area: connection, area: ui, enhancement, platform: android, platform: ios]
 - #1130: [Feature]: 允许本机显式信任已登记的工作区根目录，解决 home 工作区与外部 Agent 路径守卫冲突 [area: host, area: plugins, compatibility, enhancement, security]
 - #1129: [Bug]: 直连外部 Agent 新对话打开即被判为已停止：同一认证连接上的后续 AgentChannel 被误当作 hiveOnly 访客 [area: host, area: plugins, bug, compatibility]
-- #1108: [Bug]: "system/message" carries non-JSON-serializable data on DSH 0.3.0-rc.4 [area: host, bug, compatibility]
+- #1084: [Bug]: Desktop Remote mode still freezes after #1079: endpoint is not allowed and UI unresponsive over TURN, P2P and pure Relay [area: host, area: ui, bug, compatibility, status: needs-info]
 - #186: [Proposal] 建立 ds-harness-remote 自有的 Remote Plugin 体系 [area: host, area: plugins, area: ui, enhancement, platform: android, platform: web]
 - #119: DS Harness Remote 内测群招募 / Beta Testing Group [announcement]
 - #20: iOS 版本内测招募 / iOS Beta Testing [announcement, platform: ios]
