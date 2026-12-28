@@ -24,16 +24,25 @@
 | `packages/app-core/src/lib` | #1174 |
 | `packages/app-core/src/locales` | #1196, #1174 |
 | `packages/app-core/src/screens` | #1196, #1174 |
-| `packages/app-core/src/services` | #1174, #1171 |
-| `packages/app-core/src/state` | #1174, #1171 |
-| `packages/plugin/src` | #1237, #1221, #1152, #1151, #1114 |
+| `packages/app-core/src/services` | #1174, #1171, #1152 |
+| `packages/app-core/src/state` | #1256, #1174, #1171, #1152 |
+| `packages/client-core/src` | #1256, #1208 |
+| `packages/plugin/src` | #1255, #1237, #1221, #1152, #1151, #1114 |
 | `packages/plugin/src/acp` | #1208 |
-| `packages/plugin/src/client` | #1237, #1221, #1114 |
+| `packages/plugin/src/client` | #1255, #1237, #1221, #1114 |
 | `packages/plugin/src/codex` | #1151 |
 | `packages/plugin/src/hive` | #1254, #1151 |
 | `packages/webrtc/src` | #1152 |
 
-## Active Upstream Open PRs (10)
+## Active Upstream Open PRs (12)
+
+### #1256: fix(attention): install initial follow snapshot before buffered events
+- Author: `@luojiyin1987` | Draft: yes | Branch: `fix/attention-follow-snapshot-race-1193`
+- Touched files: `packages/app-core/src/state/attention-store.ts`, `packages/app-core/tests/attention-inbox.test.ts`, `packages/client-core/src/attention-client.ts`, `packages/client-core/tests/attention-client.test.ts`
+
+### #1255: feat(plugin): 本机更新检查、发布渠道和空闲升级授权
+- Author: `@liguobao` | Branch: `feat/local-idle-plugin-upgrade`
+- Touched files: `docs/design/plugin/functional-design.md`, `docs/installation.md`, `docs/installation.zh.md`, `packages/plugin/src/client-connection.ts`, `packages/plugin/src/client-locale.ts`, `packages/plugin/src/client-runtime.ts`, `packages/plugin/src/client/plugin-upgrade.ts`, `packages/plugin/src/client/settings.ts`, `packages/plugin/src/client/types.ts`, `packages/plugin/src/config.ts`, `packages/plugin/src/connection-controller.ts`, `packages/plugin/src/control-runtime.ts`, `packages/plugin/src/idle-upgrade.ts`, `packages/plugin/src/index.ts`, `packages/plugin/src/plugin-self-update.ts`, _(+12 more)_
 
 ### #1254: fix(plugin): accept structured members[] when opening Hive rooms
 - Author: `@gongfpp` | Branch: `fix/1233-hive-members`
@@ -49,7 +58,7 @@
 
 ### #1208: fix(plugin): discover Cursor desktop workspaces
 - Author: `@zzalancelot` | Branch: `codex/fix-cursor-workspace-discovery`
-- Touched files: `docs/acp-remote.md`, `packages/plugin/src/acp/adapters/cursor-process.ts`, `packages/plugin/src/acp/adapters/isolated-process.ts`, `packages/plugin/src/acp/cursor-workspaces.ts`, `packages/plugin/src/acp/gateway.ts`, `packages/plugin/tests/acp-gateway.test.ts`, `packages/plugin/tests/cursor-workspaces.test.ts`
+- Touched files: `docs/acp-remote.md`, `packages/client-core/src/acp-client.ts`, `packages/client-core/tests/acp-client.test.ts`, `packages/plugin/src/acp/adapters/cursor-process.ts`, `packages/plugin/src/acp/adapters/isolated-process.ts`, `packages/plugin/src/acp/cursor-workspaces.ts`, `packages/plugin/src/acp/gateway.ts`, `packages/plugin/src/acp/virtual-catalog.ts`, `packages/plugin/tests/acp-gateway.test.ts`, `packages/plugin/tests/acp-pi-projection.test.ts`, `packages/plugin/tests/cursor-workspaces.test.ts`
 
 ### #1196: feat(app-core): 重构会话导航页布局与底部新建/搜索悬浮栏
 - Author: `@dreamfarer-space` | Branch: `feat/redesign-session-nav-drawer`
@@ -65,17 +74,17 @@
 
 ### #1152: perf(plugin): 中继重连时优先发送会话首屏与上翻历史
 - Author: `@ltmroberthk915` | Branch: `fix/go-relay-recovery`
-- Touched files: `docs/protocol.md`, `packages/plugin/src/connection-controller.ts`, `packages/plugin/src/relay-session-queue.ts`, `packages/plugin/src/server-connection.ts`, `packages/plugin/src/types.ts`, `packages/plugin/tests/relay-session-queue.test.ts`, `packages/plugin/tests/server-connection.test.ts`, `packages/webrtc/src/serial-send.ts`, `packages/webrtc/tests/serial-send.test.ts`
+- Touched files: `docs/protocol.md`, `packages/app-core/src/services/message-actions.ts`, `packages/app-core/src/state/session-actions.ts`, `packages/app-core/tests/fast-browse.test.ts`, `packages/app-core/tests/message-actions.test.ts`, `packages/app-core/tests/session-recovery.test.ts`, `packages/plugin/src/connection-controller.ts`, `packages/plugin/src/relay-session-queue.ts`, `packages/plugin/src/server-connection.ts`, `packages/plugin/src/types.ts`, `packages/plugin/tests/relay-session-queue.test.ts`, `packages/plugin/tests/server-connection.test.ts`, `packages/webrtc/src/serial-send.ts`, `packages/webrtc/tests/serial-send.test.ts`
 
 ### #1151: feat(plugin): 为 DSH Go 增加可选的 Codex 单聊历史恢复与只读跟随
 - Author: `@ltmroberthk915` | Branch: `fix/go-codex-recovery`
-- Touched files: `docs/codex-remote.md`, `packages/plugin/src/codex/desktop-activity.ts`, `packages/plugin/src/codex/domain.ts`, `packages/plugin/src/codex/history-reader.ts`, `packages/plugin/src/codex/peer-bridge.ts`, `packages/plugin/src/codex/rpc-handlers.ts`, `packages/plugin/src/codex/visible-drafts.ts`, `packages/plugin/src/harness-remote-bridge.ts`, `packages/plugin/src/hive/codex-observers.ts`, `packages/plugin/src/hive/codex-submissions.ts`, `packages/plugin/src/hive/feed.ts`, `packages/plugin/src/hive/history.ts`, `packages/plugin/src/hive/host.ts`, `packages/plugin/src/hive/not-live.ts`, `packages/plugin/src/service.ts`, _(+14 more)_
+- Touched files: `docs/codex-remote.md`, `packages/plugin/src/codex/desktop-activity.ts`, `packages/plugin/src/codex/domain.ts`, `packages/plugin/src/codex/history-reader.ts`, `packages/plugin/src/codex/peer-bridge.ts`, `packages/plugin/src/codex/rpc-handlers.ts`, `packages/plugin/src/codex/visible-drafts.ts`, `packages/plugin/src/harness-remote-bridge.ts`, `packages/plugin/src/hive/codex-observers.ts`, `packages/plugin/src/hive/codex-submissions.ts`, `packages/plugin/src/hive/feed.ts`, `packages/plugin/src/hive/history.ts`, `packages/plugin/src/hive/host.ts`, `packages/plugin/src/hive/not-live.ts`, `packages/plugin/src/service.ts`, _(+16 more)_
 
 ### #1114: fix(plugin): stabilize the Remote sidebar entry and preserve connections when returning to local workspaces
 - Author: `@zzalancelot` | Branch: `codex/sidebar-back-keep-connection`
 - Touched files: `docs/design/plugin/functional-design.md`, `packages/plugin/src/client-control.ts`, `packages/plugin/src/client-locale.ts`, `packages/plugin/src/client-runtime.ts`, `packages/plugin/src/client.ts`, `packages/plugin/src/client/footer-lane.ts`, `packages/plugin/src/client/header.ts`, `packages/plugin/src/client/shell.ts`, `packages/plugin/src/client/types.ts`, `packages/plugin/src/client/workspaces.ts`, `packages/plugin/src/status-stream.ts`, `packages/plugin/tests/client-connection-pool.test.ts`, `packages/plugin/tests/footer-lane.test.ts`, `packages/plugin/tests/status-stream.test.ts`, `packages/plugin/tests/workspace-selection-resume.test.ts`
 
-## Hot-Zone Source Files (90)
+## Hot-Zone Source Files (103)
 
 - `apps/server/src/hosts-navigation.ts` (#1237)
 - `apps/server/src/server.ts` (#1237)
@@ -118,29 +127,38 @@
 - `packages/app-core/src/screens/setup-screens.tsx` (#1174)
 - `packages/app-core/src/services/browse-memory.ts` (#1174)
 - `packages/app-core/src/services/device-directory.ts` (#1171)
+- `packages/app-core/src/services/message-actions.ts` (#1152)
 - `packages/app-core/src/services/server-session-manager.ts` (#1174)
 - `packages/app-core/src/services/storage.ts` (#1174, #1171)
 - `packages/app-core/src/state/account-actions.ts` (#1174, #1171)
 - `packages/app-core/src/state/account-effects.ts` (#1171)
+- `packages/app-core/src/state/attention-store.ts` (#1256)
 - `packages/app-core/src/state/connection-actions.ts` (#1171)
+- `packages/app-core/src/state/session-actions.ts` (#1152)
 - `packages/app-core/src/state/session-runtime.ts` (#1171)
 - `packages/app-core/src/state/store-state.ts` (#1174)
 - `packages/app-core/src/state/store.ts` (#1174, #1171)
 - `packages/app-core/src/state/workspace-actions.ts` (#1171)
 - `packages/app-core/src/types.ts` (#1174)
+- `packages/client-core/src/acp-client.ts` (#1208)
+- `packages/client-core/src/attention-client.ts` (#1256)
 - `packages/plugin/src/acp/adapters/cursor-process.ts` (#1208)
 - `packages/plugin/src/acp/adapters/isolated-process.ts` (#1208)
 - `packages/plugin/src/acp/cursor-workspaces.ts` (#1208)
 - `packages/plugin/src/acp/gateway.ts` (#1208)
+- `packages/plugin/src/acp/virtual-catalog.ts` (#1208)
+- `packages/plugin/src/client-connection.ts` (#1255)
 - `packages/plugin/src/client-control.ts` (#1221, #1114)
-- `packages/plugin/src/client-locale.ts` (#1237, #1221, #1114)
-- `packages/plugin/src/client-runtime.ts` (#1221, #1114)
+- `packages/plugin/src/client-locale.ts` (#1255, #1237, #1221, #1114)
+- `packages/plugin/src/client-runtime.ts` (#1255, #1221, #1114)
 - `packages/plugin/src/client.ts` (#1221, #1114)
 - `packages/plugin/src/client/federated-session-section.ts` (#1221)
 - `packages/plugin/src/client/footer-lane.ts` (#1114)
 - `packages/plugin/src/client/header.ts` (#1114)
+- `packages/plugin/src/client/plugin-upgrade.ts` (#1255)
+- `packages/plugin/src/client/settings.ts` (#1255)
 - `packages/plugin/src/client/shell.ts` (#1221, #1114)
-- `packages/plugin/src/client/types.ts` (#1221, #1114)
+- `packages/plugin/src/client/types.ts` (#1255, #1221, #1114)
 - `packages/plugin/src/client/workspaces.ts` (#1237, #1221, #1114)
 - `packages/plugin/src/codex/desktop-activity.ts` (#1151)
 - `packages/plugin/src/codex/domain.ts` (#1151)
@@ -148,9 +166,9 @@
 - `packages/plugin/src/codex/peer-bridge.ts` (#1151)
 - `packages/plugin/src/codex/rpc-handlers.ts` (#1151)
 - `packages/plugin/src/codex/visible-drafts.ts` (#1151)
-- `packages/plugin/src/config.ts` (#1221)
-- `packages/plugin/src/connection-controller.ts` (#1152)
-- `packages/plugin/src/control-runtime.ts` (#1221)
+- `packages/plugin/src/config.ts` (#1255, #1221)
+- `packages/plugin/src/connection-controller.ts` (#1255, #1152)
+- `packages/plugin/src/control-runtime.ts` (#1255, #1221)
 - `packages/plugin/src/federated-sessions.ts` (#1221)
 - `packages/plugin/src/harness-remote-bridge.ts` (#1151)
 - `packages/plugin/src/hive/codex-observers.ts` (#1151)
@@ -160,16 +178,21 @@
 - `packages/plugin/src/hive/host.ts` (#1254, #1151)
 - `packages/plugin/src/hive/not-live.ts` (#1151)
 - `packages/plugin/src/hive/room.ts` (#1254)
+- `packages/plugin/src/idle-upgrade.ts` (#1255)
+- `packages/plugin/src/index.ts` (#1255)
+- `packages/plugin/src/plugin-self-update.ts` (#1255)
 - `packages/plugin/src/relay-session-queue.ts` (#1152)
-- `packages/plugin/src/server-connection.ts` (#1152)
-- `packages/plugin/src/service.ts` (#1151)
+- `packages/plugin/src/server-connection.ts` (#1255, #1152)
+- `packages/plugin/src/service.ts` (#1255, #1151)
 - `packages/plugin/src/status-stream.ts` (#1114)
 - `packages/plugin/src/typert-gateway-switch.ts` (#1221)
 - `packages/plugin/src/types.ts` (#1152)
+- `packages/plugin/src/update-check.ts` (#1255)
 - `packages/webrtc/src/serial-send.ts` (#1152)
 
 ## Recent Open Upstream Issues (Top 30)
 
+- #1257: [Feature]: remote_send_message 支持中途插话（mode: "steer"），而不是只能排队到回合结束 [area: host, area: plugins, enhancement]
 - #1246: [Bug]: DSH 0.3.0-rc.4 下 Remote Web 打开工作区文件失败：workspaceFiles/readBytes 仍发送 range，Host 要求 options [area: host, bug, compatibility, platform: web, status: needs-info]
 - #1241: [Bug]: [Android][OPPO] 亮屏切后台约 5 秒被 Hans 冻结进程，LAN WebRTC 约 18 秒后断开（0.6.13，前台服务已运行，Relay 对照存活） [area: connection, area: host, bug, compatibility, platform: android, status: upstream]
 - #1233: [Bug]: DSH Go 手机端建群发送 members[]，主机只接受 agents，返回 room-open.agents/invalid_type [area: host, area: plugins, bug, compatibility, platform: android, status: upstream]
@@ -196,7 +219,6 @@
 - #1130: [Feature]: 允许本机显式信任已登记的工作区根目录，解决 home 工作区与外部 Agent 路径守卫冲突 [area: host, area: plugins, compatibility, enhancement, security]
 - #1129: [Bug]: 直连外部 Agent 新对话打开即被判为已停止：同一认证连接上的后续 AgentChannel 被误当作 hiveOnly 访客 [area: host, area: plugins, bug, compatibility]
 - #1108: [Bug]: "system/message" carries non-JSON-serializable data on DSH 0.3.0-rc.4 [area: host, bug, compatibility]
-- #1100: [Bug] Self-hosted Server: Host remains MEMBERSHIP_REQUIRED after device removal and re-login [area: connection, area: server, bug]
-- #1084: [Bug]: Desktop Remote mode still freezes after #1079: endpoint is not allowed and UI unresponsive over TURN, P2P and pure Relay
+- #186: [Proposal] 建立 ds-harness-remote 自有的 Remote Plugin 体系 [area: host, area: plugins, area: ui, enhancement, platform: android, platform: web]
 - #119: DS Harness Remote 内测群招募 / Beta Testing Group [announcement]
 - #20: iOS 版本内测招募 / iOS Beta Testing [announcement, platform: ios]
