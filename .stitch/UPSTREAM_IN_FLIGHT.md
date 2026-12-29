@@ -25,14 +25,14 @@
 | `packages/app-core/src/locales` | #1266, #1265, #1196, #1174 |
 | `packages/app-core/src/screens` | #1266, #1265, #1196, #1174 |
 | `packages/app-core/src/services` | #1266, #1174, #1171, #1152 |
-| `packages/app-core/src/state` | #1266, #1256, #1196, #1174, #1171, #1152 |
+| `packages/app-core/src/state` | #1266, #1196, #1174, #1171, #1152 |
 | `packages/app-core/src/ui` | #1266, #1265 |
-| `packages/client-core/src` | #1266, #1256, #1208 |
+| `packages/client-core/src` | #1266, #1208 |
 | `packages/plugin/src` | #1266, #1264, #1258, #1255, #1237, #1221, #1152, #1151, #1114 |
 | `packages/plugin/src/acp` | #1208 |
 | `packages/plugin/src/client` | #1255, #1237, #1221, #1114 |
 | `packages/plugin/src/codex` | #1266, #1151 |
-| `packages/plugin/src/hive` | #1254, #1151 |
+| `packages/plugin/src/hive` | #1270, #1254, #1151 |
 | `packages/plugin/src/rpc-router` | #1266 |
 | `packages/protocol` | #1266 |
 | `packages/protocol/src` | #1266 |
@@ -40,11 +40,15 @@
 
 ## Active Upstream Open PRs (16)
 
+### #1270: fix(plugin): prompt for a workspace when Hive cannot select one
+- Author: `@Darvinini-Xray` | Branch: `fix/hive-choose-workspace-1267`
+- Touched files: `packages/plugin/src/hive/dsh.ts`, `packages/plugin/src/hive/host.ts`, `packages/plugin/tests/hive-dsh.test.ts`, `packages/plugin/tests/hive.test.ts`
+
 ### #1266: feat(quota): 新增多后端用量概览与 DeepSeek 官方账户余额展示
-- Author: `@dreamfarer-space` | Branch: `feat/usage-quota-overview`
+- Author: `@dreamfarer-space` | Draft: yes | Branch: `feat/usage-quota-overview`
 - Touched files: `docs/protocol.md`, `packages/app-core/src/app/route-screen-renderer.tsx`, `packages/app-core/src/lib/navigation.ts`, `packages/app-core/src/locales/de-DE.ts`, `packages/app-core/src/locales/en-US.ts`, `packages/app-core/src/locales/es-ES.ts`, `packages/app-core/src/locales/fr-FR.ts`, `packages/app-core/src/locales/ja-JP.ts`, `packages/app-core/src/locales/pt-BR.ts`, `packages/app-core/src/locales/ru-RU.ts`, `packages/app-core/src/locales/uk-UA.ts`, `packages/app-core/src/locales/zh-CN.ts`, `packages/app-core/src/locales/zh-TW.ts`, `packages/app-core/src/screens/chat-screen.tsx`, `packages/app-core/src/screens/chat/pickers.tsx`, _(+40 more)_
 
-### #1265: refactor(app-core): 重构移动端分组设置页并统一多级导航
+### #1265: feat(app-core): 重构移动端分组设置页并统一多级导航
 - Author: `@canghai666x` | Branch: `refactor/ios-style-settings`
 - Touched files: `docs/design/DESIGN.md`, `packages/app-core/App.tsx`, `packages/app-core/src/app/route-screen-renderer.tsx`, `packages/app-core/src/app/use-navigation-stack.ts`, `packages/app-core/src/lib/navigation.ts`, `packages/app-core/src/locales/de-DE.ts`, `packages/app-core/src/locales/en-US.ts`, `packages/app-core/src/locales/es-ES.ts`, `packages/app-core/src/locales/fr-FR.ts`, `packages/app-core/src/locales/ja-JP.ts`, `packages/app-core/src/locales/pt-BR.ts`, `packages/app-core/src/locales/ru-RU.ts`, `packages/app-core/src/locales/uk-UA.ts`, `packages/app-core/src/locales/zh-CN.ts`, `packages/app-core/src/locales/zh-TW.ts`, _(+19 more)_
 
@@ -54,11 +58,7 @@
 
 ### #1258: test(plugin): cover relay upload limit edge cases
 - Author: `@Yubiao-Li` | Branch: `fix/relay-upload-limit-followups`
-- Touched files: `packages/plugin/src/remote-upload-client.ts`, `packages/plugin/tests/harness-remote-bridge.test.ts`, `packages/plugin/tests/remote-typert-gateway.test.ts`, `packages/plugin/tests/remote-upload.test.ts`, `packages/plugin/tests/server-connection.test.ts`
-
-### #1256: fix(attention): install initial follow snapshot before buffered events
-- Author: `@luojiyin1987` | Draft: yes | Branch: `fix/attention-follow-snapshot-race-1193`
-- Touched files: `packages/app-core/src/state/attention-store.ts`, `packages/app-core/tests/attention-inbox.test.ts`, `packages/client-core/src/attention-client.ts`, `packages/client-core/tests/attention-client.test.ts`
+- Touched files: `packages/plugin/src/client-locale.ts`, `packages/plugin/src/remote-upload-client.ts`, `packages/plugin/tests/harness-remote-bridge.test.ts`, `packages/plugin/tests/remote-typert-gateway.test.ts`, `packages/plugin/tests/remote-upload.test.ts`, `packages/plugin/tests/server-connection.test.ts`
 
 ### #1255: feat(plugin): 本机更新检查、发布渠道和空闲升级授权
 - Author: `@liguobao` | Branch: `feat/local-idle-plugin-upgrade`
@@ -104,7 +104,7 @@
 - Author: `@zzalancelot` | Branch: `codex/sidebar-back-keep-connection`
 - Touched files: `docs/design/plugin/functional-design.md`, `packages/plugin/src/client-control.ts`, `packages/plugin/src/client-locale.ts`, `packages/plugin/src/client-runtime.ts`, `packages/plugin/src/client.ts`, `packages/plugin/src/client/footer-lane.ts`, `packages/plugin/src/client/header.ts`, `packages/plugin/src/client/shell.ts`, `packages/plugin/src/client/types.ts`, `packages/plugin/src/client/workspaces.ts`, `packages/plugin/src/status-stream.ts`, `packages/plugin/tests/client-connection-pool.test.ts`, `packages/plugin/tests/footer-lane.test.ts`, `packages/plugin/tests/status-stream.test.ts`, `packages/plugin/tests/workspace-selection-resume.test.ts`
 
-## Hot-Zone Source Files (151)
+## Hot-Zone Source Files (150)
 
 - `apps/server/src/hosts-navigation.ts` (#1237)
 - `apps/server/src/server.ts` (#1237)
@@ -178,7 +178,6 @@
 - `packages/app-core/src/services/storage.ts` (#1174, #1171)
 - `packages/app-core/src/state/account-actions.ts` (#1266, #1174, #1171)
 - `packages/app-core/src/state/account-effects.ts` (#1171)
-- `packages/app-core/src/state/attention-store.ts` (#1256)
 - `packages/app-core/src/state/connection-actions.ts` (#1266, #1171)
 - `packages/app-core/src/state/session-actions.ts` (#1196, #1152)
 - `packages/app-core/src/state/session-runtime.ts` (#1171)
@@ -190,7 +189,6 @@
 - `packages/app-core/src/ui/brand-icons.tsx` (#1266)
 - `packages/app-core/src/ui/components.tsx` (#1265)
 - `packages/client-core/src/acp-client.ts` (#1208)
-- `packages/client-core/src/attention-client.ts` (#1256)
 - `packages/client-core/src/index.ts` (#1266)
 - `packages/client-core/src/usage-quota-client.ts` (#1266)
 - `packages/plugin/src/acp/adapters/cursor-process.ts` (#1208)
@@ -200,7 +198,7 @@
 - `packages/plugin/src/acp/virtual-catalog.ts` (#1208)
 - `packages/plugin/src/client-connection.ts` (#1255)
 - `packages/plugin/src/client-control.ts` (#1221, #1114)
-- `packages/plugin/src/client-locale.ts` (#1255, #1237, #1221, #1114)
+- `packages/plugin/src/client-locale.ts` (#1258, #1255, #1237, #1221, #1114)
 - `packages/plugin/src/client-runtime.ts` (#1255, #1221, #1114)
 - `packages/plugin/src/client.ts` (#1221, #1114)
 - `packages/plugin/src/client/federated-session-section.ts` (#1221)
@@ -226,9 +224,10 @@
 - `packages/plugin/src/harness-remote-bridge.ts` (#1264, #1151)
 - `packages/plugin/src/hive/codex-observers.ts` (#1151)
 - `packages/plugin/src/hive/codex-submissions.ts` (#1151)
+- `packages/plugin/src/hive/dsh.ts` (#1270)
 - `packages/plugin/src/hive/feed.ts` (#1151)
 - `packages/plugin/src/hive/history.ts` (#1151)
-- `packages/plugin/src/hive/host.ts` (#1254, #1151)
+- `packages/plugin/src/hive/host.ts` (#1270, #1254, #1151)
 - `packages/plugin/src/hive/not-live.ts` (#1151)
 - `packages/plugin/src/hive/room.ts` (#1254)
 - `packages/plugin/src/idle-upgrade.ts` (#1255)
@@ -260,6 +259,7 @@
 
 ## Recent Open Upstream Issues (Top 30)
 
+- #1269: [Bug]: [显示] 自建 Server 空 STUN/TURN 时，Android 客户端的 LAN 直连在 Host 端显示为 "P2P" [area: connection, area: host, area: plugins, bug, compatibility]
 - #1267: [Bug]: Remote Codex session creation fails with "Agent operation could not be confirmed." when multiple project roots exist (choose-workspace swallowed) [area: host, area: plugins, bug, compatibility]
 - #1260: [Feature]: 设置页整理 [area: ui, enhancement, platform: android, platform: ios]
 - #1246: [Bug]: DSH 0.3.0-rc.4 下 Remote Web 打开工作区文件失败：workspaceFiles/readBytes 仍发送 range，Host 要求 options [area: host, bug, compatibility, platform: web, status: needs-info]
@@ -285,7 +285,6 @@
 - #1166: [Feature]: Host 单端配置自建 Relay，App 和 Web 通过现有加密连接协商切换 [area: connection, area: host, area: server, compatibility, enhancement, platform: android, platform: ios, platform: web, security]
 - #1138: [Feature/UX] Computer Use 本地审批被拦下时，请向远程客户端同步只读的「等待主机确认」状态 [area: host, area: ui, compatibility, enhancement, security]
 - #1133: [Feature]: 保存多个 Server 配置，并支持在自建 Server 与托管 Server 之间快速切换 [area: connection, area: ui, enhancement, platform: android, platform: ios]
-- #1130: [Feature]: 允许本机显式信任已登记的工作区根目录，解决 home 工作区与外部 Agent 路径守卫冲突 [area: host, area: plugins, compatibility, enhancement, security]
 - #1084: [Bug]: Desktop Remote mode still freezes after #1079: endpoint is not allowed and UI unresponsive over TURN, P2P and pure Relay [area: host, area: ui, bug, compatibility, status: needs-info]
 - #186: [Proposal] 建立 ds-harness-remote 自有的 Remote Plugin 体系 [area: host, area: plugins, area: ui, enhancement, platform: android, platform: web]
 - #119: DS Harness Remote 内测群招募 / Beta Testing Group [announcement]
