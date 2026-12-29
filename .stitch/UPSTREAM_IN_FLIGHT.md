@@ -46,7 +46,7 @@
 
 ### #1265: refactor(app-core): 重构移动端分组设置页并统一多级导航
 - Author: `@canghai666x` | Branch: `refactor/ios-style-settings`
-- Touched files: `docs/design/DESIGN.md`, `packages/app-core/App.tsx`, `packages/app-core/src/app/route-screen-renderer.tsx`, `packages/app-core/src/app/use-navigation-stack.ts`, `packages/app-core/src/lib/navigation.ts`, `packages/app-core/src/locales/de-DE.ts`, `packages/app-core/src/locales/en-US.ts`, `packages/app-core/src/locales/es-ES.ts`, `packages/app-core/src/locales/fr-FR.ts`, `packages/app-core/src/locales/ja-JP.ts`, `packages/app-core/src/locales/pt-BR.ts`, `packages/app-core/src/locales/ru-RU.ts`, `packages/app-core/src/locales/uk-UA.ts`, `packages/app-core/src/locales/zh-CN.ts`, `packages/app-core/src/locales/zh-TW.ts`, _(+18 more)_
+- Touched files: `docs/design/DESIGN.md`, `packages/app-core/App.tsx`, `packages/app-core/src/app/route-screen-renderer.tsx`, `packages/app-core/src/app/use-navigation-stack.ts`, `packages/app-core/src/lib/navigation.ts`, `packages/app-core/src/locales/de-DE.ts`, `packages/app-core/src/locales/en-US.ts`, `packages/app-core/src/locales/es-ES.ts`, `packages/app-core/src/locales/fr-FR.ts`, `packages/app-core/src/locales/ja-JP.ts`, `packages/app-core/src/locales/pt-BR.ts`, `packages/app-core/src/locales/ru-RU.ts`, `packages/app-core/src/locales/uk-UA.ts`, `packages/app-core/src/locales/zh-CN.ts`, `packages/app-core/src/locales/zh-TW.ts`, _(+19 more)_
 
 ### #1264: fix(plugin): 支持 DSH 0.4 exec-host 工作区路径
 - Author: `@IosephusChen` | Branch: `fix/exec-host-workspace-paths`
@@ -104,7 +104,7 @@
 - Author: `@zzalancelot` | Branch: `codex/sidebar-back-keep-connection`
 - Touched files: `docs/design/plugin/functional-design.md`, `packages/plugin/src/client-control.ts`, `packages/plugin/src/client-locale.ts`, `packages/plugin/src/client-runtime.ts`, `packages/plugin/src/client.ts`, `packages/plugin/src/client/footer-lane.ts`, `packages/plugin/src/client/header.ts`, `packages/plugin/src/client/shell.ts`, `packages/plugin/src/client/types.ts`, `packages/plugin/src/client/workspaces.ts`, `packages/plugin/src/status-stream.ts`, `packages/plugin/tests/client-connection-pool.test.ts`, `packages/plugin/tests/footer-lane.test.ts`, `packages/plugin/tests/status-stream.test.ts`, `packages/plugin/tests/workspace-selection-resume.test.ts`
 
-## Hot-Zone Source Files (150)
+## Hot-Zone Source Files (151)
 
 - `apps/server/src/hosts-navigation.ts` (#1237)
 - `apps/server/src/server.ts` (#1237)
@@ -160,6 +160,7 @@
 - `packages/app-core/src/screens/settings/network-details-screen.tsx` (#1265)
 - `packages/app-core/src/screens/settings/notifications-screen.tsx` (#1265)
 - `packages/app-core/src/screens/settings/settings-picker-screen.tsx` (#1265)
+- `packages/app-core/src/screens/settings/settings-reads.ts` (#1265)
 - `packages/app-core/src/screens/settings/storage-screen.tsx` (#1265)
 - `packages/app-core/src/screens/settings/types.ts` (#1265)
 - `packages/app-core/src/screens/setup-screens.tsx` (#1174)
@@ -259,6 +260,7 @@
 
 ## Recent Open Upstream Issues (Top 30)
 
+- #1267: [Bug]: Remote Codex session creation fails with "Agent operation could not be confirmed." when multiple project roots exist (choose-workspace swallowed) [area: host, area: plugins, bug, compatibility]
 - #1260: [Feature]: 设置页整理 [area: ui, enhancement, platform: android, platform: ios]
 - #1246: [Bug]: DSH 0.3.0-rc.4 下 Remote Web 打开工作区文件失败：workspaceFiles/readBytes 仍发送 range，Host 要求 options [area: host, bug, compatibility, platform: web, status: needs-info]
 - #1241: [Bug]: [Android][OPPO] 亮屏切后台约 5 秒被 Hans 冻结进程，LAN WebRTC 约 18 秒后断开（0.6.13，前台服务已运行，Relay 对照存活） [area: connection, area: host, bug, compatibility, platform: android, status: upstream]
@@ -284,7 +286,6 @@
 - #1138: [Feature/UX] Computer Use 本地审批被拦下时，请向远程客户端同步只读的「等待主机确认」状态 [area: host, area: ui, compatibility, enhancement, security]
 - #1133: [Feature]: 保存多个 Server 配置，并支持在自建 Server 与托管 Server 之间快速切换 [area: connection, area: ui, enhancement, platform: android, platform: ios]
 - #1130: [Feature]: 允许本机显式信任已登记的工作区根目录，解决 home 工作区与外部 Agent 路径守卫冲突 [area: host, area: plugins, compatibility, enhancement, security]
-- #1129: [Bug]: 直连外部 Agent 新对话打开即被判为已停止：同一认证连接上的后续 AgentChannel 被误当作 hiveOnly 访客 [area: host, area: plugins, bug, compatibility]
 - #1084: [Bug]: Desktop Remote mode still freezes after #1079: endpoint is not allowed and UI unresponsive over TURN, P2P and pure Relay [area: host, area: ui, bug, compatibility, status: needs-info]
 - #186: [Proposal] 建立 ds-harness-remote 自有的 Remote Plugin 体系 [area: host, area: plugins, area: ui, enhancement, platform: android, platform: web]
 - #119: DS Harness Remote 内测群招募 / Beta Testing Group [announcement]
