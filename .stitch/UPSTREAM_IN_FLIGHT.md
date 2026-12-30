@@ -57,7 +57,7 @@
 - Touched files: `packages/plugin/src/hive/dsh.ts`, `packages/plugin/src/hive/host.ts`, `packages/plugin/tests/hive-dsh.test.ts`, `packages/plugin/tests/hive.test.ts`
 
 ### #1266: feat(quota): 新增多后端用量概览与 DeepSeek 官方账户余额展示
-- Author: `@dreamfarer-space` | Draft: yes | Branch: `feat/usage-quota-overview`
+- Author: `@dreamfarer-space` | Branch: `feat/usage-quota-overview`
 - Touched files: `docs/protocol.md`, `packages/app-core/src/app/route-screen-renderer.tsx`, `packages/app-core/src/lib/navigation.ts`, `packages/app-core/src/locales/de-DE.ts`, `packages/app-core/src/locales/en-US.ts`, `packages/app-core/src/locales/es-ES.ts`, `packages/app-core/src/locales/fr-FR.ts`, `packages/app-core/src/locales/ja-JP.ts`, `packages/app-core/src/locales/pt-BR.ts`, `packages/app-core/src/locales/ru-RU.ts`, `packages/app-core/src/locales/uk-UA.ts`, `packages/app-core/src/locales/zh-CN.ts`, `packages/app-core/src/locales/zh-TW.ts`, `packages/app-core/src/screens/chat-screen.tsx`, `packages/app-core/src/screens/chat/pickers.tsx`, _(+40 more)_
 
 ### #1265: feat(app-core): 重构移动端分组设置页并统一多级导航
@@ -74,7 +74,7 @@
 
 ### #1255: feat(plugin): 本机更新检查、发布渠道和空闲升级授权
 - Author: `@liguobao` | Branch: `feat/local-idle-plugin-upgrade`
-- Touched files: `docs/design/plugin/functional-design.md`, `docs/installation.md`, `docs/installation.zh.md`, `packages/plugin/src/client-connection.ts`, `packages/plugin/src/client-locale.ts`, `packages/plugin/src/client-runtime.ts`, `packages/plugin/src/client/plugin-upgrade.ts`, `packages/plugin/src/client/settings.ts`, `packages/plugin/src/client/types.ts`, `packages/plugin/src/config.ts`, `packages/plugin/src/connection-controller.ts`, `packages/plugin/src/control-runtime.ts`, `packages/plugin/src/idle-upgrade.ts`, `packages/plugin/src/index.ts`, `packages/plugin/src/plugin-self-update.ts`, _(+12 more)_
+- Touched files: `docs/design/plugin/functional-design.md`, `docs/installation.md`, `docs/installation.zh.md`, `packages/plugin/src/client-connection.ts`, `packages/plugin/src/client-locale.ts`, `packages/plugin/src/client-runtime.ts`, `packages/plugin/src/client/plugin-upgrade.ts`, `packages/plugin/src/client/settings.ts`, `packages/plugin/src/client/shell.ts`, `packages/plugin/src/client/types.ts`, `packages/plugin/src/config.ts`, `packages/plugin/src/connection-controller.ts`, `packages/plugin/src/control-runtime.ts`, `packages/plugin/src/idle-upgrade.ts`, `packages/plugin/src/index.ts`, _(+13 more)_
 
 ### #1254: fix(plugin): accept structured members[] when opening Hive rooms
 - Author: `@gongfpp` | Branch: `fix/1233-hive-members`
@@ -223,7 +223,7 @@
 - `packages/plugin/src/client/header.ts` (#1114)
 - `packages/plugin/src/client/plugin-upgrade.ts` (#1255)
 - `packages/plugin/src/client/settings.ts` (#1255)
-- `packages/plugin/src/client/shell.ts` (#1221, #1114)
+- `packages/plugin/src/client/shell.ts` (#1255, #1221, #1114)
 - `packages/plugin/src/client/types.ts` (#1255, #1221, #1114)
 - `packages/plugin/src/client/workspaces.ts` (#1237, #1221, #1114)
 - `packages/plugin/src/codex/desktop-activity.ts` (#1151)
@@ -277,7 +277,7 @@
 
 ## Recent Open Upstream Issues (Top 30)
 
-- #1282: [Bug]: 跨设备模型共享把支持图片的模型声明为纯文本，借用端发送图片被拒（MODEL_DOES_NOT_SUPPORT_IMAGES）
+- #1282: [Bug]: 跨设备模型共享把支持图片的模型声明为纯文本，借用端发送图片被拒（MODEL_DOES_NOT_SUPPORT_IMAGES） [area: host, area: plugins, bug, compatibility, status: upstream]
 - #1280: [Bug]: [Bug][Android] 切到 LAN 热点 Wi-Fi 后连不上，主机日志收不到新的连接请求；亮屏后也不恢复，必须重启 App（0.6.13） [area: connection, area: host, bug, compatibility, platform: android, status: upstream]
 - #1276: [Bug]: Relay 会话频繁静默断开：386 次连接全部中断、Relay 中位寿命 5 分钟、TURN 候选始终为 0 [area: connection, area: host, area: plugins, area: server, bug, compatibility]
 - #1275: [Feature]: 支持「在新窗口打开远端」，让官方桌面端本地会话与远端控制并行 [area: host, area: plugins, area: ui, compatibility, enhancement]
@@ -300,10 +300,10 @@
 - #1190: [P1][性能] 长会话流式增量计算、移动端基线与 Relay 自适应窗口实验 [area: connection, area: host, area: server, area: ui, compatibility, enhancement, performance, platform: android, platform: ios]
 - #1189: [P0][可靠性] 防止迟到历史覆盖实时消息，恢复前台连接和多 Agent 运行状态 [area: connection, area: host, area: plugins, area: ui, enhancement, platform: android, platform: ios]
 - #1180: [确认] 远程会话审批被第三方镜像客户端已答后，原生审批 UI 是否仍会保留/二次弹卡？ [area: host, area: plugins, area: ui, compatibility, question]
-- #1177: [Feature]: 进行中的目标增加暂停恢复功能 [area: ui, enhancement, platform: android, platform: ios]
 - #1176: [Feature]: 希望添加类型dsh-go页面的原生插件使用 [area: host, area: plugins, area: ui, enhancement, platform: android, platform: ios]
 - #1172: [Feature]: Host 插件连接改为「启动完成后空闲再连 + 指数退避」，避免开机阶段占用启动窗口 [area: connection, area: host, enhancement, performance]
 - #1170: [Bug]: 移动端换账号重新登录后，已移除主机的工作区收藏和最近连接状态仍有残留 [area: ui, bug, platform: android, platform: ios]
-- #1084: [Bug]: Desktop Remote mode still freezes after #1079: endpoint is not allowed and UI unresponsive over TURN, P2P and pure Relay [area: host, area: ui, bug, compatibility, status: needs-info]
+- #1167: [Bug]: 通过 Remote 访问时 Timeline 讨论无法发送，点「发送给智能体」提示「未能确认是否保存」 [area: host, area: plugins, bug, compatibility, platform: web]
+- #1166: [Feature]: Host 单端配置自建 Relay，App 和 Web 通过现有加密连接协商切换 [area: connection, area: host, area: server, compatibility, enhancement, platform: android, platform: ios, platform: web, security]
 - #186: [Proposal] 建立 ds-harness-remote 自有的 Remote Plugin 体系 [area: host, area: plugins, area: ui, enhancement, platform: android, platform: web]
 - #20: iOS 版本内测招募 / iOS Beta Testing [announcement, platform: ios]
