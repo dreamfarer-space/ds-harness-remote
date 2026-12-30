@@ -23,12 +23,12 @@
 | `packages/app-core/src/app` | #1266, #1265, #1174 |
 | `packages/app-core/src/lib` | #1266, #1265, #1174 |
 | `packages/app-core/src/locales` | #1266, #1265, #1196, #1174 |
-| `packages/app-core/src/screens` | #1266, #1265, #1196, #1174 |
-| `packages/app-core/src/services` | #1266, #1174, #1171, #1152 |
-| `packages/app-core/src/state` | #1266, #1196, #1174, #1171, #1152 |
+| `packages/app-core/src/screens` | #1281, #1266, #1265, #1196, #1174 |
+| `packages/app-core/src/services` | #1281, #1266, #1174, #1171, #1152 |
+| `packages/app-core/src/state` | #1281, #1266, #1196, #1174, #1171, #1152 |
 | `packages/app-core/src/ui` | #1266, #1265 |
 | `packages/client-core/src` | #1266, #1208 |
-| `packages/plugin/src` | #1266, #1264, #1258, #1255, #1237, #1221, #1152, #1151, #1114 |
+| `packages/plugin/src` | #1279, #1278, #1266, #1264, #1258, #1255, #1237, #1221, #1152, #1151, #1114 |
 | `packages/plugin/src/acp` | #1208 |
 | `packages/plugin/src/client` | #1255, #1237, #1221, #1114 |
 | `packages/plugin/src/codex` | #1266, #1151 |
@@ -38,7 +38,19 @@
 | `packages/protocol/src` | #1266 |
 | `packages/webrtc/src` | #1152 |
 
-## Active Upstream Open PRs (16)
+## Active Upstream Open PRs (19)
+
+### #1281: perf(app-core): incrementally derive active turn transcript during streaming
+- Author: `@luojiyin1987` | Branch: `perf/incremental-transcript-1194`
+- Touched files: `packages/app-core/src/screens/chat/transcript-derivation.ts`, `packages/app-core/src/screens/chat/use-chat-transcript.ts`, `packages/app-core/src/screens/chat/use-session-ui-artifacts.ts`, `packages/app-core/src/services/codex-subagents.ts`, `packages/app-core/src/state/ui-artifacts.ts`, `packages/app-core/tests/chat-transcript-incremental.test.ts`
+
+### #1279: fix(plugin): 补充独立 Relay 数据连接断开诊断
+- Author: `@kasnars` | Branch: `fix/relay-data-close-diagnostics`
+- Touched files: `docs/network.md`, `packages/plugin/src/server-connection.ts`, `packages/plugin/tests/server-connection.test.ts`
+
+### #1278: fix(plugin): allow explicit hostc tunnel ports
+- Author: `@IosephusChen` | Branch: `fix/hostc-explicit-port`
+- Touched files: `packages/plugin/src/dsh-web-host.ts`, `packages/plugin/tests/dsh-web-host.test.ts`
 
 ### #1270: fix(plugin): prompt for a workspace when Hive cannot select one
 - Author: `@Darvinini-Xray` | Branch: `fix/hive-choose-workspace-1267`
@@ -74,7 +86,7 @@
 
 ### #1221: feat(plugin): aggregate remote sessions with review fixes
 - Author: `@Railhz` | Branch: `feat/session-aggregation`
-- Touched files: `README.md`, `docs/CHANGELOG.md`, `docs/session-aggregation.md`, `docs/session-aggregation.zh.md`, `packages/plugin/README.md`, `packages/plugin/src/client-control.ts`, `packages/plugin/src/client-locale.ts`, `packages/plugin/src/client-runtime.ts`, `packages/plugin/src/client.ts`, `packages/plugin/src/client/federated-session-section.ts`, `packages/plugin/src/client/shell.ts`, `packages/plugin/src/client/types.ts`, `packages/plugin/src/client/workspaces.ts`, `packages/plugin/src/config.ts`, `packages/plugin/src/control-runtime.ts`, _(+7 more)_
+- Touched files: `README.md`, `docs/CHANGELOG.md`, `docs/README.md`, `docs/session-aggregation.md`, `docs/session-aggregation.zh.md`, `packages/plugin/README.md`, `packages/plugin/src/client-control.ts`, `packages/plugin/src/client-locale.ts`, `packages/plugin/src/client-runtime.ts`, `packages/plugin/src/client.ts`, `packages/plugin/src/client/federated-session-section.ts`, `packages/plugin/src/client/shell.ts`, `packages/plugin/src/client/types.ts`, `packages/plugin/src/client/workspaces.ts`, `packages/plugin/src/config.ts`, _(+8 more)_
 
 ### #1208: fix(plugin): discover Cursor desktop workspaces
 - Author: `@zzalancelot` | Branch: `codex/fix-cursor-workspace-discovery`
@@ -104,7 +116,7 @@
 - Author: `@zzalancelot` | Branch: `codex/sidebar-back-keep-connection`
 - Touched files: `docs/design/plugin/functional-design.md`, `packages/plugin/src/client-control.ts`, `packages/plugin/src/client-locale.ts`, `packages/plugin/src/client-runtime.ts`, `packages/plugin/src/client.ts`, `packages/plugin/src/client/footer-lane.ts`, `packages/plugin/src/client/header.ts`, `packages/plugin/src/client/shell.ts`, `packages/plugin/src/client/types.ts`, `packages/plugin/src/client/workspaces.ts`, `packages/plugin/src/status-stream.ts`, `packages/plugin/tests/client-connection-pool.test.ts`, `packages/plugin/tests/footer-lane.test.ts`, `packages/plugin/tests/status-stream.test.ts`, `packages/plugin/tests/workspace-selection-resume.test.ts`
 
-## Hot-Zone Source Files (150)
+## Hot-Zone Source Files (156)
 
 - `apps/server/src/hosts-navigation.ts` (#1237)
 - `apps/server/src/server.ts` (#1237)
@@ -137,6 +149,9 @@
 - `packages/app-core/src/screens/chat/pickers.tsx` (#1266)
 - `packages/app-core/src/screens/chat/session-info.tsx` (#1266)
 - `packages/app-core/src/screens/chat/styles.ts` (#1266, #1196)
+- `packages/app-core/src/screens/chat/transcript-derivation.ts` (#1281)
+- `packages/app-core/src/screens/chat/use-chat-transcript.ts` (#1281)
+- `packages/app-core/src/screens/chat/use-session-ui-artifacts.ts` (#1281)
 - `packages/app-core/src/screens/device-screens.tsx` (#1265)
 - `packages/app-core/src/screens/diagnostics-screen.tsx` (#1265)
 - `packages/app-core/src/screens/home-actions-menu.tsx` (#1266, #1174)
@@ -170,6 +185,7 @@
 - `packages/app-core/src/screens/usage-quota/quota-tube.tsx` (#1266)
 - `packages/app-core/src/screens/usage-quota/usage-quota-screen.tsx` (#1266)
 - `packages/app-core/src/services/browse-memory.ts` (#1174)
+- `packages/app-core/src/services/codex-subagents.ts` (#1281)
 - `packages/app-core/src/services/connection.ts` (#1266)
 - `packages/app-core/src/services/device-directory.ts` (#1171)
 - `packages/app-core/src/services/message-actions.ts` (#1152)
@@ -183,6 +199,7 @@
 - `packages/app-core/src/state/session-runtime.ts` (#1171)
 - `packages/app-core/src/state/store-state.ts` (#1266, #1196, #1174)
 - `packages/app-core/src/state/store.ts` (#1266, #1174, #1171)
+- `packages/app-core/src/state/ui-artifacts.ts` (#1281)
 - `packages/app-core/src/state/usage-quota-store.ts` (#1266)
 - `packages/app-core/src/state/workspace-actions.ts` (#1171)
 - `packages/app-core/src/types.ts` (#1174)
@@ -218,6 +235,7 @@
 - `packages/plugin/src/config.ts` (#1255, #1221)
 - `packages/plugin/src/connection-controller.ts` (#1255, #1152)
 - `packages/plugin/src/control-runtime.ts` (#1255, #1221)
+- `packages/plugin/src/dsh-web-host.ts` (#1278)
 - `packages/plugin/src/exec-host-workspace.ts` (#1264)
 - `packages/plugin/src/federated-sessions.ts` (#1221)
 - `packages/plugin/src/harness-carrier-compat.ts` (#1264)
@@ -239,7 +257,7 @@
 - `packages/plugin/src/rpc-router/routes-features.ts` (#1266)
 - `packages/plugin/src/rpc-router/transport-describe.ts` (#1266)
 - `packages/plugin/src/rpc-router/types.ts` (#1266)
-- `packages/plugin/src/server-connection.ts` (#1255, #1152)
+- `packages/plugin/src/server-connection.ts` (#1279, #1255, #1152)
 - `packages/plugin/src/service.ts` (#1266, #1264, #1255, #1151)
 - `packages/plugin/src/status-stream.ts` (#1114)
 - `packages/plugin/src/typert-gateway-switch.ts` (#1221)
@@ -259,9 +277,10 @@
 
 ## Recent Open Upstream Issues (Top 30)
 
+- #1282: [Bug]: 跨设备模型共享把支持图片的模型声明为纯文本，借用端发送图片被拒（MODEL_DOES_NOT_SUPPORT_IMAGES）
+- #1280: [Bug]: [Bug][Android] 切到 LAN 热点 Wi-Fi 后连不上，主机日志收不到新的连接请求；亮屏后也不恢复，必须重启 App（0.6.13） [area: connection, area: host, bug, compatibility, platform: android, status: upstream]
 - #1276: [Bug]: Relay 会话频繁静默断开：386 次连接全部中断、Relay 中位寿命 5 分钟、TURN 候选始终为 0 [area: connection, area: host, area: plugins, area: server, bug, compatibility]
 - #1275: [Feature]: 支持「在新窗口打开远端」，让官方桌面端本地会话与远端控制并行 [area: host, area: plugins, area: ui, compatibility, enhancement]
-- #1273: [Bug]: A plugin request that Remote does not forward runs on the Client's own Harness while a Remote Host is selected [area: host, area: plugins, bug, compatibility, security]
 - #1272: [Feature]: Show terminals opened by the agent through Remote, read-only first [area: host, area: plugins, compatibility, enhancement, security]
 - #1269: [Bug]: [显示] 自建 Server 空 STUN/TURN 时，Android 客户端的 LAN 直连在 Host 端显示为 "P2P" [area: connection, area: host, area: plugins, bug, compatibility]
 - #1267: [Bug]: Remote Codex session creation fails with "Agent operation could not be confirmed." when multiple project roots exist (choose-workspace swallowed) [area: host, area: plugins, bug, compatibility]
@@ -285,7 +304,6 @@
 - #1176: [Feature]: 希望添加类型dsh-go页面的原生插件使用 [area: host, area: plugins, area: ui, enhancement, platform: android, platform: ios]
 - #1172: [Feature]: Host 插件连接改为「启动完成后空闲再连 + 指数退避」，避免开机阶段占用启动窗口 [area: connection, area: host, enhancement, performance]
 - #1170: [Bug]: 移动端换账号重新登录后，已移除主机的工作区收藏和最近连接状态仍有残留 [area: ui, bug, platform: android, platform: ios]
-- #1167: [Bug]: 通过 Remote 访问时 Timeline 讨论无法发送，点「发送给智能体」提示「未能确认是否保存」 [area: host, area: plugins, bug, compatibility, platform: web]
 - #1084: [Bug]: Desktop Remote mode still freezes after #1079: endpoint is not allowed and UI unresponsive over TURN, P2P and pure Relay [area: host, area: ui, bug, compatibility, status: needs-info]
 - #186: [Proposal] 建立 ds-harness-remote 自有的 Remote Plugin 体系 [area: host, area: plugins, area: ui, enhancement, platform: android, platform: web]
 - #20: iOS 版本内测招募 / iOS Beta Testing [announcement, platform: ios]
