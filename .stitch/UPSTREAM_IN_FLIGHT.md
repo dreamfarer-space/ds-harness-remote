@@ -19,28 +19,26 @@
 | `.github/workflows` | #1285 |
 | `.oxlintrc.json` | #1302 |
 | `apps/android/plugins` | #1293 |
-| `apps/harmony` | #1304 |
 | `apps/ios/modules` | #1293 |
 | `apps/server/src` | #1237 |
 | `apps/server/web` | #1237 |
-| `packages/app-core` | #1304, #1302, #1293, #1174 |
+| `packages/app-core` | #1302, #1293, #1174 |
 | `packages/app-core/src` | #1174 |
-| `packages/app-core/src/app` | #1304, #1266, #1174 |
-| `packages/app-core/src/lib` | #1304, #1294, #1266, #1174 |
-| `packages/app-core/src/locales` | #1304, #1293, #1266, #1196, #1174 |
-| `packages/app-core/src/plugins` | #1304 |
-| `packages/app-core/src/screens` | #1304, #1302, #1300, #1297, #1295, #1293, #1266, #1196, #1174 |
-| `packages/app-core/src/services` | #1304, #1302, #1299, #1293, #1266, #1174, #1152 |
-| `packages/app-core/src/state` | #1304, #1302, #1266, #1196, #1174, #1152 |
+| `packages/app-core/src/app` | #1266, #1174 |
+| `packages/app-core/src/lib` | #1294, #1266, #1174 |
+| `packages/app-core/src/locales` | #1293, #1266, #1196, #1174 |
+| `packages/app-core/src/screens` | #1302, #1300, #1297, #1295, #1293, #1266, #1196, #1174 |
+| `packages/app-core/src/services` | #1302, #1299, #1293, #1266, #1174, #1152 |
+| `packages/app-core/src/state` | #1302, #1266, #1196, #1174, #1152 |
 | `packages/app-core/src/ui` | #1302, #1293, #1266 |
-| `packages/client-core/src` | #1304, #1302, #1266 |
-| `packages/plugin/src` | #1304, #1302, #1301, #1293, #1290, #1285, #1266, #1264, #1237, #1152 |
+| `packages/client-core/src` | #1302, #1266 |
+| `packages/plugin/src` | #1302, #1301, #1293, #1290, #1285, #1266, #1264, #1237, #1152 |
 | `packages/plugin/src/acp` | #1303, #1302, #1299, #1296 |
-| `packages/plugin/src/client` | #1304, #1302, #1285, #1237 |
+| `packages/plugin/src/client` | #1302, #1285, #1237 |
 | `packages/plugin/src/codex` | #1298, #1266 |
-| `packages/plugin/src/rpc-router` | #1304, #1266 |
-| `packages/protocol` | #1304, #1293, #1285, #1266 |
-| `packages/protocol/src` | #1304, #1293, #1285, #1266 |
+| `packages/plugin/src/rpc-router` | #1266 |
+| `packages/protocol` | #1293, #1285, #1266 |
+| `packages/protocol/src` | #1293, #1285, #1266 |
 | `packages/webrtc/src` | #1152 |
 | `relayserver/.dockerignore` | #1285 |
 | `relayserver/Dockerfile` | #1285 |
@@ -49,11 +47,7 @@
 | `relayserver/package.json` | #1285 |
 | `relayserver/server.js` | #1285 |
 
-## Active Upstream Open PRs (20)
-
-### #1304: feat: 第三方插件访问协议、Grind 安全桥接与全端原生 UI（Stages 1–6）
-- Author: `@dreamfarer-space` | Branch: `upstream/feat-plugin-access-grind-native-ui`
-- Touched files: `apps/harmony/entry/src/main/ets/net/PluginCatalog.ets`, `apps/harmony/entry/src/main/ets/net/PluginInventory.ets`, `apps/harmony/entry/src/main/ets/net/RemoteGateway.ets`, `apps/harmony/entry/src/main/ets/pages/Index.ets`, `apps/harmony/entry/src/main/ets/services/AppRuntime.ets`, `apps/harmony/entry/src/main/ets/services/I18n.ets`, `apps/harmony/entry/src/main/ets/ui/WorkspaceToolbar.ets`, `apps/harmony/tests/plugin-catalog.test.ts`, `docs/design/DESIGN.md`, `docs/design/plugin/functional-design.md`, `docs/protocol.md`, `packages/app-core/App.tsx`, `packages/app-core/src/app/route-screen-renderer.tsx`, `packages/app-core/src/app/use-deep-links-and-share.ts`, `packages/app-core/src/app/use-navigation-stack.ts`, _(+79 more)_
+## Active Upstream Open PRs (19)
 
 ### #1303: 重构 packages/plugin/src/acp/gateway.ts 为声明式 RPC 路由与无状态领域模块
 - Author: `@dreamfarer-space` | Branch: `upstream/refactor-acp-gateway-rpc-router`
@@ -131,63 +125,41 @@
 - Author: `@ltmroberthk915` | Branch: `fix/go-relay-recovery`
 - Touched files: `docs/protocol.md`, `packages/app-core/src/services/message-actions.ts`, `packages/app-core/src/state/session-actions.ts`, `packages/app-core/tests/fast-browse.test.ts`, `packages/app-core/tests/message-actions.test.ts`, `packages/app-core/tests/session-recovery.test.ts`, `packages/plugin/src/connection-controller.ts`, `packages/plugin/src/relay-session-queue.ts`, `packages/plugin/src/server-connection.ts`, `packages/plugin/src/types.ts`, `packages/plugin/tests/relay-session-queue.test.ts`, `packages/plugin/tests/server-connection.test.ts`, `packages/webrtc/src/serial-send.ts`, `packages/webrtc/tests/serial-send.test.ts`
 
-## Hot-Zone Source Files (241)
+## Hot-Zone Source Files (206)
 
 - `.github/workflows/ci.yml` (#1285)
 - `.oxlintrc.json` (#1302)
 - `apps/android/plugins/remote-foreground-service/GrindSpeechModule.kt` (#1293)
 - `apps/android/plugins/remote-foreground-service/RemoteForegroundServicePackage.kt` (#1293)
 - `apps/android/plugins/with-remote-foreground-service.js` (#1293)
-- `apps/harmony/entry/src/main/ets/net/PluginCatalog.ets` (#1304)
-- `apps/harmony/entry/src/main/ets/net/PluginInventory.ets` (#1304)
-- `apps/harmony/entry/src/main/ets/net/RemoteGateway.ets` (#1304)
-- `apps/harmony/entry/src/main/ets/pages/Index.ets` (#1304)
-- `apps/harmony/entry/src/main/ets/services/AppRuntime.ets` (#1304)
-- `apps/harmony/entry/src/main/ets/services/I18n.ets` (#1304)
-- `apps/harmony/entry/src/main/ets/ui/WorkspaceToolbar.ets` (#1304)
 - `apps/ios/modules/remote-native/apple/GrindSpeechModule.swift` (#1293)
 - `apps/ios/modules/remote-native/expo-module.config.json` (#1293)
 - `apps/server/src/hosts-navigation.ts` (#1237)
 - `apps/server/src/server.ts` (#1237)
 - `apps/server/web/src/device-route.ts` (#1237)
 - `apps/server/web/src/main.tsx` (#1237)
-- `packages/app-core/App.tsx` (#1304, #1174)
+- `packages/app-core/App.tsx` (#1174)
 - `packages/app-core/package.json` (#1293)
 - `packages/app-core/scripts/build-grind.mjs` (#1293)
 - `packages/app-core/scripts/grind-client.jsx` (#1293)
 - `packages/app-core/scripts/grind-speech.js` (#1293)
 - `packages/app-core/scripts/verify-intelligent-ui-renderer.mjs` (#1302)
 - `packages/app-core/src/app/root-overlays.tsx` (#1174)
-- `packages/app-core/src/app/route-screen-renderer.tsx` (#1304, #1266, #1174)
-- `packages/app-core/src/app/use-deep-links-and-share.ts` (#1304)
-- `packages/app-core/src/app/use-navigation-stack.ts` (#1304)
-- `packages/app-core/src/app/use-session-routing.ts` (#1304)
-- `packages/app-core/src/lib/auto-connect.ts` (#1304)
-- `packages/app-core/src/lib/navigation.ts` (#1304, #1266, #1174)
+- `packages/app-core/src/app/route-screen-renderer.tsx` (#1266, #1174)
+- `packages/app-core/src/lib/navigation.ts` (#1266, #1174)
 - `packages/app-core/src/lib/server-url.ts` (#1294, #1174)
-- `packages/app-core/src/locales/de-DE.ts` (#1304, #1293, #1266, #1196, #1174)
-- `packages/app-core/src/locales/en-US.ts` (#1304, #1293, #1266, #1196, #1174)
-- `packages/app-core/src/locales/es-ES.ts` (#1304, #1293, #1266, #1196, #1174)
-- `packages/app-core/src/locales/fr-FR.ts` (#1304, #1293, #1266, #1196, #1174)
-- `packages/app-core/src/locales/ja-JP.ts` (#1304, #1293, #1266, #1196, #1174)
-- `packages/app-core/src/locales/pt-BR.ts` (#1304, #1293, #1266, #1196, #1174)
-- `packages/app-core/src/locales/ru-RU.ts` (#1304, #1293, #1266, #1196, #1174)
-- `packages/app-core/src/locales/uk-UA.ts` (#1304, #1293, #1266, #1196, #1174)
-- `packages/app-core/src/locales/zh-CN.ts` (#1304, #1293, #1266, #1196, #1174)
-- `packages/app-core/src/locales/zh-TW.ts` (#1304, #1293, #1266, #1196, #1174)
-- `packages/app-core/src/plugins/catalog.ts` (#1304)
-- `packages/app-core/src/plugins/extensions-launcher-sheet.tsx` (#1304)
-- `packages/app-core/src/plugins/grind/brand-icon.tsx` (#1304)
-- `packages/app-core/src/plugins/grind/grind-main-screen.tsx` (#1304)
-- `packages/app-core/src/plugins/grind/grind-settings-screen.tsx` (#1304)
-- `packages/app-core/src/plugins/grind/grind-sidebar-section.tsx` (#1304)
-- `packages/app-core/src/plugins/grind/grind-whiteboard-view.tsx` (#1304)
-- `packages/app-core/src/plugins/plugin-settings-index-screen.tsx` (#1304)
-- `packages/app-core/src/plugins/readiness.ts` (#1304)
-- `packages/app-core/src/plugins/registry.tsx` (#1304)
-- `packages/app-core/src/plugins/types.ts` (#1304)
+- `packages/app-core/src/locales/de-DE.ts` (#1293, #1266, #1196, #1174)
+- `packages/app-core/src/locales/en-US.ts` (#1293, #1266, #1196, #1174)
+- `packages/app-core/src/locales/es-ES.ts` (#1293, #1266, #1196, #1174)
+- `packages/app-core/src/locales/fr-FR.ts` (#1293, #1266, #1196, #1174)
+- `packages/app-core/src/locales/ja-JP.ts` (#1293, #1266, #1196, #1174)
+- `packages/app-core/src/locales/pt-BR.ts` (#1293, #1266, #1196, #1174)
+- `packages/app-core/src/locales/ru-RU.ts` (#1293, #1266, #1196, #1174)
+- `packages/app-core/src/locales/uk-UA.ts` (#1293, #1266, #1196, #1174)
+- `packages/app-core/src/locales/zh-CN.ts` (#1293, #1266, #1196, #1174)
+- `packages/app-core/src/locales/zh-TW.ts` (#1293, #1266, #1196, #1174)
 - `packages/app-core/src/screens/attention-inbox/attention-inbox-pill.tsx` (#1196)
-- `packages/app-core/src/screens/bot-mode-screen.tsx` (#1304, #1302, #1297)
+- `packages/app-core/src/screens/bot-mode-screen.tsx` (#1302, #1297)
 - `packages/app-core/src/screens/bot-sidebar-section.tsx` (#1302)
 - `packages/app-core/src/screens/bot/bot-conversation-content.tsx` (#1297)
 - `packages/app-core/src/screens/bot/bot-mode-header-actions.ts` (#1297)
@@ -207,7 +179,7 @@
 - `packages/app-core/src/screens/bot/task-bar.tsx` (#1302)
 - `packages/app-core/src/screens/bot/use-bot-selection-sync.ts` (#1297)
 - `packages/app-core/src/screens/bot/view-card.tsx` (#1302)
-- `packages/app-core/src/screens/chat-screen.tsx` (#1304, #1266, #1196, #1174)
+- `packages/app-core/src/screens/chat-screen.tsx` (#1266, #1196, #1174)
 - `packages/app-core/src/screens/chat/background-jobs-card.tsx` (#1302)
 - `packages/app-core/src/screens/chat/confirm-dialog.tsx` (#1302)
 - `packages/app-core/src/screens/chat/messages.tsx` (#1196)
@@ -221,24 +193,23 @@
 - `packages/app-core/src/screens/chat/use-chat-scroll.ts` (#1302)
 - `packages/app-core/src/screens/chat/use-session-ui-artifacts.ts` (#1302)
 - `packages/app-core/src/screens/grind-screen.tsx` (#1293)
-- `packages/app-core/src/screens/home-actions-menu.tsx` (#1304, #1266, #1174)
-- `packages/app-core/src/screens/host-sessions-drawer.tsx` (#1304, #1266, #1196, #1174)
-- `packages/app-core/src/screens/host-sessions-drawer/drawer-chrome.tsx` (#1304, #1293, #1196, #1174)
+- `packages/app-core/src/screens/home-actions-menu.tsx` (#1266, #1174)
+- `packages/app-core/src/screens/host-sessions-drawer.tsx` (#1266, #1196, #1174)
+- `packages/app-core/src/screens/host-sessions-drawer/drawer-chrome.tsx` (#1293, #1196, #1174)
 - `packages/app-core/src/screens/host-sessions-drawer/drawer-modals.tsx` (#1266, #1196, #1174)
 - `packages/app-core/src/screens/host-sessions-drawer/drawer-sections.ts` (#1196)
-- `packages/app-core/src/screens/host-sessions-drawer/host-sessions-drawer-body.tsx` (#1304, #1293, #1266, #1196, #1174)
+- `packages/app-core/src/screens/host-sessions-drawer/host-sessions-drawer-body.tsx` (#1293, #1266, #1196, #1174)
 - `packages/app-core/src/screens/host-sessions-drawer/session-list-row.tsx` (#1196)
-- `packages/app-core/src/screens/host-sessions-drawer/styles.ts` (#1304, #1196, #1174)
-- `packages/app-core/src/screens/host-sessions-drawer/types.ts` (#1304, #1266, #1196, #1174)
+- `packages/app-core/src/screens/host-sessions-drawer/styles.ts` (#1196, #1174)
+- `packages/app-core/src/screens/host-sessions-drawer/types.ts` (#1266, #1196, #1174)
 - `packages/app-core/src/screens/host-sessions-drawer/use-drawer-drag-reorder.ts` (#1196)
-- `packages/app-core/src/screens/host-sessions-drawer/use-drawer-store.ts` (#1304)
 - `packages/app-core/src/screens/host-sessions-drawer/view-config-popover.tsx` (#1196)
 - `packages/app-core/src/screens/host-sessions-drawer/workspace-section-chrome.tsx` (#1196)
 - `packages/app-core/src/screens/host-switcher-sheet.tsx` (#1174)
 - `packages/app-core/src/screens/intelligent-ui-card.tsx` (#1302)
 - `packages/app-core/src/screens/pdf-preview.tsx` (#1302)
 - `packages/app-core/src/screens/server-profiles-sheet.tsx` (#1174)
-- `packages/app-core/src/screens/settings-screen.tsx` (#1304, #1174)
+- `packages/app-core/src/screens/settings-screen.tsx` (#1174)
 - `packages/app-core/src/screens/setup-screens.tsx` (#1174)
 - `packages/app-core/src/screens/terminal-panel.tsx` (#1302)
 - `packages/app-core/src/screens/usage-quota/drawer-quota-card.tsx` (#1266)
@@ -250,27 +221,23 @@
 - `packages/app-core/src/screens/workspace-modals.tsx` (#1302)
 - `packages/app-core/src/services/api.ts` (#1302)
 - `packages/app-core/src/services/bot-media.ts` (#1293)
-- `packages/app-core/src/services/browse-memory.ts` (#1304, #1174)
-- `packages/app-core/src/services/browse-tracking.ts` (#1304, #1299)
-- `packages/app-core/src/services/connection.ts` (#1304, #1266)
-- `packages/app-core/src/services/grind-catalog.ts` (#1304)
+- `packages/app-core/src/services/browse-memory.ts` (#1174)
+- `packages/app-core/src/services/browse-tracking.ts` (#1299)
+- `packages/app-core/src/services/connection.ts` (#1266)
 - `packages/app-core/src/services/grind-native.ios.ts` (#1293)
 - `packages/app-core/src/services/grind-native.ts` (#1293)
 - `packages/app-core/src/services/grind-preferences.ts` (#1293)
 - `packages/app-core/src/services/message-actions.ts` (#1152)
-- `packages/app-core/src/services/plugin-inventory.ts` (#1304)
-- `packages/app-core/src/services/remote-runtime.ts` (#1304, #1266)
+- `packages/app-core/src/services/remote-runtime.ts` (#1266)
 - `packages/app-core/src/services/server-session-manager.ts` (#1174)
 - `packages/app-core/src/services/storage.ts` (#1293, #1174)
 - `packages/app-core/src/state/account-actions.ts` (#1266, #1174)
-- `packages/app-core/src/state/connection-actions.ts` (#1304, #1266)
-- `packages/app-core/src/state/grind-store.ts` (#1304)
+- `packages/app-core/src/state/connection-actions.ts` (#1266)
 - `packages/app-core/src/state/session-actions.ts` (#1196, #1152)
 - `packages/app-core/src/state/session-event-actions.ts` (#1302)
-- `packages/app-core/src/state/store-state.ts` (#1304, #1266, #1196, #1174)
-- `packages/app-core/src/state/store.ts` (#1304, #1266, #1174)
+- `packages/app-core/src/state/store-state.ts` (#1266, #1196, #1174)
+- `packages/app-core/src/state/store.ts` (#1266, #1174)
 - `packages/app-core/src/state/usage-quota-store.ts` (#1266)
-- `packages/app-core/src/state/workspace-actions.ts` (#1304)
 - `packages/app-core/src/types.ts` (#1174)
 - `packages/app-core/src/ui/brand-icons.tsx` (#1266)
 - `packages/app-core/src/ui/chat-image.tsx` (#1302)
@@ -279,10 +246,8 @@
 - `packages/app-core/src/ui/mermaid/mermaid-renderer.tsx` (#1302)
 - `packages/app-core/src/ui/mode-switch-button.tsx` (#1293)
 - `packages/app-core/src/ui/sheet.tsx` (#1293)
-- `packages/client-core/src/grind-client.ts` (#1304)
 - `packages/client-core/src/harness-questions.ts` (#1302)
-- `packages/client-core/src/index.ts` (#1304, #1266)
-- `packages/client-core/src/remote-gateway.ts` (#1304)
+- `packages/client-core/src/index.ts` (#1266)
 - `packages/client-core/src/usage-quota-client.ts` (#1266)
 - `packages/plugin/src/acp/adapters/antigravity-process.ts` (#1302, #1296)
 - `packages/plugin/src/acp/adapters/claude-process.ts` (#1296)
@@ -306,9 +271,9 @@
 - `packages/plugin/src/client-auth-enrollment.ts` (#1301)
 - `packages/plugin/src/client-capabilities.ts` (#1302)
 - `packages/plugin/src/client-connection-pool.ts` (#1301)
-- `packages/plugin/src/client-locale.ts` (#1304, #1285, #1237)
+- `packages/plugin/src/client-locale.ts` (#1285, #1237)
 - `packages/plugin/src/client-model-share-transport.ts` (#1301)
-- `packages/plugin/src/client-runtime-contract.ts` (#1304, #1285)
+- `packages/plugin/src/client-runtime-contract.ts` (#1285)
 - `packages/plugin/src/client-runtime.ts` (#1301)
 - `packages/plugin/src/client-workspace-session.ts` (#1301)
 - `packages/plugin/src/client.ts` (#1302)
@@ -316,26 +281,23 @@
 - `packages/plugin/src/client/pairing.ts` (#1302)
 - `packages/plugin/src/client/presentation.ts` (#1302)
 - `packages/plugin/src/client/relay-settings.ts` (#1285)
-- `packages/plugin/src/client/settings.ts` (#1304, #1285)
+- `packages/plugin/src/client/settings.ts` (#1285)
 - `packages/plugin/src/client/shell.ts` (#1285)
-- `packages/plugin/src/client/types.ts` (#1304, #1285)
+- `packages/plugin/src/client/types.ts` (#1285)
 - `packages/plugin/src/client/workspaces.ts` (#1237)
 - `packages/plugin/src/codex/domain.ts` (#1266)
 - `packages/plugin/src/codex/virtual-live.ts` (#1298)
-- `packages/plugin/src/config.ts` (#1304)
 - `packages/plugin/src/connection-controller.ts` (#1152)
-- `packages/plugin/src/control-runtime.ts` (#1304, #1285)
+- `packages/plugin/src/control-runtime.ts` (#1285)
 - `packages/plugin/src/exec-host-workspace.ts` (#1264)
-- `packages/plugin/src/grind-http.ts` (#1304)
-- `packages/plugin/src/grind-route-bridge.ts` (#1304)
-- `packages/plugin/src/grind-upload.ts` (#1304, #1293)
+- `packages/plugin/src/grind-upload.ts` (#1293)
 - `packages/plugin/src/harness-carrier-compat.ts` (#1264)
 - `packages/plugin/src/harness-remote-bridge.ts` (#1264)
 - `packages/plugin/src/harness-version.ts` (#1302)
 - `packages/plugin/src/ice-servers.ts` (#1290)
 - `packages/plugin/src/identity-store.ts` (#1285)
 - `packages/plugin/src/independent-relay.ts` (#1285)
-- `packages/plugin/src/index.ts` (#1304, #1293, #1264)
+- `packages/plugin/src/index.ts` (#1293, #1264)
 - `packages/plugin/src/native-rtc-helper.ts` (#1302)
 - `packages/plugin/src/plugin-http.ts` (#1293)
 - `packages/plugin/src/plugin-route-bridge.ts` (#1293)
@@ -343,14 +305,13 @@
 - `packages/plugin/src/preferred-connection.ts` (#1302)
 - `packages/plugin/src/relay-session-queue.ts` (#1152)
 - `packages/plugin/src/relay-settings.ts` (#1285)
-- `packages/plugin/src/rpc-router.ts` (#1304, #1290)
-- `packages/plugin/src/rpc-router/options.ts` (#1304, #1266)
+- `packages/plugin/src/rpc-router.ts` (#1290)
+- `packages/plugin/src/rpc-router/options.ts` (#1266)
 - `packages/plugin/src/rpc-router/routes-features.ts` (#1266)
-- `packages/plugin/src/rpc-router/routes-transport.ts` (#1304)
-- `packages/plugin/src/rpc-router/transport-describe.ts` (#1304, #1266)
-- `packages/plugin/src/rpc-router/types.ts` (#1304, #1266)
+- `packages/plugin/src/rpc-router/transport-describe.ts` (#1266)
+- `packages/plugin/src/rpc-router/types.ts` (#1266)
 - `packages/plugin/src/server-connection.ts` (#1290, #1285, #1152)
-- `packages/plugin/src/service.ts` (#1304, #1285, #1266, #1264)
+- `packages/plugin/src/service.ts` (#1285, #1266, #1264)
 - `packages/plugin/src/types.ts` (#1152)
 - `packages/plugin/src/usage-quota.ts` (#1266)
 - `packages/plugin/src/workspace-git.ts` (#1264)
@@ -359,13 +320,11 @@
 - `packages/plugin/src/workspace-upload-budget.ts` (#1264)
 - `packages/plugin/src/workspace-upload.ts` (#1264)
 - `packages/protocol/fixtures/protocol/v1/control/connect.json` (#1285)
-- `packages/protocol/fixtures/protocol/v1/manifest.json` (#1304, #1266)
-- `packages/protocol/fixtures/protocol/v1/negotiation/plugin-access.json` (#1304)
+- `packages/protocol/fixtures/protocol/v1/manifest.json` (#1266)
 - `packages/protocol/fixtures/protocol/v1/negotiation/plugin-http.json` (#1293)
 - `packages/protocol/fixtures/protocol/v1/negotiation/usage-quota.json` (#1266)
 - `packages/protocol/src/grind.ts` (#1293)
-- `packages/protocol/src/index.ts` (#1304, #1293, #1285, #1266)
-- `packages/protocol/src/plugin-access.ts` (#1304)
+- `packages/protocol/src/index.ts` (#1293, #1285, #1266)
 - `packages/protocol/src/usage-quota.ts` (#1266)
 - `packages/webrtc/src/serial-send.ts` (#1152)
 - `relayserver/.dockerignore` (#1285)
