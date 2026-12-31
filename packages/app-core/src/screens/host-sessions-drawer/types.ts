@@ -68,6 +68,7 @@ export interface HostSessionsDrawerProps {
   onHandoffSession?: (session: RemoteSession, workspace?: WorkspaceView) => void
   onNewSession?: () => Promise<void> | void
   onOpenAutomationTasks?: () => void
+  onOpenAppCenter?: () => void
   onOpenPlugins?: () => void
   onOpenHostSwitcher?: () => void
   onOpenAttentionInbox?: () => void
@@ -140,6 +141,7 @@ export interface HostSessionsDrawerBodyProps {
   onHandoffSession?: HostSessionsDrawerProps['onHandoffSession']
   onSelect: HostSessionsDrawerProps['onSelect']
   onOpenAutomationTasks?: () => void
+  onOpenAppCenter?: () => void
   onOpenPlugins?: () => void
   onOpenHostSwitcher?: () => void
   onOpenAttentionInbox?: () => void

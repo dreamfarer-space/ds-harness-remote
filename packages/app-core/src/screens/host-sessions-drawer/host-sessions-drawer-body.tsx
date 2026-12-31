@@ -64,6 +64,7 @@ export const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
   onSelect,
   onHandoffSession,
   onOpenAutomationTasks,
+  onOpenAppCenter,
   onOpenPlugins,
   onOpenHostSwitcher,
   onOpenAttentionInbox,
@@ -987,6 +988,7 @@ export const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
         onForkSession={store.forkSession}
         onArchiveSession={store.archiveSession}
         onUnarchiveSession={store.unarchiveSession}
+        onOpenAppCenter={onOpenAppCenter}
         onOpenPlugins={onOpenPlugins}
         onOpenAutomationTasks={onOpenAutomationTasks}
         onOpenSettings={onOpenSettings}

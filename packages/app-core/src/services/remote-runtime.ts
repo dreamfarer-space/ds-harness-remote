@@ -67,6 +67,14 @@ export class AndroidRemoteRuntime {
   supportsPushWake(): boolean { return this.connected && this.client.supportsPushWake?.() === true }
   hasAttentionInbox(): boolean { return this.connected && this.client.hasAttentionInbox?.() === true }
   getAttentionClient() { return this.connected ? this.client.getAttentionClient?.() : undefined }
+  hasPluginPlatform(): boolean { return this.connected && this.client.hasPluginPlatform?.() === true }
+  getPluginCatalog() {
+    return this.connected && typeof this.client.getPluginCatalog === 'function'
+      ? this.client.getPluginCatalog()
+      : { supported: false, legacyHost: true, plugins: [] }
+  }
+  getPluginPlatformClient() { return this.connected ? this.client.getPluginPlatformClient?.() : undefined }
+  requirePluginPlatformClient() { return this.client.requirePluginPlatformClient() }
 
   /** A file upload must not continue against a replacement Host/carrier. */
   createRpcCaller() {

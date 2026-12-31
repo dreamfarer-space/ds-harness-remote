@@ -30,11 +30,16 @@ import {
   RemoteTypertGateway,
   WorkspaceDownloads,
   createAttentionRpcTransport,
+  createPluginPlatformClient,
+  createPluginPlatformRpcTransport,
   createRemoteAttentionClient,
   probeRemoteHostFeatures,
   remoteWorkspaceTypeAvailable,
+  resolvePluginCatalogFromHostFeatures,
+  type PluginPlatformClient,
   type RemoteAttentionClient,
   type RemoteHostFeatures,
+  type ResolvedHostPluginCatalog,
 } from '@ds-harness-remote/client-core'
 import { AdaptiveTransport, type RtcIceServer } from '@ds-harness-remote/webrtc'
 import { websocketUrl } from '../lib/server-url'
@@ -120,6 +125,9 @@ export class AndroidRemoteConnection {
   private workspaceGitTurnsSupported = false
   private acpMessageForkSupported = false
   private pluginRouteSupported = false
+  private pluginPlatformSupported = false
+  private pluginCatalog: ResolvedHostPluginCatalog = { supported: false, legacyHost: true, plugins: [] }
+  private pluginPlatformClient?: { core: RemoteClientCore; client: PluginPlatformClient }
   private attentionInboxSupported = false
   private pushWakeSupported = false
   private attentionClient?: RemoteAttentionClient
@@ -324,6 +332,10 @@ export class AndroidRemoteConnection {
         this.attentionInboxSupported = false
         this.pushWakeSupported = false
         this.attentionClient = undefined
+        this.pluginPlatformSupported = false
+        this.pluginCatalog = { supported: false, legacyHost: true, plugins: [] }
+        this.pluginPlatformClient?.client.dispose()
+        this.pluginPlatformClient = undefined
         this.codexAvailable = false
         this.cursor = undefined
         this.cursorCore = undefined
@@ -539,6 +551,19 @@ export class AndroidRemoteConnection {
     this.acpMessageForkSupported = features.capabilities.includes(ACP_FORK_MESSAGE_CAPABILITY)
     this.pluginRouteSupported = features.pluginRoute
     if (!this.pluginRouteSupported) this.botClient = undefined
+    const resolvedPluginCatalog = resolvePluginCatalogFromHostFeatures(features)
+    this.pluginCatalog = resolvedPluginCatalog
+    this.pluginPlatformSupported = resolvedPluginCatalog.supported
+    if (this.pluginPlatformClient?.core !== core) {
+      this.pluginPlatformClient?.client.dispose()
+      const transport = createPluginPlatformRpcTransport(core, {
+        getGeneration: () => this.connectionAttempt,
+      })
+      this.pluginPlatformClient = {
+        core,
+        client: createPluginPlatformClient(transport),
+      }
+    }
     this.lanWeb = features.capabilities.includes(DSH_WEB_LAN_CAPABILITY)
     this.lanWebIpv6 = features.capabilities.includes(DSH_WEB_LAN_IPV6_CAPABILITY)
     this.sameLinkIpv6Endpoints = features.sameLinkIpv6Endpoints?.map(endpoint => endpoint.toLowerCase()) ?? []
@@ -712,6 +737,27 @@ export class AndroidRemoteConnection {
   hasAttentionInbox(): boolean { return this.core !== undefined && this.attentionInboxSupported }
 
   getAttentionClient(): RemoteAttentionClient | undefined { return this.core !== undefined ? this.attentionClient : undefined }
+
+  hasPluginPlatform(): boolean { return this.core !== undefined && this.pluginPlatformSupported }
+
+  getPluginCatalog(): ResolvedHostPluginCatalog {
+    return this.core !== undefined
+      ? this.pluginCatalog
+      : { supported: false, legacyHost: true, plugins: [] }
+  }
+
+  getPluginPlatformClient(): PluginPlatformClient | undefined {
+    return this.core !== undefined && this.pluginPlatformClient?.core === this.core
+      ? this.pluginPlatformClient.client
+      : undefined
+  }
+
+  requirePluginPlatformClient(): PluginPlatformClient {
+    const client = this.getPluginPlatformClient()
+    if (client === undefined) throw new Error(strings.runtime.connectHostFirst)
+    if (!this.pluginPlatformSupported) throw new Error(strings.pluginPlatform.unsupported)
+    return client
+  }
 
   async rpc<T = unknown>(method: string, params: unknown, signal?: AbortSignal): Promise<T> {
     if (this.core === undefined) throw new Error(strings.runtime.connectHostFirst)
@@ -1012,6 +1058,10 @@ export class AndroidRemoteConnection {
     this.transport = undefined
     this.proxy = undefined
     this.pluginRouteSupported = false
+    this.pluginPlatformSupported = false
+    this.pluginCatalog = { supported: false, legacyHost: true, plugins: [] }
+    this.pluginPlatformClient?.client.dispose()
+    this.pluginPlatformClient = undefined
     this.botClient = undefined
     this.codex = undefined
     this.codexAvailable = false
