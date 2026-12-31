@@ -3,15 +3,16 @@ import * as Application from 'expo-application'
 import { copyText } from '../ui/copy-text'
 import * as IntentLauncher from 'expo-intent-launcher'
 import { ActivityIndicator, BackHandler, Linking, Platform, ScrollView, StyleSheet, Text, View } from 'react-native'
-import { ArrowUp, BatteryCharging, Bell, BellRing, Bot, Cable, Check, ChevronDown, ChevronUp, Clock, Copy, Download, ExternalLink, Fingerprint, FolderPen, Globe, Hash, History, Info, KeyRound, Languages, Layers, ListCollapse, LogOut, Network, Palette, PanelTop, RotateCcw, Route, Server, ShieldAlert, ShieldCheck, Smartphone, Terminal, UserRound, Vibrate, X, Zap, type LucideIcon } from 'lucide-react-native'
+import { ArrowUp, BatteryCharging, Bell, BellRing, Cable, Check, ChevronDown, ChevronUp, Clock, Copy, Download, ExternalLink, Fingerprint, FolderPen, Globe, Hash, History, Info, KeyRound, Languages, Layers, ListCollapse, LogOut, Network, Palette, PanelTop, Puzzle, RotateCcw, Route, Server, ShieldAlert, ShieldCheck, Smartphone, Terminal, UserRound, Vibrate, X, Zap, type LucideIcon } from 'lucide-react-native'
 import { AboutScreen } from './about-screen'
-import { DsBotSettingsModal } from './bot/ds-bot-settings-screen'
 import { ChatAppearanceScreen } from './chat-appearance-screen'
 import { DeviceConnectionInfo } from './device-screens'
 import { DiagnosticsScreen } from './diagnostics-screen'
+import { PluginSettingsIndexScreen } from '../plugins/plugin-settings-index-screen'
+import { resolveLauncherPlugins } from '../plugins/readiness'
 import { useUpdateCheck } from '../services/app-update'
 import { clearDownloads } from '../services/download-cache'
-import { browsePreference, useBrowseMemory } from '../services/browse-memory'
+import { browsePreference, browseScope, getCachedPluginAccess, useBrowseMemory } from '../services/browse-memory'
 import { connectionLogEntries, subscribeConnectionLog } from '../services/connection-log'
 import { foregroundService } from '../services/foreground-service'
 import { openMembershipPlan, openSettingsUrl } from '../services/membership'
@@ -76,7 +77,7 @@ function AccountMembershipRows({ active, baseUrl, identity }: { active: boolean;
   </>
 }
 
-type SettingsSection = 'general' | 'chat' | 'bots' | 'permissions' | 'connection' | 'logs' | 'account' | 'about'
+type SettingsSection = 'general' | 'chat' | 'extensions' | 'permissions' | 'connection' | 'logs' | 'account' | 'about'
 type SettingsDetailSubpage = 'language' | 'activityDock' | 'quickPromptAction' | 'busySend'
 
 export function SettingsScreen({
@@ -168,9 +169,19 @@ export function SettingsScreen({
   const defaultPermission = useAppStore(state => state.defaultPermissionPreset)
   const setDefaultPermission = useAppStore(state => state.setDefaultPermissionPreset)
   const [permissionSaving, setPermissionSaving] = useState(false)
-  const [dsBotSettingsOpen, setDsBotSettingsOpen] = useState(false)
+  const [extensionsSettingsOpen, setExtensionsSettingsOpen] = useState(false)
+  const connected = useAppStore(state => state.connection.phase === 'connected')
+  const hostPluginAccess = useAppStore(state => state.hostPluginAccess)
+  const hostPluginRouteSupported = useAppStore(state => state.hostPluginRouteSupported)
+  const hostScope = useAppStore(browseScope)
   const botTeamState = useBotTeamStore(state => state.state)
-  const mainBotName = botTeamState?.bots.find(b => b.main)?.name ?? botTeamState?.bots[0]?.name ?? 'Chief'
+  const installedWorkspacePluginsCount = resolveLauncherPlugins({
+    connected,
+    pluginAccess: hostPluginAccess,
+    cachedPluginAccess: hostScope ? getCachedPluginAccess(hostScope) : undefined,
+    pluginRouteSupported: hostPluginRouteSupported,
+    botStateLoaded: botTeamState !== undefined,
+  }).filter(item => item.installed).length
   const reset = useAppStore(state => state.resetLocalData)
   const signOut = useAppStore(state => state.signOut)
   const { colors } = useTheme()
@@ -189,7 +200,7 @@ export function SettingsScreen({
     setActivityDockPickerOpen(false)
     setQuickPromptActionPickerOpen(false)
     setBusySendPickerOpen(false)
-    setDsBotSettingsOpen(false)
+    setExtensionsSettingsOpen(false)
     setAppearanceOpen(false)
     setDiagnosticsOpen(false)
     setAboutOpen(false)
@@ -655,7 +666,7 @@ export function SettingsScreen({
   const sections: Record<SettingsSection, { label: string; icon: LucideIcon }> = {
     general: { label: `${zhCN.settings.general} · ${zhCN.settings.appearance}`, icon: Palette },
     chat: { label: `${zhCN.settings.chat} · ${zhCN.comfort.continueWork}`, icon: Layers },
-    bots: { label: zhCN.bots.dsBotSettings, icon: Bot },
+    extensions: { label: zhCN.extensions.title, icon: Puzzle },
     permissions: { label: zhCN.settings.defaultPermission, icon: ShieldCheck },
     connection: { label: zhCN.devices.secureConnection, icon: Network },
     logs: { label: zhCN.settings.connectionLog, icon: Terminal },
@@ -701,8 +712,8 @@ export function SettingsScreen({
               </GroupCard>
             </ChatAppearanceScreen>
           )}
-          {section === 'bots' && (
-            <DsBotSettingsModal visible embeddedTitle={sectionTitle} sectionResetKey={sectionResetKey} active={active} onClose={onBack} />
+          {section === 'extensions' && (
+            <PluginSettingsIndexScreen visible embeddedTitle={sectionTitle} active={active} onClose={onBack} />
           )}
           {section === 'logs' && <DiagnosticsScreen embedded onBack={onBack} />}
           {section === 'about' && <AboutScreen embedded onBack={onBack} />}
@@ -795,15 +806,15 @@ export function SettingsScreen({
             <GroupCard>
               {comfortRows}
               <GroupRow
-                icon={Bot}
-                label={zhCN.bots.dsBotSettings}
+                icon={Puzzle}
+                label={zhCN.extensions.title}
                 detail={
-                  botTeamState
-                    ? zhCN.bots.dsBotSettingsSummary(mainBotName, botTeamState.bots.length)
-                    : zhCN.bots.dsBotSettingsDisconnected
+                  connected
+                    ? zhCN.extensions.settingsSummary(installedWorkspacePluginsCount)
+                    : zhCN.extensions.settingsSummaryOffline
                 }
                 chevron
-                onPress={() => setDsBotSettingsOpen(true)}
+                onPress={() => setExtensionsSettingsOpen(true)}
               />
             </GroupCard>
             {comfort.error !== undefined && <Text style={styles.preferenceError} accessibilityRole="alert">{comfort.error}</Text>}
@@ -861,7 +872,13 @@ export function SettingsScreen({
       </BlurHeaderFrame>
       )}
       {renderPickerSheet('language')}
-      {(!splitNav || dsBotSettingsOpen) && <DsBotSettingsModal visible={dsBotSettingsOpen} onClose={() => setDsBotSettingsOpen(false)} />}
+      {(!splitNav || extensionsSettingsOpen) && (
+        <PluginSettingsIndexScreen
+          visible={extensionsSettingsOpen}
+          active={active && extensionsSettingsOpen}
+          onClose={() => setExtensionsSettingsOpen(false)}
+        />
+      )}
       {renderPickerSheet('activityDock')}
       {renderPickerSheet('quickPromptAction')}
       {renderPickerSheet('busySend')}

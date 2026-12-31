@@ -92,6 +92,9 @@ export class AndroidRemoteRuntime {
   hasSessionEvents() { return typeof this.client.hasSessionEvents === 'function' ? this.client.hasSessionEvents() : false }
   hasWorkspaceGit() { return typeof this.client.hasWorkspaceGit === 'function' ? this.client.hasWorkspaceGit() : false }
   hasWorkspaceGitTurns() { return typeof this.client.hasWorkspaceGitTurns === 'function' ? this.client.hasWorkspaceGitTurns() : false }
+  hasPluginRoute() { return typeof this.client.hasPluginRoute === 'function' ? this.client.hasPluginRoute() : false }
+  hasGrindPlugin() { return typeof this.client.hasGrindPlugin === 'function' ? this.client.hasGrindPlugin() : false }
+  getPluginAccess() { return typeof this.client.getPluginAccess === 'function' ? this.client.getPluginAccess() : undefined }
   hasAcpMessageFork() { return typeof this.client.hasAcpMessageFork === 'function' ? this.client.hasAcpMessageFork() : false }
   hasCodex() { return this.client.hasCodex() }
   requireCursor() { return this.client.requireCursor() }

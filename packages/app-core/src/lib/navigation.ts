@@ -1,4 +1,5 @@
 import type { AttentionMode } from '@ds-harness-remote/protocol'
+import type { WorkspacePluginId } from '../plugins/types'
 
 export type AppRoute =
   | { name: 'server' }
@@ -15,7 +16,14 @@ export type AppRoute =
       attentionToken?: string
       openAttentionInbox?: boolean
     }
-  | { name: 'chat'; botConversationId?: string; externalOpenRevision?: number }
+  | {
+      name: 'chat'
+      activePluginId?: WorkspacePluginId
+      pluginItemId?: string
+      /** @deprecated Prefer `pluginItemId` with `activePluginId: 'ds-bot'`. */
+      botConversationId?: string
+      externalOpenRevision?: number
+    }
   | { name: 'settings' }
   | { name: 'appearance' }
   | { name: 'diagnostics' }
@@ -84,13 +92,15 @@ export function shouldHideSplashScreen(params: {
  * the live catalog arrives and blocks live history loading.
  */
 export function shouldSuppressAutoSessionSelect(params: {
-  botMode: boolean
+  activePluginId?: WorkspacePluginId
+  /** @deprecated Prefer `activePluginId`. */
+  botMode?: boolean
   routeName: AppRoute['name']
   connectionPhase: ConnectionPhaseLike
   resolvingKnownSession: boolean
   inboundSharePickSession?: boolean
 }): boolean {
-  if (params.botMode) return true
+  if (params.activePluginId !== undefined || params.botMode) return true
   if (params.resolvingKnownSession) return true
   if (params.inboundSharePickSession) return true
   if (params.routeName === 'connecting') return true

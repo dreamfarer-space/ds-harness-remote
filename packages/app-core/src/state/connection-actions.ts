@@ -1,4 +1,4 @@
-import { browseScope, useBrowseMemory } from '../services/browse-memory'
+import { browseScope, savePluginAccessSnapshot, useBrowseMemory } from '../services/browse-memory'
 import { friendlyError, isSessionAuthError } from '../lib/errors'
 import { initialProbeTransports, type PreferredTransport } from '../lib/network-route'
 import { invalidateCatalogMetadata, registerAcpBackendId } from '../lib/session-backend'
@@ -102,6 +102,9 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
         hostSessionEvents: false,
         hostWorkspaceGit: false,
         hostWorkspaceGitTurns: false,
+        hostPluginRouteSupported: false,
+        hostGrindPluginSupported: false,
+        hostPluginAccess: undefined,
         acpMessageForkSupported: false,
         codexAvailable: false,
         cursorAvailable: false,
@@ -238,6 +241,9 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
                   hostSessionEvents: false,
                   hostWorkspaceGit: false,
                   hostWorkspaceGitTurns: false,
+                  hostPluginRouteSupported: false,
+                  hostGrindPluginSupported: false,
+                  hostPluginAccess: undefined,
                   acpMessageForkSupported: false,
                   codexAvailable: false,
                   cursorAvailable: false,
@@ -281,11 +287,15 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
           delete next[routeSignature]
           return Object.keys(next).length > 0 ? next : undefined
         })()
+        const hostPluginAccess = runtime.connection.getPluginAccess?.()
         set({
           hostDescriptor,
           hostSessionEvents: runtime.connection.hasSessionEvents(),
           hostWorkspaceGit: runtime.connection.hasWorkspaceGit?.() ?? false,
           hostWorkspaceGitTurns: runtime.connection.hasWorkspaceGitTurns?.() ?? false,
+          hostPluginRouteSupported: runtime.connection.hasPluginRoute?.() ?? false,
+          hostGrindPluginSupported: runtime.connection.hasGrindPlugin?.() ?? false,
+          hostPluginAccess,
           acpMessageForkSupported: runtime.connection.hasAcpMessageFork?.() ?? false,
           codexAvailable: runtime.connection.hasCodex(),
           cursorAvailable: runtime.connection.hasCursor(),
@@ -305,6 +315,9 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
           ...(connectedStats.mode !== 'Relay' && connectedStats.mode !== 'Disconnected' ? { relayDowngrades: clearedDowngrades } : {}),
         })
         runtime.connectionStartedAt = Date.now()
+        if (hostPluginAccess !== undefined) {
+          savePluginAccessSnapshot(scope, hostPluginAccess)
+        }
         void useAttentionStore.getState().attachConnection({
           hostId: device.deviceId,
           generation,
@@ -358,6 +371,9 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
           ...(failedStage === 'transport' ? { relayDowngrades: recordRelayDowngrade(get().relayDowngrades, routeSignature, 'transport') } : {}),
           hostWorkspaceGit: false,
           hostWorkspaceGitTurns: false,
+          hostPluginRouteSupported: false,
+          hostGrindPluginSupported: false,
+          hostPluginAccess: undefined,
           acpMessageForkSupported: false,
           codexAvailable: false,
           cursorAvailable: false,
@@ -527,6 +543,9 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
         hostSessionEvents: false,
         hostWorkspaceGit: false,
         hostWorkspaceGitTurns: false,
+        hostPluginRouteSupported: false,
+        hostGrindPluginSupported: false,
+        hostPluginAccess: undefined,
         acpMessageForkSupported: false,
         codexAvailable: false,
         cursorAvailable: false,
@@ -585,6 +604,9 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
           hostSessionEvents: false,
           hostWorkspaceGit: false,
           hostWorkspaceGitTurns: false,
+          hostPluginRouteSupported: false,
+          hostGrindPluginSupported: false,
+          hostPluginAccess: undefined,
           acpMessageForkSupported: false,
           codexAvailable: false,
           archivedSessionsLoading: false,

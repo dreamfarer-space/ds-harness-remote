@@ -6,6 +6,7 @@ import { useAttentionStore } from '../../state/attention-store'
 import { useBotTeamStore } from '../../state/bot-store'
 import { browseScope, useBrowseMemory } from '../../services/browse-memory'
 import { useStoreGateSelector, type StoreGate } from '../../lib/gated-store'
+import { pluginIdFromHostMode } from '../../plugins/types'
 import type { AgentBackend, WorkspaceView } from '../../types'
 
 export function isDrawerBackendAvailable(target: AgentBackend): boolean {
@@ -80,8 +81,10 @@ export function useDrawerStore(gate: StoreGate, backend: AgentBackend) {
   const unarchiveSession = useStoreGateSelector(useAppStore, state => state.unarchiveSession, gate)
   const loadArchivedSessions = useStoreGateSelector(useAppStore, state => state.loadArchivedSessions, gate)
   const hostScope = useStoreGateSelector(useAppStore, browseScope, gate)
+  const hostPluginAccess = useStoreGateSelector(useAppStore, state => state.hostPluginAccess, gate)
+  const hostPluginRouteSupported = useStoreGateSelector(useAppStore, state => state.hostPluginRouteSupported, gate)
   const handoffOrigins = useStoreGateSelector(useBrowseMemory, state => state.handoffOrigins[hostScope], gate)
-  const persistedBotMode = useStoreGateSelector(useBrowseMemory, state => state.hostModes[hostScope] === 'bot', gate)
+  const persistedPluginId = useStoreGateSelector(useBrowseMemory, state => pluginIdFromHostMode(state.hostModes[hostScope]), gate)
   const botTeamState = useStoreGateSelector(useBotTeamStore, state => state.state, gate)
 
   const attentionStatusBySession = useMemo(() => {
@@ -171,8 +174,10 @@ export function useDrawerStore(gate: StoreGate, backend: AgentBackend) {
     unarchiveSession,
     loadArchivedSessions,
     hostScope,
+    hostPluginAccess,
+    hostPluginRouteSupported,
     handoffOrigins,
-    persistedBotMode,
+    persistedPluginId,
     botTeamState,
     backends,
     backendWorkspaces,
