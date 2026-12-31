@@ -46,6 +46,7 @@ export async function loadDeviceDescriptor(deviceId: string) {
 
 export const requireSessionTools = (sessionId?: string) => runtime.connection.requireSessionTools(sessionId)
 export const requireBotClient = () => runtime.connection.requireBotClient()
+export const requireGrindClient = () => runtime.connection.requireGrindClient()
 export const requireConnectionRpc = () => runtime.connection.createRpcCaller()
 export const getConnectionGeneration = () => runtime.connectionGeneration
 export const selectCommandRunning = (state: AppState) =>

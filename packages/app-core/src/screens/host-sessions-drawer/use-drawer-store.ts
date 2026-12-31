@@ -4,6 +4,7 @@ import { useAppStore } from '../../state/store'
 import { selectCustomAcpBackends, selectKnownMember } from '../../state/store-state'
 import { useAttentionStore } from '../../state/attention-store'
 import { useBotTeamStore } from '../../state/bot-store'
+import { useGrindStore } from '../../state/grind-store'
 import { browseScope, useBrowseMemory } from '../../services/browse-memory'
 import { useStoreGateSelector, type StoreGate } from '../../lib/gated-store'
 import { pluginIdFromHostMode } from '../../plugins/types'
@@ -87,6 +88,7 @@ export function useDrawerStore(gate: StoreGate, backend: AgentBackend) {
   const handoffOrigins = useStoreGateSelector(useBrowseMemory, state => state.handoffOrigins[hostScope], gate)
   const persistedPluginId = useStoreGateSelector(useBrowseMemory, state => pluginIdFromHostMode(state.hostModes[hostScope]), gate)
   const botTeamState = useStoreGateSelector(useBotTeamStore, state => state.state, gate)
+  const grindPendingCount = useStoreGateSelector(useGrindStore, state => state.pendingCount, gate)
 
   const attentionStatusBySession = useMemo(() => {
     const map = new Map<string, AttentionStatus>()
@@ -182,6 +184,7 @@ export function useDrawerStore(gate: StoreGate, backend: AgentBackend) {
     handoffOrigins,
     persistedPluginId,
     botTeamState,
+    grindPendingCount,
     backends,
     agentsOnly,
     backendWorkspaces,

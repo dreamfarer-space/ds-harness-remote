@@ -26,6 +26,7 @@ import { createModalActionQueue } from '../screens/chat/modal-action-queue'
 import { browseScope, getCachedPluginAccess } from '../services/browse-memory'
 import { loadPluginInventory, setPluginEnabled, type PluginBundleView } from '../services/plugin-inventory'
 import { useBotTeamStore } from '../state/bot-store'
+import { useGrindStore } from '../state/grind-store'
 import { useAppStore } from '../state/store'
 import { Alert } from '../ui/alert'
 import { GroupCard, IconButton } from '../ui/components'
@@ -77,9 +78,13 @@ export function ExtensionsLauncherSheet({
   const connected = useAppStore(state => state.connection.phase === 'connected')
   const hostPluginAccess = useAppStore(state => state.hostPluginAccess)
   const hostPluginRouteSupported = useAppStore(state => state.hostPluginRouteSupported)
+  const hostGrindPluginSupported = useAppStore(state => state.hostGrindPluginSupported)
   const refreshPluginAccess = useAppStore(state => state.refreshPluginAccess)
   const scope = useAppStore(browseScope)
   const botState = useBotTeamStore(state => state.state)
+  // Subscribe to Grind state so live summary & pending badges re-render immediately.
+  useGrindStore(state => state.lastSyncedAt)
+  useGrindStore(state => state.pendingCount)
 
   const [inventoryBundles, setInventoryBundles] = useState<readonly PluginBundleView[]>()
   const [refreshing, setRefreshing] = useState(false)
@@ -107,11 +112,12 @@ export function ExtensionsLauncherSheet({
         refreshPluginAccess(),
         loadPluginInventory().then(inv => setInventoryBundles(inv.bundles)).catch(() => undefined),
         useBotTeamStore.getState().refresh(true),
+        hostGrindPluginSupported ? useGrindStore.getState().refreshOverview(true) : Promise.resolve(),
       ])
     } finally {
       setRefreshing(false)
     }
-  }, [connected, refreshPluginAccess])
+  }, [connected, hostGrindPluginSupported, refreshPluginAccess])
 
   useEffect(() => {
     if (visible && connected) {

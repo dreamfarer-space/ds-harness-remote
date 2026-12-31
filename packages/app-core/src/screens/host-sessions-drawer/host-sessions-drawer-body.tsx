@@ -5,6 +5,7 @@ import { Star, X } from 'lucide-react-native'
 import { useAppStore } from '../../state/store'
 import { dispatchSessionCatalogCommand } from '../../state/session-catalog-commands'
 import { isKnownBotSessionId, useBotTeamStore } from '../../state/bot-store'
+import { useGrindStore } from '../../state/grind-store'
 import type { AgentBackend, RemoteSession, WorkspaceView } from '../../types'
 import { strings } from '../../locales/i18n'
 import { Alert } from '../../ui/alert'
@@ -786,9 +787,9 @@ export const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
 
   const pendingPluginCount = useMemo(
     () => getAggregatedPendingCount(),
-    // Recompute whenever bot team state updates.
+    // Recompute whenever bot team or Grind state updates.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [store.botTeamState],
+    [store.botTeamState, store.grindPendingCount],
   )
   const activeDrawerPluginDef = drawerMode === 'agent' ? undefined : getWorkspacePlugin(drawerMode)
   const activeDrawerPluginReadiness = useMemo(() => {
@@ -809,6 +810,8 @@ export const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
     try {
       if (pluginId === 'ds-bot') {
         useBotTeamStore.getState().setSelectedId(itemId)
+      } else if (pluginId === 'grind') {
+        useGrindStore.getState().setSelectedItemId(itemId)
       }
       onSelectPluginItem?.(itemId, pluginId)
       if (inline) {

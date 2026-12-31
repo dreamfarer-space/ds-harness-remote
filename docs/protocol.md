@@ -2751,4 +2751,5 @@ A Host that exposes read-only Git change inspection advertises `workspace.git.re
   - 仅放行经审计的 11 组 `/diagnostic-tutor/*` 白名单路由；拒绝 `POST /study/update`、`POST /course/notes/save`、`POST /book/import`、本地/社区/OpenAI/SAPI TTS 配置与合成、`POST /hear/text`、`POST /web/search|add`、`/obsidian/*` 与 `/share/*`，拒绝路径穿越与方法错配。
   - `/diagnostic-tutor/picture/one` 线性时间校验 `PICK` 并禁止任意 URL 透传，响应硬上限 2 MiB（`RESPONSE_TOO_LARGE`）；`/diagnostic-tutor/book/page` 单页 base64 硬上限 3 MiB；`/diagnostic-tutor/voice/state` 递归脱敏敏感键（API Key、Token、Endpoint、本地路径、TTS 配置）。
   - 仅经 `127.0.0.1` loopback + `browserCookie` 转发，每次 `await` 后复检 `AbortSignal`、本地开关与路由归属；`GET` 遇 401 最多刷新一次 cookie，`POST` 绝不重放。
+  - 客户端（`app-core` 与 HarmonyOS）消费 `pluginAccess` 决定插件就绪态，不主动探测未授权路由；Grind 客户端对所有 `POST` 变更保持单次提交（不自动重试），白板仅使用原生视图（Tier 1 原生渲染，Tier 2 交互仿真降级为只读概要与桌面提示卡，不引入 WebView）。
 

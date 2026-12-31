@@ -5,9 +5,14 @@ import { DsBotSettingsModal } from '../screens/bot/ds-bot-settings-screen'
 import { BotModeScreen } from '../screens/bot-mode-screen'
 import { BotSidebarSection } from '../screens/bot-sidebar-section'
 import { object, pendingBotRequests, text, type BotState } from '../services/bot-catalog'
+import { summarizeGrindActivity } from '../services/grind-catalog'
 import { useBotTeamStore } from '../state/bot-store'
+import { useGrindStore } from '../state/grind-store'
 import { getWorkspacePluginMetadata } from './catalog'
-import { GrindBrandIcon, GrindMainSkeleton, GrindSettingsModal, GrindSidebarSkeleton } from './grind-placeholder'
+import { GrindBrandIcon } from './grind/brand-icon'
+import { GrindMainScreen } from './grind/grind-main-screen'
+import { GrindSettingsScreen } from './grind/grind-settings-screen'
+import { GrindSidebarSection } from './grind/grind-sidebar-section'
 import type { PluginReadiness, WorkspacePluginId, WorkspacePluginMetadata } from './types'
 
 const DS_BOT_BRAND = { id: '', avatar: { shape: 'whale' }, color: 'deepseek' }
@@ -149,27 +154,40 @@ export const WORKSPACE_PLUGIN_REGISTRY: Readonly<Record<WorkspacePluginId, Works
     title: 'Grind',
     getDescription: () => strings.extensions.grindDescription,
     renderIcon: size => <GrindBrandIcon size={size} />,
-    getPendingCount: () => 0,
-    getLiveSummary: () => undefined,
+    getPendingCount: () => useGrindStore.getState().pendingCount,
+    getLiveSummary: () => {
+      const grind = useGrindStore.getState()
+      const summary = summarizeGrindActivity({ topics: grind.topics, recall: grind.recall })
+      if (summary === undefined) return undefined
+      return strings.extensions.grindSummary(summary.activeTopics, summary.dueRecall)
+    },
     renderDrawerBody: props => (
-      <GrindSidebarSkeleton
+      <GrindSidebarSection
         readiness={props.readiness}
+        refreshing={props.refreshing}
+        onRefresh={props.onRefresh}
+        searchQuery={props.searchQuery}
+        onSearchChange={props.onSearchChange}
+        onSelectItem={props.onSelectItem}
         onOpenSettings={props.onOpenSettings}
         onOpenPlugins={props.onOpenPlugins}
       />
     ),
     renderMainPane: props => (
-      <GrindMainSkeleton
+      <GrindMainScreen
         readiness={props.readiness}
+        selectedItemId={props.selectedItemId}
+        onSelectItem={props.onSelectItem}
         onOpenDrawer={props.onOpenDrawer}
         onBackToAgent={props.onBackToAgent}
         onOpenSettings={props.onOpenSettings}
         onOpenPlugins={props.onOpenPlugins}
         splitView={props.splitView}
+        screenActive={props.screenActive}
       />
     ),
     renderSettingsModal: props => (
-      <GrindSettingsModal
+      <GrindSettingsScreen
         visible={props.visible}
         onClose={props.onClose}
         embeddedTitle={props.embeddedTitle}

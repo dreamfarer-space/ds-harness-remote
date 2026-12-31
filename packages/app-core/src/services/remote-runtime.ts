@@ -94,6 +94,7 @@ export class AndroidRemoteRuntime {
     return this.client.readSessionImageAttachment(sessionId, attachment, signal)
   }
   requireBotClient() { return this.client.requireBotClient() }
+  requireGrindClient() { return this.client.requireGrindClient() }
   requireCodex() { return this.client.requireCodex() }
   requireSessionTools(sessionId?: string) { return this.client.requireSessionTools(sessionId) }
   hasSessionEvents() { return typeof this.client.hasSessionEvents === 'function' ? this.client.hasSessionEvents() : false }

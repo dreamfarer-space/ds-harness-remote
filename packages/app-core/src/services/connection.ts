@@ -25,6 +25,7 @@ import {
   AgentAcpClient,
   ClientLiveTransportUpgrader,
   CodexRemoteClient,
+  GrindRemoteClient,
   HarnessAlphaClient,
   RemoteClientCore,
   RemoteClientError,
@@ -127,6 +128,7 @@ export class AndroidRemoteConnection {
   private pushWakeSupported = false
   private attentionClient?: RemoteAttentionClient
   private botClient?: { core: RemoteClientCore; proxy: RemoteHarnessClient; client: BotRemoteClient }
+  private grindClient?: { core: RemoteClientCore; proxy: RemoteHarnessClient; client: GrindRemoteClient }
   private core?: RemoteClientCore
   private proxy?: RemoteHarnessClient
   private codex?: CodexRemoteClient
@@ -544,6 +546,7 @@ export class AndroidRemoteConnection {
     this.grindPluginSupported = features.grindPlugin === true
     this.pluginAccess = features.pluginAccess
     if (!this.pluginRouteSupported) this.botClient = undefined
+    if (!this.grindPluginSupported) this.grindClient = undefined
     this.lanWeb = features.capabilities.includes(DSH_WEB_LAN_CAPABILITY)
     this.lanWebIpv6 = features.capabilities.includes(DSH_WEB_LAN_IPV6_CAPABILITY)
     this.sameLinkIpv6Endpoints = features.sameLinkIpv6Endpoints?.map(endpoint => endpoint.toLowerCase()) ?? []
@@ -671,6 +674,19 @@ export class AndroidRemoteConnection {
       },
     )
     this.botClient = { core, proxy, client }
+    return client
+  }
+
+  requireGrindClient(): GrindRemoteClient {
+    const core = this.core
+    const proxy = this.proxy
+    if (core === undefined || proxy === undefined) throw new Error(strings.runtime.connectHostFirst)
+    if (!this.grindPluginSupported) throw new Error(strings.extensions.statusHostAuthRequired)
+    if (this.grindClient !== undefined && this.grindClient.core === core && this.grindClient.proxy === proxy) {
+      return this.grindClient.client
+    }
+    const client = new GrindRemoteClient(core)
+    this.grindClient = { core, proxy, client }
     return client
   }
 
@@ -1032,6 +1048,7 @@ export class AndroidRemoteConnection {
     this.grindPluginSupported = false
     this.pluginAccess = undefined
     this.botClient = undefined
+    this.grindClient = undefined
     this.codex = undefined
     this.codexAvailable = false
     this.workspaceGitSupported = false
