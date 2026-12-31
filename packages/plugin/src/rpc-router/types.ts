@@ -10,6 +10,7 @@ import type { LanUploadHost } from '../lan-upload.js'
 import type { SafeLogger } from '../logging.js'
 import type { LoopbackHost } from '../loopback-host.js'
 import type { ModelShareHost } from '../model-share/host.js'
+import type { PluginPlatformPeer } from '../plugin-platform/index.js'
 import type { PluginRouteBridge } from '../plugin-route-bridge.js'
 import type { RemoteCompactionOperations, RemoteCompactionOwner } from '../remote-compaction-operations.js'
 import { RpcError } from '../safe-error.js'
@@ -62,6 +63,7 @@ export interface RpcRouterOptions {
   enableLargeSecureMessages?: () => void
   pluginStream?: import('../plugin-stream.js').PluginStreamPeer
   modelShare?: ModelShareHost
+  pluginPlatform?: PluginPlatformPeer
 }
 
 export interface NormalizedRpcRouterDeps extends Omit<RpcRouterOptions, 'maxPending' | 'capabilities'> {

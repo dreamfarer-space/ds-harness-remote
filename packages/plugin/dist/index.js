@@ -65391,9 +65391,12 @@ var modelShareCloseResponseSchema = external_exports.object({ closed: external_e
 
 // packages/protocol/dist/plugin-declarative-ui.js
 var DECLARATIVE_UI_SCHEMA_VERSION = 1;
+var MAX_DECLARATIVE_UI_NODES = 256;
+var MAX_DECLARATIVE_UI_DEPTH = 6;
 var MAX_DECLARATIVE_UI_HEADER_ACTIONS = 4;
 var MAX_DECLARATIVE_UI_FOOTER_ACTIONS = 4;
 var MAX_DECLARATIVE_UI_LIST_ITEMS = 100;
+var MAX_DECLARATIVE_UI_TABS = 8;
 var MAX_DECLARATIVE_UI_FORM_FIELDS = 32;
 var MAX_DECLARATIVE_UI_SELECT_OPTIONS = 64;
 var MAX_DECLARATIVE_UI_KEY_VALUE_ITEMS = 32;
@@ -65453,6 +65456,11 @@ function hasPrototypePollutionKey(value, maxDepth = 16) {
     return false;
   };
   return walk(value, 0);
+}
+function assertNoPrototypePollution(value, maxDepth = 16) {
+  if (hasPrototypePollutionKey(value, maxDepth)) {
+    throw new Error("Input contains forbidden prototype keys or exceeds maximum nesting depth.");
+  }
 }
 function isSafeUiText(value) {
   if (CONTROL_CHAR_PATTERN.test(value))
@@ -65746,6 +65754,123 @@ var declarativeUiUnknownNodeSchema = external_exports.object({
   originalType: pluginSlugSchema,
   fallbackText: safeTextSchema(0, MAX_DECLARATIVE_UI_SHORT_TEXT_LENGTH).optional()
 }).strict();
+function parseNodeWithBudget(raw, depth, budget) {
+  if (depth > MAX_DECLARATIVE_UI_DEPTH) {
+    throw new Error(`Declarative UI tree exceeds maximum depth of ${MAX_DECLARATIVE_UI_DEPTH}.`);
+  }
+  if (budget.remainingNodes <= 0) {
+    throw new Error(`Declarative UI document exceeds maximum node count of ${MAX_DECLARATIVE_UI_NODES}.`);
+  }
+  budget.remainingNodes -= 1;
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("Declarative UI node must be a plain object.");
+  }
+  const record15 = raw;
+  const rawType = record15.type;
+  if (typeof rawType !== "string" || rawType.length === 0) {
+    throw new Error("Declarative UI node must declare a non-empty string type.");
+  }
+  if (!KNOWN_NODE_TYPE_SET.has(rawType)) {
+    if (!budget.allowUnknownNodes) {
+      throw new Error(`Unsupported declarative UI node type: ${rawType}`);
+    }
+    const parsedType2 = pluginSlugSchema.safeParse(rawType);
+    if (!parsedType2.success) {
+      throw new Error("Unknown declarative UI node type must be a valid slug.");
+    }
+    const fallbackNode = {
+      type: "unknown",
+      originalType: parsedType2.data
+    };
+    if (typeof record15.id === "string" && pluginNodeIdSchema.safeParse(record15.id).success) {
+      fallbackNode.id = record15.id;
+    }
+    if (typeof record15.fallbackText === "string" && record15.fallbackText.length <= MAX_DECLARATIVE_UI_SHORT_TEXT_LENGTH && isSafeUiText(record15.fallbackText)) {
+      fallbackNode.fallbackText = record15.fallbackText;
+    }
+    return fallbackNode;
+  }
+  switch (rawType) {
+    case "text":
+      return declarativeUiTextNodeSchema.parse(record15);
+    case "markdown":
+      return declarativeUiMarkdownNodeSchema.parse(record15);
+    case "badge":
+      return declarativeUiBadgeNodeSchema.parse(record15);
+    case "metric":
+      return declarativeUiMetricNodeSchema.parse(record15);
+    case "key-value":
+      return declarativeUiKeyValueNodeSchema.parse(record15);
+    case "banner":
+      return declarativeUiBannerNodeSchema.parse(record15);
+    case "progress":
+      return declarativeUiProgressNodeSchema.parse(record15);
+    case "empty-state":
+      return declarativeUiEmptyStateNodeSchema.parse(record15);
+    case "divider":
+      return declarativeUiDividerNodeSchema.parse(record15);
+    case "list":
+      return declarativeUiListNodeSchema.parse(record15);
+    case "action-button":
+      return declarativeUiActionButtonNodeSchema.parse(record15);
+    case "form":
+      return declarativeUiFormNodeSchema.parse(record15);
+    case "unknown":
+      return declarativeUiUnknownNodeSchema.parse(record15);
+    case "section": {
+      const shell = external_exports.object({
+        type: external_exports.literal("section"),
+        id: pluginNodeIdSchema.optional(),
+        title: safeTrimmedTextSchema(1, MAX_DECLARATIVE_UI_TITLE_LENGTH).optional(),
+        subtitle: safeTextSchema(0, MAX_DECLARATIVE_UI_SUBTITLE_LENGTH).optional(),
+        collapsible: external_exports.boolean().optional(),
+        collapsed: external_exports.boolean().optional(),
+        children: external_exports.array(external_exports.unknown())
+      }).strict().parse(record15);
+      return {
+        ...shell,
+        children: shell.children.map((child) => parseNodeWithBudget(child, depth + 1, budget))
+      };
+    }
+    case "card": {
+      const shell = external_exports.object({
+        type: external_exports.literal("card"),
+        id: pluginNodeIdSchema.optional(),
+        title: safeTrimmedTextSchema(1, MAX_DECLARATIVE_UI_TITLE_LENGTH).optional(),
+        subtitle: safeTextSchema(0, MAX_DECLARATIVE_UI_SUBTITLE_LENGTH).optional(),
+        badge: declarativeUiInlineBadgeSchema.optional(),
+        action: declarativeUiActionBindingSchema.optional(),
+        children: external_exports.array(external_exports.unknown())
+      }).strict().parse(record15);
+      return {
+        ...shell,
+        children: shell.children.map((child) => parseNodeWithBudget(child, depth + 1, budget))
+      };
+    }
+    case "tabs": {
+      const shell = external_exports.object({
+        type: external_exports.literal("tabs"),
+        id: pluginNodeIdSchema.optional(),
+        activeTabId: pluginNodeIdSchema.optional(),
+        tabs: external_exports.array(external_exports.object({
+          id: pluginNodeIdSchema,
+          label: safeTrimmedTextSchema(1, 48),
+          badge: safeTextSchema(1, 24).optional(),
+          children: external_exports.array(external_exports.unknown())
+        }).strict()).min(1).max(MAX_DECLARATIVE_UI_TABS).refine((tabs) => new Set(tabs.map((tab) => tab.id)).size === tabs.length, "Tab IDs must be unique.")
+      }).strict().parse(record15);
+      return {
+        ...shell,
+        tabs: shell.tabs.map((tab) => ({
+          ...tab,
+          children: tab.children.map((child) => parseNodeWithBudget(child, depth + 1, budget))
+        }))
+      };
+    }
+    default:
+      throw new Error(`Unsupported declarative UI node type: ${rawType}`);
+  }
+}
 var declarativeUiDocumentShellSchema = external_exports.object({
   version: external_exports.literal(DECLARATIVE_UI_SCHEMA_VERSION),
   screenId: pluginSlugSchema,
@@ -65757,6 +65882,33 @@ var declarativeUiDocumentShellSchema = external_exports.object({
   sections: external_exports.array(external_exports.unknown()).optional(),
   footerActions: external_exports.array(declarativeUiActionButtonNodeSchema).max(MAX_DECLARATIVE_UI_FOOTER_ACTIONS).optional()
 }).strict();
+function parseDeclarativeUiDocument(input4, options = {}) {
+  assertNoPrototypePollution(input4, 32);
+  const shell = declarativeUiDocumentShellSchema.parse(input4);
+  const budget = {
+    remainingNodes: MAX_DECLARATIVE_UI_NODES,
+    allowUnknownNodes: options.allowUnknownNodes ?? true
+  };
+  const parsedNodes = shell.nodes?.map((node2) => parseNodeWithBudget(node2, 1, budget));
+  const parsedSections = shell.sections?.map((section) => {
+    const parsed = parseNodeWithBudget(section, 1, budget);
+    if (parsed.type !== "section") {
+      throw new Error("Entries in document.sections must be section nodes.");
+    }
+    return parsed;
+  });
+  return {
+    version: shell.version,
+    screenId: shell.screenId,
+    title: shell.title,
+    ...shell.subtitle === void 0 ? {} : { subtitle: shell.subtitle },
+    ...shell.refreshable === void 0 ? {} : { refreshable: shell.refreshable },
+    ...shell.headerActions === void 0 ? {} : { headerActions: shell.headerActions },
+    ...parsedNodes === void 0 ? {} : { nodes: parsedNodes },
+    ...parsedSections === void 0 ? {} : { sections: parsedSections },
+    ...shell.footerActions === void 0 ? {} : { footerActions: shell.footerActions }
+  };
+}
 var pluginUiToastSchema = external_exports.object({
   message: safeTrimmedTextSchema(1, MAX_DECLARATIVE_UI_SHORT_TEXT_LENGTH),
   tone: external_exports.enum(["info", "success", "warning", "error"]).optional(),
@@ -65769,6 +65921,10 @@ var pluginUiActionRequestSchema = external_exports.object({
   payload: boundedPayloadObjectSchema.optional(),
   idempotencyKey: pluginIdempotencyKeySchema.optional()
 }).strict();
+function parsePluginUiActionRequest(input4) {
+  assertNoPrototypePollution(input4, MAX_DECLARATIVE_UI_PAYLOAD_DEPTH + 2);
+  return pluginUiActionRequestSchema.parse(input4);
+}
 var patchShellSchema = external_exports.object({
   kind: external_exports.literal("patch"),
   screenId: pluginSlugSchema,
@@ -65802,8 +65958,68 @@ var noopResultSchema = external_exports.object({
   kind: external_exports.literal("noop"),
   toast: pluginUiToastSchema.optional()
 }).strict();
+function parsePluginUiActionResult(input4, options = {}) {
+  assertNoPrototypePollution(input4, 32);
+  if (input4 === null || typeof input4 !== "object" || Array.isArray(input4)) {
+    throw new Error("Plugin UI action result must be an object.");
+  }
+  const kind = input4.kind;
+  switch (kind) {
+    case "document": {
+      const shell = external_exports.object({
+        kind: external_exports.literal("document"),
+        document: external_exports.unknown(),
+        toast: pluginUiToastSchema.optional()
+      }).strict().parse(input4);
+      return {
+        kind: "document",
+        document: parseDeclarativeUiDocument(shell.document, options),
+        ...shell.toast === void 0 ? {} : { toast: shell.toast }
+      };
+    }
+    case "patch": {
+      const shell = patchShellSchema.parse(input4);
+      const budget = {
+        remainingNodes: MAX_DECLARATIVE_UI_NODES,
+        allowUnknownNodes: options.allowUnknownNodes ?? true
+      };
+      const parsedNodes = shell.nodes?.map((node2) => parseNodeWithBudget(node2, 1, budget));
+      const parsedSections = shell.sections?.map((section) => {
+        const parsed = parseNodeWithBudget(section, 1, budget);
+        if (parsed.type !== "section") {
+          throw new Error("Entries in patch.sections must be section nodes.");
+        }
+        return parsed;
+      });
+      return {
+        kind: "patch",
+        screenId: shell.screenId,
+        ...shell.title === void 0 ? {} : { title: shell.title },
+        ...shell.subtitle === void 0 ? {} : { subtitle: shell.subtitle },
+        ...shell.headerActions === void 0 ? {} : { headerActions: shell.headerActions },
+        ...parsedNodes === void 0 ? {} : { nodes: parsedNodes },
+        ...parsedSections === void 0 ? {} : { sections: parsedSections },
+        ...shell.footerActions === void 0 ? {} : { footerActions: shell.footerActions },
+        ...shell.toast === void 0 ? {} : { toast: shell.toast }
+      };
+    }
+    case "navigate":
+      return navigateResultSchema.parse(input4);
+    case "toast":
+      return toastResultSchema.parse(input4);
+    case "open-harness-session":
+      return openHarnessSessionResultSchema.parse(input4);
+    case "noop":
+      return noopResultSchema.parse(input4);
+    default:
+      throw new Error("Unsupported plugin UI action result kind.");
+  }
+}
 
 // packages/protocol/dist/plugin-platform.js
+var PLUGIN_PLATFORM_CAPABILITY = "plugin.platform.v1";
+var PLUGIN_DECLARATIVE_UI_CAPABILITY = "declarative-ui.v1";
+var PLUGIN_RPC_BRIDGE_CAPABILITY = "plugin.rpc.v1";
 var PLUGIN_CATALOG_SCHEMA_VERSION = 1;
 var MAX_PLUGIN_CATALOG_ENTRIES = 32;
 var MAX_PLUGIN_CAPABILITIES = 16;
@@ -65922,6 +66138,21 @@ var pluginCatalogSummarySchema = external_exports.object({
   updatedAt: nonNegativeSafeIntSchema2.optional(),
   plugins: external_exports.array(pluginManifestSchema).max(MAX_PLUGIN_CATALOG_ENTRIES).refine((plugins) => new Set(plugins.map((plugin) => plugin.pluginId)).size === plugins.length, "Plugin IDs in catalog must be unique.")
 }).strict();
+function parsePluginManifest(input4) {
+  assertNoPrototypePollution(input4, MAX_DECLARATIVE_UI_PAYLOAD_DEPTH);
+  return pluginManifestSchema.parse(input4);
+}
+function parsePluginCatalogSummary(input4) {
+  if (input4 === void 0 || input4 === null)
+    return void 0;
+  try {
+    assertNoPrototypePollution(input4, MAX_DECLARATIVE_UI_PAYLOAD_DEPTH);
+    const parsed = pluginCatalogSummarySchema.safeParse(input4);
+    return parsed.success ? parsed.data : void 0;
+  } catch {
+    return void 0;
+  }
+}
 var pluginCatalogListRequestSchema = external_exports.object({
   includeUnavailable: external_exports.boolean().optional()
 }).strict();
@@ -65931,11 +66162,36 @@ var pluginCatalogListResultSchema = external_exports.object({
   updatedAt: nonNegativeSafeIntSchema2,
   plugins: external_exports.array(pluginManifestSchema).max(MAX_PLUGIN_CATALOG_ENTRIES).refine((plugins) => new Set(plugins.map((plugin) => plugin.pluginId)).size === plugins.length, "Plugin IDs in catalog must be unique.")
 }).strict();
+function parsePluginCatalogListRequest(input4) {
+  assertNoPrototypePollution(input4, 4);
+  return pluginCatalogListRequestSchema.parse(input4);
+}
+function parsePluginCatalogListResult(input4) {
+  assertNoPrototypePollution(input4, MAX_DECLARATIVE_UI_PAYLOAD_DEPTH);
+  return pluginCatalogListResultSchema.parse(input4);
+}
 var pluginUiDescribeRequestSchema = external_exports.object({
   pluginId: pluginSlugSchema,
   screenId: pluginSlugSchema.optional(),
   params: declarativeUiParamsSchema.optional()
 }).strict();
+function parsePluginUiDescribeRequest(input4) {
+  assertNoPrototypePollution(input4, 6);
+  return pluginUiDescribeRequestSchema.parse(input4);
+}
+function parsePluginUiDescribeResult(input4, options = {}) {
+  assertNoPrototypePollution(input4, 32);
+  const shell = external_exports.object({
+    pluginId: pluginSlugSchema,
+    document: external_exports.unknown(),
+    updatedAt: nonNegativeSafeIntSchema2.optional()
+  }).strict().parse(input4);
+  return {
+    pluginId: shell.pluginId,
+    document: parseDeclarativeUiDocument(shell.document, options),
+    ...shell.updatedAt === void 0 ? {} : { updatedAt: shell.updatedAt }
+  };
+}
 var pluginRpcCallRequestSchema = external_exports.object({
   pluginId: pluginSlugSchema,
   method: external_exports.enum(pluginRpcHttpMethods),
@@ -65954,6 +66210,14 @@ var pluginRpcCallResultSchema = external_exports.object({
   maxDepth: MAX_PLUGIN_RPC_JSON_DEPTH,
   maxBytes: MAX_PLUGIN_RPC_RESPONSE_BYTES
 }), "Plugin RPC response data must be a bounded JSON value without prototype pollution keys.");
+function parsePluginRpcCallRequest(input4) {
+  assertNoPrototypePollution(input4, MAX_PLUGIN_RPC_JSON_DEPTH + 2);
+  return pluginRpcCallRequestSchema.parse(input4);
+}
+function parsePluginRpcCallResult(input4) {
+  assertNoPrototypePollution(input4, MAX_PLUGIN_RPC_JSON_DEPTH + 2);
+  return pluginRpcCallResultSchema.parse(input4);
+}
 
 // packages/protocol/dist/close-semantics.js
 var SERVER_SHUTDOWN_REASON = "server shutdown";
@@ -77346,6 +77610,50 @@ function storedPrefixRoutes(server) {
   }
   return routes;
 }
+function hasStoredPrefixCollections(server) {
+  return server.prefix !== void 0 || server.prefixes !== void 0;
+}
+function listObservedPrefixRoutes(ctx) {
+  const rawServer = ctx.reflect._getImpl("webServer")?.value;
+  const server = rawServer ?? ctx.get("webServer", false);
+  if (!server) return [];
+  const stored = storedPrefixRoutes(server);
+  const storedSet = hasStoredPrefixCollections(server) ? new Set(stored) : void 0;
+  const seen = /* @__PURE__ */ new Set();
+  const results = [];
+  const verifyAndPush = (route, owner) => {
+    if (seen.has(route)) return;
+    seen.add(route);
+    if (route.kind !== "prefix" || typeof route.path !== "string" || !route.path.startsWith("/")) return;
+    if (!owner) return;
+    if (storedSet !== void 0 && !storedSet.has(route)) return;
+    if (owner.handler !== (route.handler ?? route.resource)) return;
+    const packageName2 = loaderName(ctx, owner.fiber);
+    if (!packageName2) return;
+    results.push({
+      route,
+      path: normalizePrefix(route.path),
+      packageName: packageName2,
+      fiber: owner.fiber
+    });
+  };
+  for (const route of stored) {
+    verifyAndPush(route, webOwners.get(route));
+  }
+  const tracked = rawServer ? webPrefixOwners.get(rawServer) : void 0;
+  if (tracked) {
+    for (const entry2 of tracked) {
+      verifyAndPush(entry2.route, { fiber: entry2.fiber, handler: entry2.handler });
+    }
+  }
+  return results;
+}
+function isObservedPrefixRouteActive(ctx, route, expectedPackageName) {
+  if (!isWebRoute(route)) return false;
+  return listObservedPrefixRoutes(ctx).some(
+    (entry2) => entry2.route === route && entry2.packageName === expectedPackageName
+  );
+}
 function connectionChannelOwners(ctx) {
   const channels = /* @__PURE__ */ new Map();
   const impl = ctx.reflect._getImpl("connection");
@@ -77727,6 +78035,652 @@ var RemoteRpcPolicy = class {
   }
 };
 
+// packages/plugin/src/plugin-platform/sanitize.ts
+var PROTOTYPE_POLLUTION_KEYS = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype"]);
+var SENSITIVE_KEY_PATTERN = /(?:^|[_-])(?:cookie|set-cookie|authorization|auth|apikey|api_key|token|access_token|refresh_token|id_token|secret|password|passwd|private_key|privatekey|session_key|credential|credentials|bearer)(?:$|[_-])/i;
+var CONTROL_CHAR_PATTERN3 = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
+var SENSITIVE_TEXT_REPLACEMENTS = [
+  [/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [REDACTED]"],
+  [/\b(?:sk|pk|ghp|gho|xoxb|xoxp|eyJ)[A-Za-z0-9._-]{8,}/g, "[REDACTED]"],
+  [/\b(?:cookie|authorization|api[-_]?key|access[-_]?token|refresh[-_]?token|secret|password)\s*[:=]\s*[^\s,;'"`]+/gi, "[REDACTED]"],
+  [/file:\/\/[^\s'"`)\]]+/gi, "[REDACTED_PATH]"],
+  [/[A-Za-z]:\\(?:[^\s'"`)\]]+)+/g, "[REDACTED_PATH]"],
+  [/\\\\[^\s\\'"`)\]]+\\[^\s'"`)\]]+/g, "[REDACTED_PATH]"],
+  [/(?:^|(?<=[\s('"`:=]))\/(?:Users|home|etc|var|root|opt|private|Volumes|proc)\/[^\s'"`)\]]*/g, "[REDACTED_PATH]"],
+  [/\n?\s*at\s+[^\n]+\([^)]+:\d+:\d+\)/g, ""]
+];
+var SAFE_PLUGIN_ERROR_CODES = /* @__PURE__ */ new Set([
+  "PLUGIN_UNAUTHORIZED",
+  "PLUGIN_DISABLED",
+  "PLUGIN_OFFLINE",
+  "PLUGIN_UNAVAILABLE",
+  "PLUGIN_NOT_FOUND",
+  "METHOD_NOT_ALLOWED",
+  "INVALID_MESSAGE",
+  "INVALID_RESPONSE",
+  "RESPONSE_TOO_LARGE",
+  "RPC_ABORTED",
+  "RPC_TIMEOUT",
+  "RATE_LIMITED",
+  "FEATURE_NOT_SUPPORTED"
+]);
+function isSensitiveKey(key) {
+  if (PROTOTYPE_POLLUTION_KEYS.has(key)) return true;
+  const normalized = key.replace(/([a-z0-9])([A-Z])/g, "$1_$2");
+  return SENSITIVE_KEY_PATTERN.test(normalized);
+}
+function sanitizePluginText(value, maxLength) {
+  let cleaned = value.replace(CONTROL_CHAR_PATTERN3, "");
+  for (const [pattern2, replacement] of SENSITIVE_TEXT_REPLACEMENTS) {
+    cleaned = cleaned.replace(pattern2, replacement);
+  }
+  cleaned = cleaned.trim();
+  if (maxLength !== void 0 && cleaned.length > maxLength) {
+    cleaned = cleaned.slice(0, maxLength);
+  }
+  return cleaned;
+}
+function sanitizeJsonWalk(value, depth, maxDepth, seen) {
+  if (value === null || value === void 0) return { value: null, truncated: false };
+  if (typeof value === "boolean") return { value, truncated: false };
+  if (typeof value === "number") {
+    return { value: Number.isFinite(value) ? value : null, truncated: false };
+  }
+  if (typeof value === "string") {
+    return { value: sanitizePluginText(value), truncated: false };
+  }
+  if (typeof value !== "object") {
+    return { value: null, truncated: false };
+  }
+  if (seen.has(value)) {
+    return { value: null, truncated: true };
+  }
+  if (depth >= maxDepth) {
+    return { value: null, truncated: true };
+  }
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      let truncated2 = false;
+      const out2 = [];
+      for (const item of value) {
+        const sanitized = sanitizeJsonWalk(item, depth + 1, maxDepth, seen);
+        if (sanitized.truncated) truncated2 = true;
+        out2.push(sanitized.value);
+      }
+      return { value: out2, truncated: truncated2 };
+    }
+    let truncated = false;
+    const out = {};
+    for (const [key, entryValue] of Object.entries(value)) {
+      if (isSensitiveKey(key)) continue;
+      if (entryValue === void 0) continue;
+      const sanitized = sanitizeJsonWalk(entryValue, depth + 1, maxDepth, seen);
+      if (sanitized.truncated) truncated = true;
+      out[key] = sanitized.value;
+    }
+    return { value: out, truncated };
+  } finally {
+    seen.delete(value);
+  }
+}
+function sanitizePluginData(value, options = {}) {
+  const maxDepth = options.maxDepth ?? MAX_PLUGIN_RPC_JSON_DEPTH;
+  const maxBytes2 = Math.min(options.maxBytes ?? MAX_PLUGIN_RPC_RESPONSE_BYTES, MAX_SECURE_MESSAGE_BYTES);
+  if (value === void 0) return { value: void 0, truncated: false };
+  const sanitized = sanitizeJsonWalk(value, 0, maxDepth, /* @__PURE__ */ new WeakSet());
+  const encoded = JSON.stringify(sanitized.value);
+  if (encoded !== void 0 && Buffer.byteLength(encoded, "utf8") > maxBytes2) {
+    throw new RpcError("RESPONSE_TOO_LARGE", "Plugin response exceeds the bounded remote limit.");
+  }
+  return sanitized;
+}
+function sanitizeDeclarativePayload(value) {
+  const result = sanitizeJsonWalk(value, 0, 24, /* @__PURE__ */ new WeakSet());
+  return result.value;
+}
+function sanitizeDeclarativeDocument(document2) {
+  return sanitizeDeclarativePayload(document2);
+}
+function sanitizeActionResult(result) {
+  return sanitizeDeclarativePayload(result);
+}
+function toSafePluginError(error62, fallbackMessage = "Plugin request failed.") {
+  if (error62 instanceof RpcError) {
+    const code = SAFE_PLUGIN_ERROR_CODES.has(error62.code) ? error62.code : "INTERNAL_ERROR";
+    const message = sanitizePluginText(error62.message, 200) || fallbackMessage;
+    return new RpcError(code, message, void 0, error62.retryable);
+  }
+  if (error62 instanceof Error && error62.name === "AbortError") {
+    return new RpcError("RPC_ABORTED", "The plugin request was aborted.");
+  }
+  return new RpcError("INTERNAL_ERROR", fallbackMessage);
+}
+
+// packages/plugin/src/plugin-platform/types.ts
+var REMOTE_PLUGIN_CONTRIBUTION_SYMBOL = Symbol.for("dsh.remote.plugin.v1");
+
+// packages/plugin/src/plugin-platform/registry.ts
+var VALID_HTTP_METHOD_SET = new Set(pluginRpcHttpMethods);
+var GRIND_PACKAGE_PATTERN = /^(?:@[a-z0-9][a-z0-9._-]*\/)?(?:dsh-grind|dsh-diagnostic-tutor)$/i;
+var DS_BOT_PACKAGE_NAMES = /* @__PURE__ */ new Set(["ds-bot", "dsbot-engine"]);
+function storedAuthorizedPlugins(input4) {
+  if (!Array.isArray(input4)) return [];
+  const unique = /* @__PURE__ */ new Set();
+  for (const item of input4) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    if (!pluginSlugSchema.safeParse(trimmed).success) continue;
+    unique.add(trimmed);
+    if (unique.size >= MAX_PLUGIN_CATALOG_ENTRIES) break;
+  }
+  return [...unique].sort((a, b) => a.localeCompare(b));
+}
+function isPlainRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function isFiberActive(fiber) {
+  return fiber !== void 0 && fiber.uid !== null && fiber.state === 2;
+}
+function resolveFiberLoaderPackage(ctx, fiber) {
+  if (!ctx || !fiber) return { disabled: false };
+  const loader = ctx.get("loader", false);
+  if (!loader || typeof loader.locate !== "function" || typeof loader.resolve !== "function") {
+    return { disabled: false };
+  }
+  try {
+    const id7 = loader.locate(fiber);
+    if (!id7) return { disabled: false };
+    const resolved = loader.resolve(id7);
+    return {
+      name: typeof resolved?.options?.name === "string" ? resolved.options.name : void 0,
+      disabled: resolved?.options?.disabled === true
+    };
+  } catch {
+    return { disabled: true };
+  }
+}
+function normalizeRpcRoutes(routes, requiredPrefix) {
+  if (!Array.isArray(routes)) return [];
+  const normalized = [];
+  for (const route of routes) {
+    if (!isPlainRecord(route)) continue;
+    if (typeof route.pathPrefix !== "string" || !isSafePluginRpcPath(route.pathPrefix)) continue;
+    if (requiredPrefix !== void 0 && route.pathPrefix !== requiredPrefix && !route.pathPrefix.startsWith(`${requiredPrefix}/`)) {
+      continue;
+    }
+    if (!Array.isArray(route.methods)) continue;
+    const methods2 = [...new Set(route.methods.filter(
+      (method) => typeof method === "string" && VALID_HTTP_METHOD_SET.has(method)
+    ))];
+    if (methods2.length === 0) continue;
+    normalized.push({
+      methods: methods2,
+      pathPrefix: route.pathPrefix,
+      ...typeof route.handler === "function" ? { handler: route.handler } : {}
+    });
+  }
+  return normalized;
+}
+function normalizeManifest(input4, status2, rpcRoutes) {
+  try {
+    const allowedMethods = input4.permissionsSummary?.allowedMethods ?? [...new Set(rpcRoutes.flatMap((route) => route.methods))];
+    const allowedPathPrefixes = input4.permissionsSummary?.allowedPathPrefixes ?? [...new Set(rpcRoutes.map((route) => route.pathPrefix))];
+    const readOnly = input4.permissionsSummary?.readOnly ?? (allowedMethods.length > 0 && allowedMethods.every((method) => method === "GET"));
+    const candidate = {
+      pluginId: input4.pluginId,
+      displayName: sanitizePluginText(input4.displayName, 80),
+      ...input4.description === void 0 ? {} : { description: sanitizePluginText(input4.description, 240) },
+      version: input4.version,
+      ...input4.icon === void 0 ? {} : { icon: input4.icon },
+      ...input4.category === void 0 ? {} : { category: input4.category },
+      status: status2,
+      uiMode: input4.uiMode,
+      capabilities: [...new Set(input4.capabilities)],
+      permissionsSummary: {
+        readOnly,
+        ...allowedMethods.length > 0 ? { allowedMethods } : {},
+        ...allowedPathPrefixes.length > 0 ? { allowedPathPrefixes } : {},
+        ...input4.permissionsSummary?.scopes ? { scopes: [...new Set(input4.permissionsSummary.scopes)] } : {},
+        ...input4.permissionsSummary?.notes === void 0 ? {} : { notes: sanitizePluginText(input4.permissionsSummary.notes, 200) }
+      },
+      ...input4.badge === void 0 ? {} : { badge: input4.badge },
+      ...input4.entryScreen === void 0 ? {} : { entryScreen: input4.entryScreen }
+    };
+    return parsePluginManifest(candidate);
+  } catch {
+    return void 0;
+  }
+}
+function extractContribution(candidate) {
+  if (!isPlainRecord(candidate) && typeof candidate !== "function") return void 0;
+  const record15 = candidate;
+  const tagged = record15[REMOTE_PLUGIN_CONTRIBUTION_SYMBOL] ?? record15.dshRemotePlugin ?? record15.remotePlugin;
+  const target3 = isPlainRecord(tagged) ? tagged : isPlainRecord(candidate) ? candidate : void 0;
+  if (!target3 || !isPlainRecord(target3.manifest)) return void 0;
+  const hasSurface = typeof target3.describeUi === "function" || typeof target3.handleAction === "function" || Array.isArray(target3.rpcRoutes);
+  if (!hasSurface) return void 0;
+  return target3;
+}
+function buildGrindDeclarativeDocument(prefix) {
+  return {
+    version: DECLARATIVE_UI_SCHEMA_VERSION,
+    screenId: "home",
+    title: "Grind",
+    subtitle: "Read-only diagnostic tutor workspace",
+    refreshable: true,
+    nodes: [
+      {
+        type: "banner",
+        id: "grind-mode",
+        variant: "info",
+        title: "Read-only remote bridge active",
+        message: "Grind is exposed through the Host whitelisted read-only bridge."
+      },
+      {
+        type: "key-value",
+        id: "grind-summary",
+        items: [
+          { key: "Plugin ID", value: "dsh-grind" },
+          { key: "Route Prefix", value: prefix, monospace: true },
+          { key: "Access Mode", value: "GET (read-only)" }
+        ]
+      },
+      {
+        type: "action-button",
+        id: "grind-refresh",
+        label: "Refresh status",
+        actionId: "refresh",
+        variant: "secondary"
+      }
+    ]
+  };
+}
+function createGrindContribution(observed) {
+  const prefix = observed.path;
+  return {
+    manifest: {
+      pluginId: "dsh-grind",
+      displayName: "Grind",
+      description: "Diagnostic tutor and practice workspace exposed via read-only whitelisted routes.",
+      version: "1.0.0",
+      icon: "book",
+      category: "learning",
+      uiMode: "hybrid",
+      capabilities: [PLUGIN_DECLARATIVE_UI_CAPABILITY, PLUGIN_RPC_BRIDGE_CAPABILITY],
+      entryScreen: "home",
+      permissionsSummary: {
+        readOnly: true,
+        allowedMethods: ["GET"],
+        allowedPathPrefixes: [prefix],
+        notes: "Read-only whitelisted Grind routes."
+      }
+    },
+    describeUi: (_screenId, _params, _ctx) => buildGrindDeclarativeDocument(prefix),
+    handleAction: (request2) => {
+      if (request2.actionId === "refresh") {
+        return { kind: "document", document: buildGrindDeclarativeDocument(prefix) };
+      }
+      return { kind: "toast", toast: { message: "Unsupported Grind action.", tone: "warning" } };
+    },
+    rpcRoutes: [{ methods: ["GET"], pathPrefix: prefix }]
+  };
+}
+function isDsBotInstalledOrActive(ctx) {
+  if (!ctx) return { present: false, active: false };
+  try {
+    if (httpOwners(ctx, BOT_ENDPOINT).get(BOT_ENDPOINT) === "ds-bot") {
+      return { present: true, active: true };
+    }
+  } catch {
+  }
+  let present = false;
+  let active2 = false;
+  try {
+    for (const runtime of ctx.registry.values()) {
+      for (const fiber of runtime.fibers) {
+        const pkg = resolveFiberLoaderPackage(ctx, fiber);
+        const runtimeName = typeof runtime.name === "string" ? runtime.name : void 0;
+        const matches = pkg.name !== void 0 && DS_BOT_PACKAGE_NAMES.has(pkg.name) || runtimeName !== void 0 && DS_BOT_PACKAGE_NAMES.has(runtimeName);
+        if (!matches) continue;
+        present = true;
+        if (isFiberActive(fiber) && !pkg.disabled) {
+          active2 = true;
+        }
+      }
+    }
+  } catch {
+  }
+  if (!present) {
+    try {
+      const loader = ctx.get("loader", false);
+      if (loader && typeof loader.entries === "function") {
+        for (const entry2 of loader.entries()) {
+          if (entry2.options?.name && DS_BOT_PACKAGE_NAMES.has(entry2.options.name)) {
+            present = true;
+            break;
+          }
+        }
+      }
+    } catch {
+    }
+  }
+  return { present, active: active2 };
+}
+var PluginPlatformRegistry = class {
+  constructor(ctx, options = {}) {
+    this.ctx = ctx;
+    this.authorizedPlugins = new Set(storedAuthorizedPlugins(options.authorizedPlugins));
+    this.dsBotEnabled = options.dsBotEnabled !== false;
+    this.now = options.now ?? (() => Date.now());
+    this.updatedAt = this.now();
+  }
+  registered = /* @__PURE__ */ new Map();
+  authorizedPlugins;
+  dsBotEnabled;
+  now;
+  revision = 1;
+  updatedAt;
+  lastFingerprint = "";
+  revocationListeners = /* @__PURE__ */ new Set();
+  /**
+   * Explicitly register a third-party runtime plugin contribution bound to its
+   * Cordis fiber lifecycle. Automatically unregisters when the fiber disposes.
+   */
+  register(pluginCtx, contribution) {
+    const fiber = pluginCtx.fiber;
+    if (this.ctx !== void 0) {
+      const knownFiber = [...this.ctx.registry.values()].some((runtime) => [...runtime.fibers].includes(fiber));
+      if (!knownFiber) {
+        throw new Error("Unknown plugin contribution fiber.");
+      }
+    }
+    if (!isFiberActive(fiber) && fiber.state !== 1) {
+      throw new Error("Plugin fiber is not active.");
+    }
+    const rpcRoutes = normalizeRpcRoutes(contribution.rpcRoutes);
+    const preview = normalizeManifest(contribution.manifest, "disabled-on-host", rpcRoutes);
+    if (!preview) {
+      throw new Error("Invalid remote plugin manifest.");
+    }
+    if (preview.pluginId === "ds-bot") {
+      throw new Error("Reserved built-in pluginId cannot be overridden.");
+    }
+    if (this.registered.has(preview.pluginId)) {
+      throw new Error(`Plugin "${preview.pluginId}" is already registered.`);
+    }
+    const record15 = {
+      pluginId: preview.pluginId,
+      fiber,
+      contribution
+    };
+    return fiber.effect(() => {
+      this.registered.set(record15.pluginId, record15);
+      this.bumpRevision();
+      return () => {
+        if (this.registered.get(record15.pluginId) === record15) {
+          this.registered.delete(record15.pluginId);
+          this.bumpRevision();
+          this.notifyRevocation(record15.pluginId);
+        }
+      };
+    }, `plugin-platform: ${record15.pluginId}`);
+  }
+  getAuthorizedPlugins() {
+    return [...this.authorizedPlugins].sort((a, b) => a.localeCompare(b));
+  }
+  isAuthorized(pluginId) {
+    if (pluginId === "ds-bot") return this.dsBotEnabled;
+    return this.authorizedPlugins.has(pluginId);
+  }
+  /** Update Host-local authorized third-party plugin IDs. */
+  setAuthorizedPlugins(pluginIds) {
+    const next = new Set(storedAuthorizedPlugins(pluginIds));
+    const revoked = [];
+    let changed = next.size !== this.authorizedPlugins.size;
+    for (const previous of this.authorizedPlugins) {
+      if (!next.has(previous)) {
+        changed = true;
+        revoked.push(previous);
+      }
+    }
+    if (!changed) {
+      for (const candidate of next) {
+        if (!this.authorizedPlugins.has(candidate)) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (!changed) return;
+    this.authorizedPlugins = next;
+    this.bumpRevision();
+    for (const pluginId of revoked) {
+      this.notifyRevocation(pluginId);
+    }
+  }
+  setDsBotEnabled(enabled) {
+    if (this.dsBotEnabled === enabled) return;
+    this.dsBotEnabled = enabled;
+    this.bumpRevision();
+    if (!enabled) this.notifyRevocation("ds-bot");
+  }
+  subscribeRevocation(listener) {
+    this.revocationListeners.add(listener);
+    return () => {
+      this.revocationListeners.delete(listener);
+    };
+  }
+  getCatalog(request2 = {}) {
+    const all = this.discoverAll();
+    const manifests = all.map((entry2) => entry2.manifest);
+    this.syncFingerprint(manifests);
+    const plugins = request2.includeUnavailable === false ? manifests.filter((plugin) => plugin.status !== "unavailable") : manifests;
+    return {
+      version: PLUGIN_CATALOG_SCHEMA_VERSION,
+      revision: this.revision,
+      updatedAt: this.updatedAt,
+      plugins
+    };
+  }
+  getCatalogSummary() {
+    const catalog = this.getCatalog({ includeUnavailable: true });
+    return parsePluginCatalogSummary({
+      version: catalog.version,
+      revision: catalog.revision,
+      updatedAt: catalog.updatedAt,
+      plugins: catalog.plugins
+    });
+  }
+  listLocalSettingsPlugins() {
+    return this.discoverAll().map((entry2) => ({
+      pluginId: entry2.pluginId,
+      displayName: entry2.manifest.displayName,
+      ...entry2.manifest.description === void 0 ? {} : { description: entry2.manifest.description },
+      version: entry2.manifest.version,
+      uiMode: entry2.manifest.uiMode,
+      status: entry2.manifest.status,
+      authorized: entry2.isAuthorized(),
+      builtIn: entry2.builtIn,
+      permissionsSummary: entry2.manifest.permissionsSummary
+    }));
+  }
+  resolveExecutable(pluginId) {
+    return this.discoverAll().find((entry2) => entry2.pluginId === pluginId);
+  }
+  getContext() {
+    return this.ctx;
+  }
+  bumpRevision() {
+    this.revision += 1;
+    this.updatedAt = this.now();
+  }
+  notifyRevocation(pluginId) {
+    for (const listener of this.revocationListeners) {
+      try {
+        listener(pluginId);
+      } catch {
+      }
+    }
+  }
+  syncFingerprint(manifests) {
+    const fingerprint3 = JSON.stringify(manifests);
+    if (this.lastFingerprint === "") {
+      this.lastFingerprint = fingerprint3;
+      return;
+    }
+    if (fingerprint3 !== this.lastFingerprint) {
+      this.lastFingerprint = fingerprint3;
+      this.bumpRevision();
+    }
+  }
+  discoverAll() {
+    const byId = /* @__PURE__ */ new Map();
+    const addEntry = (entry2) => {
+      if (byId.size >= MAX_PLUGIN_CATALOG_ENTRIES || byId.has(entry2.pluginId)) return;
+      byId.set(entry2.pluginId, entry2);
+    };
+    for (const record15 of this.registered.values()) {
+      const loaderInfo = resolveFiberLoaderPackage(this.ctx, record15.fiber);
+      const live = isFiberActive(record15.fiber) && !loaderInfo.disabled;
+      if (!live) continue;
+      const rpcRoutes = normalizeRpcRoutes(record15.contribution.rpcRoutes);
+      const authorized = this.isAuthorized(record15.pluginId);
+      const status2 = authorized ? "ready" : "disabled-on-host";
+      const manifest = normalizeManifest(record15.contribution.manifest, status2, rpcRoutes);
+      if (!manifest) continue;
+      addEntry({
+        pluginId: manifest.pluginId,
+        manifest,
+        builtIn: false,
+        isLive: () => {
+          if (this.registered.get(record15.pluginId) !== record15) return false;
+          const currentLoader = resolveFiberLoaderPackage(this.ctx, record15.fiber);
+          return isFiberActive(record15.fiber) && !currentLoader.disabled;
+        },
+        isAuthorized: () => this.isAuthorized(manifest.pluginId),
+        describeUi: record15.contribution.describeUi?.bind(record15.contribution),
+        handleAction: record15.contribution.handleAction?.bind(record15.contribution),
+        rpcRoutes
+      });
+    }
+    if (this.ctx) {
+      const store = this.ctx.reflect.store;
+      if (store && typeof store === "object") {
+        for (const sym of Object.getOwnPropertySymbols(store)) {
+          const impl = store[sym];
+          if (!impl || !impl.ctx?.fiber) continue;
+          const fiber = impl.ctx.fiber;
+          const loaderInfo = resolveFiberLoaderPackage(this.ctx, fiber);
+          if (!isFiberActive(fiber) || loaderInfo.disabled) continue;
+          if (loaderInfo.name && isBuiltInPluginPackage(loaderInfo.name)) continue;
+          const contribution = extractContribution(impl.value);
+          if (!contribution) continue;
+          const rpcRoutes = normalizeRpcRoutes(contribution.rpcRoutes);
+          const pluginId = contribution.manifest.pluginId;
+          if (pluginId === "ds-bot" || byId.has(pluginId)) continue;
+          const status2 = this.isAuthorized(pluginId) ? "ready" : "disabled-on-host";
+          const manifest = normalizeManifest(contribution.manifest, status2, rpcRoutes);
+          if (!manifest) continue;
+          const expectedValue = impl.value;
+          addEntry({
+            pluginId: manifest.pluginId,
+            manifest,
+            builtIn: false,
+            isLive: () => {
+              const currentStore = (this.ctx?.reflect).store;
+              const currentImpl = currentStore?.[sym];
+              if (!currentImpl || currentImpl.value !== expectedValue || currentImpl.ctx?.fiber !== fiber) return false;
+              const currentLoader = resolveFiberLoaderPackage(this.ctx, fiber);
+              return isFiberActive(fiber) && !currentLoader.disabled;
+            },
+            isAuthorized: () => this.isAuthorized(manifest.pluginId),
+            describeUi: contribution.describeUi?.bind(contribution),
+            handleAction: contribution.handleAction?.bind(contribution),
+            rpcRoutes
+          });
+        }
+      }
+      for (const observed of listObservedPrefixRoutes(this.ctx)) {
+        if (isBuiltInPluginPackage(observed.packageName)) continue;
+        const routeContribution = extractContribution(observed.route) ?? extractContribution(observed.route.handler) ?? extractContribution(observed.route.resource);
+        if (routeContribution) {
+          const rpcRoutes = normalizeRpcRoutes(
+            routeContribution.rpcRoutes ?? (isSafePluginRpcPath(observed.path) ? [{ methods: ["GET"], pathPrefix: observed.path }] : []),
+            observed.path
+          );
+          const pluginId = routeContribution.manifest.pluginId;
+          if (pluginId === "ds-bot" || byId.has(pluginId)) continue;
+          const status2 = this.isAuthorized(pluginId) ? "ready" : "disabled-on-host";
+          const manifest = normalizeManifest(routeContribution.manifest, status2, rpcRoutes);
+          if (!manifest) continue;
+          addEntry({
+            pluginId: manifest.pluginId,
+            manifest,
+            builtIn: false,
+            isLive: () => this.ctx !== void 0 && isObservedPrefixRouteActive(this.ctx, observed.route, observed.packageName),
+            isAuthorized: () => this.isAuthorized(manifest.pluginId),
+            describeUi: routeContribution.describeUi?.bind(routeContribution),
+            handleAction: routeContribution.handleAction?.bind(routeContribution),
+            rpcRoutes,
+            httpPrefix: observed.path
+          });
+          continue;
+        }
+        if (GRIND_PACKAGE_PATTERN.test(observed.packageName) && isSafePluginRpcPath(observed.path) && !byId.has("dsh-grind")) {
+          const grindContribution = createGrindContribution(observed);
+          const rpcRoutes = normalizeRpcRoutes(grindContribution.rpcRoutes, observed.path);
+          const status2 = this.isAuthorized("dsh-grind") ? "ready" : "disabled-on-host";
+          const manifest = normalizeManifest(grindContribution.manifest, status2, rpcRoutes);
+          if (!manifest) continue;
+          addEntry({
+            pluginId: manifest.pluginId,
+            manifest,
+            builtIn: false,
+            isLive: () => this.ctx !== void 0 && isObservedPrefixRouteActive(this.ctx, observed.route, observed.packageName),
+            isAuthorized: () => this.isAuthorized("dsh-grind"),
+            describeUi: grindContribution.describeUi,
+            handleAction: grindContribution.handleAction,
+            rpcRoutes,
+            httpPrefix: observed.path
+          });
+        }
+      }
+      const dsBot = isDsBotInstalledOrActive(this.ctx);
+      if (dsBot.present && !byId.has("ds-bot")) {
+        const status2 = !this.dsBotEnabled ? "disabled-on-host" : dsBot.active ? "ready" : "unavailable";
+        const manifest = normalizeManifest({
+          pluginId: "ds-bot",
+          displayName: "DS Bot",
+          description: "Built-in DS Bot native workspace and team channel.",
+          version: "1.0.0",
+          icon: "bot",
+          category: "communication",
+          uiMode: "custom-native",
+          capabilities: ["custom-native.v1"],
+          permissionsSummary: {
+            readOnly: false,
+            allowedMethods: ["POST"],
+            allowedPathPrefixes: ["/api/bot"],
+            notes: "Built-in DS Bot native channel."
+          }
+        }, status2, []);
+        if (manifest) {
+          addEntry({
+            pluginId: "ds-bot",
+            manifest,
+            builtIn: true,
+            isLive: () => isDsBotInstalledOrActive(this.ctx).active,
+            isAuthorized: () => this.dsBotEnabled,
+            rpcRoutes: []
+          });
+        }
+      }
+    }
+    return [...byId.values()].sort((a, b) => a.pluginId.localeCompare(b.pluginId));
+  }
+};
+
 // packages/plugin/src/config.ts
 var DEFAULT_REMOTE_SERVER_URL = "https://dsh.r2049.cn";
 var DEFAULT_DETACHED_APPROVAL_GRACE_SEC = 300;
@@ -77747,6 +78701,7 @@ var entryConfigSchema = Schema.object({
   serverUrl: Schema.string(),
   httpServerAllowlist: Schema.array(Schema.string()),
   remoteRpcPluginGrants: Schema.transform(Schema.any(), storedRemoteRpcPlugins, true),
+  authorizedPlugins: Schema.transform(Schema.any(), storedAuthorizedPlugins, true),
   dsBotEnabled: Schema.boolean(),
   agentShareEnabled: Schema.boolean(),
   remoteRpcAllowlist: Schema.transform(Schema.any(), storedRemoteRpcAllowlist, true),
@@ -77803,6 +78758,7 @@ var configSchema = external_exports.object({
   serverUrl: external_exports.string().url().optional(),
   httpServerAllowlist: external_exports.array(external_exports.string().trim().min(1).max(128)).max(64).optional(),
   remoteRpcPluginGrants: external_exports.unknown().transform(storedRemoteRpcPlugins).optional(),
+  authorizedPlugins: external_exports.unknown().transform(storedAuthorizedPlugins).optional(),
   dsBotEnabled: external_exports.boolean().optional(),
   agentShareEnabled: external_exports.boolean().optional(),
   remoteRpcAllowlist: external_exports.array(external_exports.string().trim().min(1).max(128)).max(64).optional(),
@@ -77863,6 +78819,7 @@ function resolveConfig(input4 = {}, env = process.env) {
     httpServerAllowlist,
     remoteRpcAllowlist,
     remoteRpcPluginGrants,
+    authorizedPlugins: parsed.authorizedPlugins ?? [],
     dsBotEnabled: parsed.dsBotEnabled ?? true,
     agentShareEnabled: parsed.agentShareEnabled ?? true,
     deviceName: parsed.deviceName ?? env.DSH_REMOTE_DEVICE_NAME ?? hostname3(),
@@ -86326,7 +87283,7 @@ var SENSITIVE_DIAGNOSTIC_KEYS = /* @__PURE__ */ new Set([
   "stdout",
   "stderr"
 ]);
-var PROTOTYPE_POLLUTION_KEYS = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype"]);
+var PROTOTYPE_POLLUTION_KEYS2 = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype"]);
 var SENSITIVE_DIAGNOSTIC_KEY_SUFFIX_RE = /(?:apikey|authtoken|accesstoken|refreshtoken|idtoken|sessiontoken|secretkey|privatekey|clientsecret|password|passwd|cookie)$/;
 var SENSITIVE_QUERY_PARAM_RE = /^(?:api[_-]?key|x[_-]?api[_-]?key|key|token|access[_-]?token|refresh[_-]?token|id[_-]?token|auth|auth[_-]?token|x[_-]?auth[_-]?token|secret|password|passwd|pwd|sig|signature|credential|session|jwt|x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-credential)$/i;
 var URL_AND_PATH_TOKEN_RE = new RegExp(
@@ -86402,7 +87359,7 @@ function readSessionUpstreamFailure(error62) {
   return void 0;
 }
 function isSensitiveDiagnosticKey(key) {
-  if (PROTOTYPE_POLLUTION_KEYS.has(key.toLowerCase())) return true;
+  if (PROTOTYPE_POLLUTION_KEYS2.has(key.toLowerCase())) return true;
   const normalized = key.toLowerCase().replace(/[_-]/g, "");
   return SENSITIVE_DIAGNOSTIC_KEYS.has(normalized) || SENSITIVE_DIAGNOSTIC_KEY_SUFFIX_RE.test(normalized);
 }
@@ -86523,7 +87480,7 @@ function projectSessionUpstreamFailure(raw, maxBytes2 = MAX_SESSION_UPSTREAM_FAI
     const message = sanitizeDiagnosticString(raw, cap);
     return message !== void 0 ? { message } : void 0;
   }
-  if (!isPlainRecord(raw)) return void 0;
+  if (!isPlainRecord2(raw)) return void 0;
   const budget = { remaining: Math.max(0, maxBytes2 - 2) };
   const seen = /* @__PURE__ */ new Set();
   const projected = projectRecord(raw, 0, budget, seen);
@@ -86548,7 +87505,7 @@ function projectRecord(source, depth, budget, seen) {
     const tryAdd = (key, producer) => {
       if (processed.has(key) || keyCount >= MAX_OBJECT_KEYS) return;
       processed.add(key);
-      if (PROTOTYPE_POLLUTION_KEYS.has(key.toLowerCase())) return;
+      if (PROTOTYPE_POLLUTION_KEYS2.has(key.toLowerCase())) return;
       if (!Object.prototype.hasOwnProperty.call(source, key)) return;
       if (isSensitiveDiagnosticKey(key)) return;
       const overhead = utf8Bytes(JSON.stringify(key)) + (keyCount > 0 ? 2 : 1);
@@ -86621,7 +87578,7 @@ function projectStringOnly(value, availableBytes) {
 }
 function projectCodexErrorInfo(value, depth, maxBytes2, seen) {
   if (typeof value === "string") return sanitizeDiagnosticString(value, maxBytes2);
-  if (isPlainRecord(value) && depth + 1 < MAX_DIAGNOSTIC_DEPTH) {
+  if (isPlainRecord2(value) && depth + 1 < MAX_DIAGNOSTIC_DEPTH) {
     const subBudget = { remaining: Math.max(0, maxBytes2 - 2) };
     return projectRecord(value, depth + 1, subBudget, seen);
   }
@@ -86672,13 +87629,13 @@ function projectChildValue(value, depth, budget, seen) {
       seen.delete(value);
     }
   }
-  if (isPlainRecord(value)) {
+  if (isPlainRecord2(value)) {
     const subBudget = { remaining: Math.max(0, budget.remaining - 2) };
     return projectRecord(value, depth, subBudget, seen);
   }
   return void 0;
 }
-function isPlainRecord(value) {
+function isPlainRecord2(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
@@ -86933,7 +87890,7 @@ var VirtualHistoryResponseTooLargeError = class extends Error {
   retryable = false;
 };
 var utf8Encoder2 = new TextEncoder();
-function isPlainRecord2(value) {
+function isPlainRecord3(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function isSafeScalar(value) {
@@ -86974,7 +87931,7 @@ function containsErrorFlag(value, depth = 0) {
   if (Array.isArray(value)) {
     return value.some((item) => containsErrorFlag(item, depth + 1));
   }
-  if (!isPlainRecord2(value)) return false;
+  if (!isPlainRecord3(value)) return false;
   if (value.isError === true) return true;
   for (const child of Object.values(value)) {
     if (containsErrorFlag(child, depth + 1)) return true;
@@ -87001,7 +87958,7 @@ function stripInlineImagePayloads(value, state2, depth = 0, seen = /* @__PURE__ 
     if (Array.isArray(value)) {
       return value.map((item) => stripInlineImagePayloads(item, state2, depth + 1, seen));
     }
-    if (!isPlainRecord2(value)) return value;
+    if (!isPlainRecord3(value)) return value;
     if ((value.type === "image" || value.type === "input_image") && ("data" in value || "url" in value || "image_url" in value)) {
       state2.changed = true;
       const next2 = {};
@@ -87055,7 +88012,7 @@ function compactValueForBudget(value, maxStringBytes, state2, depth = 0, seen = 
       });
       return kept;
     }
-    if (!isPlainRecord2(value)) return value;
+    if (!isPlainRecord3(value)) return value;
     const next = {};
     for (const [key, child] of Object.entries(value)) {
       if (key === "__proto__") {
@@ -87086,11 +88043,11 @@ function pickSafeScalarIdentity(source) {
     const child = source[key];
     if (isSafeScalar(child)) setSafeProperty(out, key, child);
   }
-  if (isPlainRecord2(source.source)) {
+  if (isPlainRecord3(source.source)) {
     const safeSource = pickSafeScalars(source.source);
     if (Object.keys(safeSource).length > 0) out.source = safeSource;
   }
-  if (isPlainRecord2(source.attachment)) {
+  if (isPlainRecord3(source.attachment)) {
     const safeAttachment = pickSafeScalars(source.attachment);
     if (Object.keys(safeAttachment).length > 0) out.attachment = safeAttachment;
   }
@@ -87105,8 +88062,8 @@ function collectAttachmentStubs(value, out, depth = 0) {
     }
     return;
   }
-  if (!isPlainRecord2(value)) return;
-  if ((value.type === "image" || value.type === "input_image") && isPlainRecord2(value.attachment)) {
+  if (!isPlainRecord3(value)) return;
+  if ((value.type === "image" || value.type === "input_image") && isPlainRecord3(value.attachment)) {
     const safeAttachment = pickSafeScalars(value.attachment);
     if (Object.keys(safeAttachment).length > 0) {
       out.push({
@@ -87126,10 +88083,10 @@ function collectAttachmentStubs(value, out, depth = 0) {
 function buildMinimalTransportableStub(entry2, attachmentStubs) {
   const origData = entry2.event.data;
   let stubData;
-  if (isPlainRecord2(origData)) {
+  if (isPlainRecord3(origData)) {
     const base = pickSafeScalarIdentity(origData);
     const hadError = containsErrorFlag(origData);
-    if (isPlainRecord2(origData.message)) {
+    if (isPlainRecord3(origData.message)) {
       const msgBase = pickSafeScalarIdentity(origData.message);
       const message = {
         ...msgBase,
@@ -87185,7 +88142,7 @@ function buildMinimalTransportableStub(entry2, attachmentStubs) {
   };
 }
 function withCompactedEventFields(entry2, nextData, nextView, markTruncated) {
-  const data2 = markTruncated && isPlainRecord2(nextData) ? { ...nextData, truncated: true } : nextData;
+  const data2 = markTruncated && isPlainRecord3(nextData) ? { ...nextData, truncated: true } : nextData;
   return {
     ...entry2,
     event: {
@@ -87243,7 +88200,7 @@ function normalizeVirtualHistoryTurnWindow(value) {
   if (value === void 0 || value === null) return void 0;
   const direct = positiveSafeInt(value);
   if (direct !== void 0) return Math.min(direct, VIRTUAL_HISTORY_MAX_MESSAGES);
-  if (!isPlainRecord2(value)) return void 0;
+  if (!isPlainRecord3(value)) return void 0;
   const rawMinMessages = positiveSafeInt(value.minMessages);
   const rawMinTurns = positiveSafeInt(value.minTurns);
   const minMessages = rawMinMessages === void 0 ? void 0 : Math.min(rawMinMessages, VIRTUAL_HISTORY_MAX_MESSAGES);
@@ -92293,11 +93250,11 @@ var REMOTE_STATE_OMIT_KEYS = /* @__PURE__ */ new Set([
   "telemetryPrompt",
   "releaseNotes"
 ]);
-function isPlainRecord3(value) {
+function isPlainRecord4(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function sanitizeBotRequestBody(body) {
-  const payload = isPlainRecord3(body.payload) ? body.payload : void 0;
+  const payload = isPlainRecord4(body.payload) ? body.payload : void 0;
   if (body.endpoint === "approval-answer") {
     const choice = payload?.choice;
     if (choice !== "allow" && choice !== "reject") {
@@ -92309,7 +93266,7 @@ function sanitizeBotRequestBody(body) {
   }
   if (body.endpoint === "set-prefs" && payload !== void 0) {
     const hasCss = Object.hasOwn(payload, "css");
-    const rawAppearance = isPlainRecord3(payload.appearance) ? payload.appearance : void 0;
+    const rawAppearance = isPlainRecord4(payload.appearance) ? payload.appearance : void 0;
     const hasRestrictedAppearance = rawAppearance !== void 0 && Object.keys(rawAppearance).some((key) => COMPUTER_APPEARANCE_KEYS.has(key));
     if (hasCss || hasRestrictedAppearance) {
       const nextPayload = { ...payload };
@@ -92342,16 +93299,16 @@ function sanitizeBotPayloadValue(endpoint, value) {
   for (const key of REMOTE_STATE_OMIT_KEYS) {
     if (Object.hasOwn(value, key)) delete ensureCopy()[key];
   }
-  if (isPlainRecord3(value.phone) && Object.hasOwn(value.phone, "pairing")) {
+  if (isPlainRecord4(value.phone) && Object.hasOwn(value.phone, "pairing")) {
     const nextPhone = { ...value.phone };
     delete nextPhone.pairing;
     ensureCopy().phone = nextPhone;
   }
-  if (isPlainRecord3(value.work) && Array.isArray(value.work.approvals) && value.work.approvals.some((entry2) => isPlainRecord3(entry2) && Object.hasOwn(entry2, "alwaysAllow"))) {
+  if (isPlainRecord4(value.work) && Array.isArray(value.work.approvals) && value.work.approvals.some((entry2) => isPlainRecord4(entry2) && Object.hasOwn(entry2, "alwaysAllow"))) {
     ensureCopy().work = {
       ...value.work,
       approvals: value.work.approvals.map((entry2) => {
-        if (!isPlainRecord3(entry2) || !Object.hasOwn(entry2, "alwaysAllow")) return entry2;
+        if (!isPlainRecord4(entry2) || !Object.hasOwn(entry2, "alwaysAllow")) return entry2;
         const copy = { ...entry2 };
         delete copy.alwaysAllow;
         return copy;
@@ -92361,9 +93318,9 @@ function sanitizeBotPayloadValue(endpoint, value) {
   return nextValue ?? value;
 }
 function sanitizeBotResponseJson(endpoint, json2) {
-  if (!isPlainRecord3(json2)) return json2;
+  if (!isPlainRecord4(json2)) return json2;
   if (typeof json2.ok === "boolean") {
-    if (json2.ok !== true || !isPlainRecord3(json2.value)) return json2;
+    if (json2.ok !== true || !isPlainRecord4(json2.value)) return json2;
     const nextValue = sanitizeBotPayloadValue(endpoint, json2.value);
     return nextValue === json2.value ? json2 : { ...json2, value: nextValue };
   }
@@ -92387,7 +93344,7 @@ var PluginRouteBridge = class _PluginRouteBridge {
   static DS_BOT_RPC_COOLDOWN_MS = 3e4;
   dsBotRpcRetryAt = 0;
   async call(input4, transferred = false) {
-    if (isPlainRecord3(input4) && input4.route === "plugin.http") {
+    if (isPlainRecord4(input4) && input4.route === "plugin.http") {
       const parsed = pluginHttpCallSchema.safeParse(input4);
       if (!parsed.success || serializedBytes(input4) > MAX_SECURE_MESSAGE_BYTES) throw new RpcError("INVALID_MESSAGE", "Invalid plugin HTTP request.");
       if (!this.pluginHttp) throw new RpcError("METHOD_NOT_ALLOWED", "Plugin HTTP access unavailable.");
@@ -111400,6 +112357,355 @@ function remoteAcpCapabilities(features) {
     ...features.acpHistoryPage ? ["agent.acp.history.page.v1"] : []
   ];
 }
+
+// packages/plugin/src/plugin-platform/bridge.ts
+var DEFAULT_PLUGIN_CALL_TIMEOUT_MS = 3e4;
+var LOOPBACK_HOSTNAMES = /* @__PURE__ */ new Set(["127.0.0.1", "::1", "[::1]"]);
+function isLoopbackOrigin(origin) {
+  return (origin.protocol === "http:" || origin.protocol === "https:") && LOOPBACK_HOSTNAMES.has(origin.hostname);
+}
+function matchesPathPrefix(path, prefix) {
+  return path === prefix || path.startsWith(`${prefix}/`);
+}
+function buildTargetUrl(origin, path, query) {
+  const target3 = new URL(path, origin);
+  if (target3.origin !== origin.origin || !LOOPBACK_HOSTNAMES.has(target3.hostname)) {
+    throw new RpcError("METHOD_NOT_ALLOWED", "Plugin HTTP target must remain on loopback.");
+  }
+  if (query !== void 0) {
+    for (const [key, value] of Object.entries(query)) {
+      target3.searchParams.set(key, String(value));
+    }
+  }
+  return target3;
+}
+var PluginPlatformBridge = class {
+  constructor(registry2, options = {}) {
+    this.registry = registry2;
+    this.options = options;
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_PLUGIN_CALL_TIMEOUT_MS;
+    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.now = options.now ?? (() => Date.now());
+    this.unsubscribeRevocation = this.registry.subscribeRevocation((pluginId) => {
+      this.abortPluginCalls(pluginId);
+    });
+  }
+  peerController = new AbortController();
+  inFlightByPlugin = /* @__PURE__ */ new Map();
+  unsubscribeRevocation;
+  timeoutMs;
+  fetchImpl;
+  now;
+  closed = false;
+  describeCatalog() {
+    return this.registry.getCatalogSummary();
+  }
+  closeAll() {
+    if (this.closed) return;
+    this.closed = true;
+    this.unsubscribeRevocation();
+    this.peerController.abort(new RpcError("RPC_ABORTED", "The remote peer disconnected."));
+    for (const controllers of this.inFlightByPlugin.values()) {
+      for (const controller of controllers) {
+        controller.abort(new RpcError("RPC_ABORTED", "The remote peer disconnected."));
+      }
+    }
+    this.inFlightByPlugin.clear();
+  }
+  async listCatalog(params) {
+    this.assertNotClosed();
+    let request2;
+    try {
+      request2 = parsePluginCatalogListRequest(params ?? {});
+    } catch {
+      throw new RpcError("INVALID_MESSAGE", "Invalid plugin.catalog.list request.");
+    }
+    const result = this.registry.getCatalog(request2);
+    return parsePluginCatalogListResult(result);
+  }
+  async describeUi(params) {
+    this.assertNotClosed();
+    let request2;
+    try {
+      request2 = parsePluginUiDescribeRequest(params);
+    } catch {
+      throw new RpcError("INVALID_MESSAGE", "Invalid plugin.ui.describe request.");
+    }
+    const entry2 = this.requireAuthorizedLivePlugin(request2.pluginId);
+    if (!entry2.describeUi) {
+      throw new RpcError("FEATURE_NOT_SUPPORTED", "This plugin does not expose declarative UI.");
+    }
+    return this.withScopedCall(request2.pluginId, async (signal) => {
+      this.verifyExecutionGuards(entry2, signal);
+      const screenId = request2.screenId ?? entry2.manifest.entryScreen ?? "home";
+      const rawDocument = await withSignal(
+        Promise.resolve(entry2.describeUi(screenId, request2.params, {
+          pluginId: request2.pluginId,
+          peerDeviceId: this.options.peerDeviceId,
+          signal
+        })),
+        signal
+      );
+      this.verifyExecutionGuards(entry2, signal);
+      let document2;
+      try {
+        document2 = parseDeclarativeUiDocument(sanitizeDeclarativeDocument(rawDocument));
+      } catch {
+        throw new RpcError("INVALID_RESPONSE", "The plugin returned an invalid declarative UI document.");
+      }
+      return parsePluginUiDescribeResult({
+        pluginId: request2.pluginId,
+        document: document2,
+        updatedAt: this.now()
+      });
+    });
+  }
+  async handleAction(params) {
+    this.assertNotClosed();
+    let request2;
+    try {
+      request2 = parsePluginUiActionRequest(params);
+    } catch {
+      throw new RpcError("INVALID_MESSAGE", "Invalid plugin.ui.action request.");
+    }
+    const entry2 = this.requireAuthorizedLivePlugin(request2.pluginId);
+    if (!entry2.handleAction) {
+      throw new RpcError("FEATURE_NOT_SUPPORTED", "This plugin does not support declarative UI actions.");
+    }
+    return this.withScopedCall(request2.pluginId, async (signal) => {
+      this.verifyExecutionGuards(entry2, signal);
+      const rawResult = await withSignal(
+        Promise.resolve(entry2.handleAction(request2, {
+          pluginId: request2.pluginId,
+          peerDeviceId: this.options.peerDeviceId,
+          signal
+        })),
+        signal
+      );
+      this.verifyExecutionGuards(entry2, signal);
+      try {
+        return parsePluginUiActionResult(sanitizeActionResult(rawResult));
+      } catch {
+        throw new RpcError("INVALID_RESPONSE", "The plugin returned an invalid declarative UI action result.");
+      }
+    });
+  }
+  async callRpc(params) {
+    this.assertNotClosed();
+    let request2;
+    try {
+      request2 = parsePluginRpcCallRequest(params);
+    } catch {
+      throw new RpcError("INVALID_MESSAGE", "Invalid plugin.rpc.call request.");
+    }
+    const entry2 = this.requireAuthorizedLivePlugin(request2.pluginId);
+    if (entry2.manifest.permissionsSummary.readOnly === true && request2.method !== "GET") {
+      throw new RpcError("METHOD_NOT_ALLOWED", "Write operations are not permitted for this read-only plugin.");
+    }
+    const matchedRoute = entry2.rpcRoutes.find(
+      (route) => route.methods.includes(request2.method) && matchesPathPrefix(request2.path, route.pathPrefix)
+    );
+    if (!matchedRoute) {
+      throw new RpcError("METHOD_NOT_ALLOWED", "The requested plugin RPC route is not in the plugin allowlist.");
+    }
+    return this.withScopedCall(request2.pluginId, async (signal) => {
+      this.verifyExecutionGuards(entry2, signal);
+      if (matchedRoute.handler) {
+        const raw = await withSignal(
+          Promise.resolve(matchedRoute.handler(request2, {
+            pluginId: request2.pluginId,
+            peerDeviceId: this.options.peerDeviceId,
+            signal
+          })),
+          signal
+        );
+        this.verifyExecutionGuards(entry2, signal);
+        return this.finalizeRpcResult(raw.status, raw.data, raw.truncated);
+      }
+      return this.forwardLoopbackHttp(entry2, request2, signal);
+    });
+  }
+  async forwardLoopbackHttp(entry2, request2, signal) {
+    const ctx = this.registry.getContext();
+    const runtime = this.options.resolveWebRuntime ? this.options.resolveWebRuntime() : ctx ? resolvePluginWebRuntime(ctx) : void 0;
+    if (!runtime || !isLoopbackOrigin(runtime.origin)) {
+      throw new RpcError("PLUGIN_UNAVAILABLE", "Local loopback plugin runtime is unavailable.");
+    }
+    const targetUrl = buildTargetUrl(runtime.origin, request2.path, request2.query);
+    const headers = new Headers({ accept: "application/json" });
+    const cookie = await withSignal(browserCookie(runtime, signal), signal);
+    this.verifyExecutionGuards(entry2, signal);
+    headers.set("cookie", cookie);
+    const init = {
+      method: request2.method,
+      headers,
+      redirect: "manual",
+      signal
+    };
+    if (request2.method !== "GET" && request2.body !== void 0) {
+      headers.set("content-type", "application/json");
+      init.body = JSON.stringify(request2.body);
+    }
+    const response = await withSignal(this.fetchImpl(targetUrl, init), signal);
+    this.verifyExecutionGuards(entry2, signal);
+    if (response.status >= 300 && response.status < 400) {
+      void response.body?.cancel().catch(() => {
+      });
+      throw new RpcError("METHOD_NOT_ALLOWED", "Redirects are not allowed for plugin RPC calls.");
+    }
+    if (response.status === 204) {
+      void response.body?.cancel().catch(() => {
+      });
+      return this.finalizeRpcResult(204, void 0, false);
+    }
+    const contentType2 = response.headers.get("content-type") ?? "";
+    if (!/^application\/json(?:;|$)/i.test(contentType2)) {
+      void response.body?.cancel().catch(() => {
+      });
+      if (response.status >= 400) {
+        return this.finalizeRpcResult(response.status, void 0, false);
+      }
+      throw new RpcError("INVALID_RESPONSE", "Plugin HTTP endpoint did not return JSON.");
+    }
+    const rawBytes = await this.readBoundedBody(response, entry2, signal);
+    this.verifyExecutionGuards(entry2, signal);
+    if (rawBytes.byteLength === 0) {
+      return this.finalizeRpcResult(response.status, void 0, false);
+    }
+    let parsedJson;
+    try {
+      parsedJson = JSON.parse(rawBytes.toString("utf8"));
+    } catch {
+      throw new RpcError("INVALID_RESPONSE", "Plugin HTTP endpoint returned invalid JSON.");
+    }
+    return this.finalizeRpcResult(response.status, parsedJson, false);
+  }
+  async readBoundedBody(response, entry2, signal) {
+    const maxBytes2 = Math.min(MAX_PLUGIN_RPC_RESPONSE_BYTES, MAX_SECURE_MESSAGE_BYTES);
+    const reader = response.body?.getReader();
+    if (!reader) {
+      const text = await withSignal(response.text(), signal);
+      const buf = Buffer.from(text, "utf8");
+      if (buf.byteLength > maxBytes2) {
+        throw new RpcError("RESPONSE_TOO_LARGE", "Plugin response exceeds the bounded remote limit.");
+      }
+      return buf;
+    }
+    const chunks = [];
+    let totalBytes = 0;
+    try {
+      while (true) {
+        const { done, value } = await withSignal(reader.read(), signal);
+        this.verifyExecutionGuards(entry2, signal);
+        if (done) break;
+        if (value) {
+          totalBytes += value.byteLength;
+          if (totalBytes > maxBytes2) {
+            throw new RpcError("RESPONSE_TOO_LARGE", "Plugin response exceeds the bounded remote limit.");
+          }
+          chunks.push(value);
+        }
+      }
+      return Buffer.concat(chunks);
+    } finally {
+      void reader.cancel().catch(() => {
+      });
+    }
+  }
+  finalizeRpcResult(status2, data2, alreadyTruncated = false) {
+    const sanitized = sanitizePluginData(data2);
+    const truncated = alreadyTruncated || sanitized.truncated;
+    const result = {
+      status: status2,
+      ...sanitized.value === void 0 ? {} : { data: sanitized.value },
+      ...truncated ? { truncated: true } : {}
+    };
+    try {
+      return parsePluginRpcCallResult(result);
+    } catch {
+      throw new RpcError("INVALID_RESPONSE", "The plugin returned an invalid RPC response.");
+    }
+  }
+  requireAuthorizedLivePlugin(pluginId) {
+    const entry2 = this.registry.resolveExecutable(pluginId);
+    if (!entry2) {
+      throw new RpcError("PLUGIN_NOT_FOUND", "The requested plugin is not installed or active on this Host.");
+    }
+    if (!entry2.isAuthorized()) {
+      throw new RpcError("PLUGIN_UNAUTHORIZED", "This plugin is not authorized for remote access on the Host.");
+    }
+    if (!entry2.isLive()) {
+      throw new RpcError("PLUGIN_OFFLINE", "The requested plugin is no longer active on this Host.");
+    }
+    return entry2;
+  }
+  verifyExecutionGuards(entry2, signal) {
+    if (this.closed || this.peerController.signal.aborted) {
+      throw new RpcError("RPC_ABORTED", "The remote connection was closed.");
+    }
+    if (!entry2.isAuthorized()) {
+      throw new RpcError("PLUGIN_UNAUTHORIZED", "Plugin authorization was revoked on the Host.");
+    }
+    if (!entry2.isLive()) {
+      throw new RpcError("PLUGIN_OFFLINE", "The plugin is no longer active on the Host.");
+    }
+    if (signal.aborted) {
+      const reason = signal.reason;
+      if (reason instanceof RpcError) throw reason;
+      if (reason instanceof Error && reason.name === "TimeoutError") {
+        throw new RpcError("RPC_TIMEOUT", "The plugin request timed out.");
+      }
+      throw new RpcError("RPC_ABORTED", "The plugin request was aborted.");
+    }
+  }
+  assertNotClosed() {
+    if (this.closed || this.peerController.signal.aborted) {
+      throw new RpcError("RPC_ABORTED", "The remote connection was closed.");
+    }
+  }
+  abortPluginCalls(pluginId) {
+    const controllers = this.inFlightByPlugin.get(pluginId);
+    if (!controllers) return;
+    for (const controller of controllers) {
+      controller.abort(new RpcError("PLUGIN_UNAUTHORIZED", "Plugin authorization was revoked on the Host."));
+    }
+    this.inFlightByPlugin.delete(pluginId);
+  }
+  async withScopedCall(pluginId, fn) {
+    const callController = new AbortController();
+    let set3 = this.inFlightByPlugin.get(pluginId);
+    if (!set3) {
+      set3 = /* @__PURE__ */ new Set();
+      this.inFlightByPlugin.set(pluginId, set3);
+    }
+    set3.add(callController);
+    const timeoutSignal = AbortSignal.timeout(this.timeoutMs);
+    const combinedSignal = AbortSignal.any([
+      this.peerController.signal,
+      callController.signal,
+      timeoutSignal
+    ]);
+    try {
+      return await fn(combinedSignal);
+    } catch (error62) {
+      if (callController.signal.aborted && callController.signal.reason instanceof RpcError) {
+        throw callController.signal.reason;
+      }
+      if (this.peerController.signal.aborted) {
+        throw new RpcError("RPC_ABORTED", "The remote connection was closed.");
+      }
+      if (timeoutSignal.aborted) {
+        throw new RpcError("RPC_TIMEOUT", "The plugin request timed out.");
+      }
+      throw toSafePluginError(error62);
+    } finally {
+      set3.delete(callController);
+      if (set3.size === 0) {
+        this.inFlightByPlugin.delete(pluginId);
+      }
+    }
+  }
+};
 
 // packages/plugin/src/control-runtime.ts
 import { hostname as hostname4 } from "node:os";
@@ -134586,6 +135892,15 @@ var PluginControlRuntime = class {
           this.savingRpcPolicy = false;
         }
       }
+      if (endpoint === "settings.pluginPlatform.set") {
+        if (this.savingRpcPolicy) throw new ClientModeError("SETTINGS_BUSY", "A plugin authorization update is in progress.");
+        this.savingRpcPolicy = true;
+        try {
+          return ok3(await this.changeProfile(() => this.setPluginPlatformAuthorization(payload)));
+        } finally {
+          this.savingRpcPolicy = false;
+        }
+      }
       if (endpoint === "modelshare.connections") return ok3(await this.modelShareConnections(payload));
       if (endpoint === "modelshare.get") return ok3(await this.modelShareGet());
       if (endpoint === "modelshare.set") return ok3(await this.modelShareSet(payload));
@@ -135030,6 +136345,30 @@ var PluginControlRuntime = class {
     await this.settings.replace(editableConfig(next));
     const saved = resolveConfig(this.settings.get());
     this.host?.setRemoteRpcAllowlist?.(saved.remoteRpcAllowlist, saved.remoteRpcPluginGrants, saved.dsBotEnabled, saved.agentShareEnabled);
+    return this.refreshSettingsView();
+  }
+  async setPluginPlatformAuthorization(payload) {
+    if (this.settings === void 0) {
+      throw new ClientModeError("SETTINGS_UNAVAILABLE", "DSH user settings are unavailable in this profile.");
+    }
+    const value = record12(payload);
+    const pluginId = typeof value.pluginId === "string" ? value.pluginId.trim() : "";
+    const enabled = value.enabled;
+    if (!pluginSlugSchema.safeParse(pluginId).success || typeof enabled !== "boolean") {
+      throw new ClientModeError("INVALID_MESSAGE", "Plugin ID and authorization state are required.");
+    }
+    if (pluginId === "ds-bot") {
+      throw new ClientModeError("INVALID_MESSAGE", "DS Bot authorization is managed by the DS Bot switch.");
+    }
+    const current = this.settings.get();
+    const effective = resolveConfig({ ...current, remoteRpcAllowlist: storedRemoteRpcAllowlist(current.remoteRpcAllowlist) });
+    const authorized = new Set(effective.authorizedPlugins ?? []);
+    if (enabled) authorized.add(pluginId);
+    else authorized.delete(pluginId);
+    const next = resolveConfig({ ...current, authorizedPlugins: [...authorized] });
+    await this.settings.replace(editableConfig(next));
+    const saved = resolveConfig(this.settings.get());
+    this.host?.setAuthorizedPlugins?.(saved.authorizedPlugins ?? []);
     return this.refreshSettingsView();
   }
   async setAppearance(payload) {
@@ -135498,6 +136837,7 @@ var PluginControlRuntime = class {
       applies: "restart",
       associations,
       remoteRpcPlugins: this.host?.remoteRpcPlugins?.() ?? [],
+      pluginPlatformPlugins: this.host?.pluginPlatformPlugins?.() ?? [],
       acpAvailability: Object.fromEntries(acpAvailabilityEntries),
       ...acpDiagnostics === void 0 || Object.keys(acpDiagnostics).length === 0 ? {} : { acpDiagnostics },
       ...association === void 0 ? {} : { association },
@@ -135620,6 +136960,7 @@ function editableConfig(config2) {
     httpServerAllowlist: config2.httpServerAllowlist,
     remoteRpcAllowlist: config2.remoteRpcAllowlist,
     remoteRpcPluginGrants: config2.remoteRpcPluginGrants,
+    authorizedPlugins: config2.authorizedPlugins ?? [],
     dsBotEnabled: config2.dsBotEnabled,
     agentShareEnabled: config2.agentShareEnabled,
     terminal: config2.terminal,
@@ -137794,7 +139135,8 @@ function normalizeRpcRouterOptions(first2, ...rest) {
     attention,
     enableLargeSecureMessages,
     modelShare,
-    pluginStream
+    pluginStream,
+    pluginPlatform
   ] = [first2, ...rest];
   return finalizeOptions({
     maxPending,
@@ -137818,7 +139160,8 @@ function normalizeRpcRouterOptions(first2, ...rest) {
     attention,
     enableLargeSecureMessages,
     modelShare,
-    pluginStream
+    pluginStream,
+    pluginPlatform
   });
 }
 
@@ -137856,6 +139199,9 @@ function requireWorkspaceGit(deps) {
 }
 function requireAttention(deps) {
   return requireFeature(deps.attention, "Attention Inbox is unavailable on this Host.");
+}
+function requirePluginPlatform(deps) {
+  return requireFeature(deps.pluginPlatform, "Universal plugin platform is unavailable on this Host.");
 }
 function buildUploadRoutes(deps) {
   return [
@@ -137906,7 +139252,11 @@ function buildFeatureRoutes(deps) {
     ...sessionTransferMethods.map((method) => [
       method,
       (params) => requireFeature(deps.sessionTransfer, "Session transfer is unavailable on this Host.").call(method, params)
-    ])
+    ]),
+    ["plugin.catalog.list", (params) => requirePluginPlatform(deps).listCatalog(params)],
+    ["plugin.ui.describe", (params) => requirePluginPlatform(deps).describeUi(params)],
+    ["plugin.ui.action", (params) => requirePluginPlatform(deps).handleAction(params)],
+    ["plugin.rpc.call", (params) => requirePluginPlatform(deps).callRpc(params)]
   ];
 }
 
@@ -138293,7 +139643,16 @@ function collectPeerFeatureCapabilities(deps) {
   if (deps.attention !== void 0) extras.push(ATTENTION_INBOX_CAPABILITY);
   if (deps.pluginStream) extras.push("plugin.stream.v1");
   if (deps.modelShare !== void 0) extras.push(MODEL_SHARE_CAPABILITY);
+  if (deps.pluginPlatform !== void 0) extras.push(PLUGIN_PLATFORM_CAPABILITY);
   return extras;
+}
+function resolvePluginCatalog(deps) {
+  if (deps.pluginPlatform === void 0) return void 0;
+  try {
+    return parsePluginCatalogSummary(deps.pluginPlatform.describeCatalog());
+  } catch {
+    return void 0;
+  }
 }
 function resolveWorkspaceTypes(provider) {
   if (provider === void 0) return void 0;
@@ -138321,6 +139680,7 @@ async function describeTransport(deps, params) {
     ])
   ];
   const workspaceTypes = resolveWorkspaceTypes(deps.workspaceTypes);
+  const pluginCatalog = resolvePluginCatalog(deps);
   const sameLinkIpv6Endpoints = await probeSameLinkIpv6Endpoints(deps, sameLinkIpv6Pair);
   const dshWebLanReady = capabilities.includes(DSH_WEB_LAN_CAPABILITY) ? await deps.lanWeb?.onLan(sameLinkIpv6Pair) === true : void 0;
   return {
@@ -138328,7 +139688,8 @@ async function describeTransport(deps, params) {
     ...deps.sameLinkIpv6Endpoints ? { sameLinkIpv6PairProbe: true } : {},
     ...sameLinkIpv6Endpoints.length > 0 ? { sameLinkIpv6Endpoints } : {},
     ...dshWebLanReady === void 0 ? {} : { dshWebLanReady },
-    ...workspaceTypes === void 0 ? {} : { workspaceTypes }
+    ...workspaceTypes === void 0 ? {} : { workspaceTypes },
+    ...pluginCatalog === void 0 ? {} : { pluginCatalog }
   };
 }
 
@@ -138420,6 +139781,7 @@ var RpcRouter = class {
     this.deps.sessionTransfer?.close();
     this.deps.modelShare?.closeAll();
     this.deps.pluginStream?.closeAll();
+    this.deps.pluginPlatform?.closeAll();
     await Promise.all([
       this.deps.harnessRemote?.closeAll(),
       this.deps.codex?.closeAll(),
@@ -143146,11 +144508,11 @@ var HarnessRemoteBridge = class {
   }
 };
 function journalSessionId(payload) {
-  if (!isPlainRecord4(payload) || Reflect.ownKeys(payload).length !== 1 || !Object.hasOwn(payload, "args") || !isPlainRecord4(payload.args)) {
+  if (!isPlainRecord5(payload) || Reflect.ownKeys(payload).length !== 1 || !Object.hasOwn(payload, "args") || !isPlainRecord5(payload.args)) {
     return void 0;
   }
   const args = payload.args;
-  if (Reflect.ownKeys(args).length !== 1 || !Object.hasOwn(args, "request") || !isPlainRecord4(args.request)) {
+  if (Reflect.ownKeys(args).length !== 1 || !Object.hasOwn(args, "request") || !isPlainRecord5(args.request)) {
     return void 0;
   }
   const address2 = args.request.address;
@@ -143456,20 +144818,20 @@ async function resolveCanonicalWorkspaceTreePath(root2, candidate) {
   await canonicalRelativeInRoot(root2, resolve13(root2, safeRel));
   return safeRel;
 }
-function isPlainRecord4(value) {
+function isPlainRecord5(value) {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
   const prototype = Object.getPrototypeOf(value);
   return prototype === Object.prototype || prototype === null;
 }
 function parseStrictArgsEnvelope(payload, message) {
-  if (!isPlainRecord4(payload) || Reflect.ownKeys(payload).length !== 1 || !Object.hasOwn(payload, "args") || !isPlainRecord4(payload.args)) {
+  if (!isPlainRecord5(payload) || Reflect.ownKeys(payload).length !== 1 || !Object.hasOwn(payload, "args") || !isPlainRecord5(payload.args)) {
     throw new RpcError("INVALID_MESSAGE", message);
   }
   return { ...payload.args };
 }
 function parseStrictRequestEnvelope(payload, message) {
   const args = parseStrictArgsEnvelope(payload, message);
-  if (Reflect.ownKeys(args).length !== 1 || !Object.hasOwn(args, "request") || !isPlainRecord4(args.request)) {
+  if (Reflect.ownKeys(args).length !== 1 || !Object.hasOwn(args, "request") || !isPlainRecord5(args.request)) {
     throw new RpcError("INVALID_MESSAGE", message);
   }
   return { ...args.request };
@@ -147141,7 +148503,10 @@ var HiveHost = class {
 // packages/plugin/src/service.ts
 var CODEX_STARTUP_GRACE_MS = 1500;
 var HostPluginRuntime = class {
-  constructor(config2, identities, logger2, localGateway, _reserved, terminalSpawner, pluginRoutes, schedule, transferServices, resolveDshWeb, codexStartupGraceMs = CODEX_STARTUP_GRACE_MS, attachmentHostPath, modelShareFactory, readArchivedSessionIds, remoteSettingsEntryId, rpcCatalog) {
+  constructor(config2, identities, logger2, localGateway, _reserved, terminalSpawner, pluginRoutes, schedule, transferServices, resolveDshWeb, codexStartupGraceMs = CODEX_STARTUP_GRACE_MS, attachmentHostPath, modelShareFactory, readArchivedSessionIds, remoteSettingsEntryId, rpcCatalog, pluginPlatform = new PluginPlatformRegistry(void 0, {
+    authorizedPlugins: config2.authorizedPlugins,
+    dsBotEnabled: config2.dsBotEnabled
+  })) {
     this.config = config2;
     this.identities = identities;
     this.logger = logger2;
@@ -147152,9 +148517,12 @@ var HostPluginRuntime = class {
     this.codexStartupGraceMs = codexStartupGraceMs;
     this.modelShareFactory = modelShareFactory;
     this.rpcCatalog = rpcCatalog;
+    this.pluginPlatform = pluginPlatform;
     this.terminalEnabled = config2.terminal.enabled;
     this.loopbackPorts = [...config2.loopback.ports];
     this.remoteRpcAllowlist = new RemoteRpcPolicy(config2.remoteRpcAllowlist, config2.remoteRpcPluginGrants, rpcCatalog, config2.dsBotEnabled, config2.agentShareEnabled);
+    this.pluginPlatform.setAuthorizedPlugins(config2.authorizedPlugins ?? []);
+    this.pluginPlatform.setDsBotEnabled(config2.dsBotEnabled !== false);
     for (const port of this.loopbackPorts) this.webServicePolicies.set(port, new AbortController());
     this.readArchivedSessionIds = () => readArchivedSessionIdsSafe(readArchivedSessionIds) ?? readArchivedSessionIdsSafe(() => transferServices?.().workspaces?.archivedSessionIds);
     this.sessionListCache = localGateway?.supportsCarrier === true ? new HostSessionListCache(localGateway, { readArchivedSessionIds: this.readArchivedSessionIds }) : void 0;
@@ -147415,7 +148783,10 @@ var HostPluginRuntime = class {
           context.peerDeviceId,
           (frame) => send(createEvent("plugin.stream.frame", frame)),
           () => !!context.peerIdentityKey && this.identities.isTrusted(context.peerDeviceId, context.peerIdentityKey)
-        ) : void 0
+        ) : void 0,
+        new PluginPlatformBridge(this.pluginPlatform, {
+          peerDeviceId: context.peerDeviceId
+        })
       );
     }, this.logger);
     if (config2.serverUrl !== void 0) {
@@ -147501,12 +148872,23 @@ var HostPluginRuntime = class {
   remoteRpcPlugins() {
     return this.rpcCatalog?.list() ?? [];
   }
+  pluginPlatformPlugins() {
+    return this.pluginPlatform.listLocalSettingsPlugins();
+  }
+  setAuthorizedPlugins(pluginIds) {
+    this.config.authorizedPlugins = [...pluginIds];
+    this.pluginPlatform.setAuthorizedPlugins(pluginIds);
+  }
+  registerRemotePlugin(ctx, contribution) {
+    return this.pluginPlatform.register(ctx, contribution);
+  }
   setRemoteRpcAllowlist(endpoints, grants = [], dsBotEnabled = this.config.dsBotEnabled, agentShareEnabled = this.config.agentShareEnabled) {
     this.config.remoteRpcAllowlist = [...endpoints];
     this.config.remoteRpcPluginGrants = grants;
     this.config.dsBotEnabled = dsBotEnabled;
     this.config.agentShareEnabled = agentShareEnabled;
     this.remoteRpcAllowlist = new RemoteRpcPolicy(endpoints, grants, this.rpcCatalog, dsBotEnabled, agentShareEnabled);
+    this.pluginPlatform.setDsBotEnabled(dsBotEnabled !== false);
     this.rpcCatalog?.revalidateStreams();
   }
   setLoopbackPorts(ports) {
@@ -147817,7 +149199,7 @@ var HostPluginRuntime = class {
   async codexCloseStream(input4) {
     const peer = this.localCodexPeer;
     if (peer !== void 0) return peer.closeStream(input4);
-    const streamId2 = isPlainRecord5(input4) && typeof input4.streamId === "string" ? input4.streamId : void 0;
+    const streamId2 = isPlainRecord6(input4) && typeof input4.streamId === "string" ? input4.streamId : void 0;
     if (streamId2 === void 0) throw new RpcError("INVALID_MESSAGE", "A Codex stream is required.");
     return { closed: false, streamId: streamId2 };
   }
@@ -147840,7 +149222,7 @@ var HostPluginRuntime = class {
   async acpCloseStream(input4) {
     const peer = this.localAcpPeer;
     if (peer !== void 0) return peer.closeStream(input4);
-    const streamId2 = isPlainRecord5(input4) && typeof input4.streamId === "string" ? input4.streamId : void 0;
+    const streamId2 = isPlainRecord6(input4) && typeof input4.streamId === "string" ? input4.streamId : void 0;
     if (streamId2 === void 0) throw new RpcError("INVALID_MESSAGE", "A Cursor stream is required.");
     return { closed: false, streamId: streamId2 };
   }
@@ -148052,7 +149434,7 @@ var HostPluginRuntime = class {
 function shortId4(value) {
   return value.length <= 12 ? value : `${value.slice(0, 8)}\u2026${value.slice(-4)}`;
 }
-function isPlainRecord5(value) {
+function isPlainRecord6(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 async function waitForStartupGrace(startTask, graceMs) {
@@ -149401,7 +150783,7 @@ function apply(ctx, entry2 = void 0) {
       } catch (error62) {
         storageError = error62;
       }
-      if (!isFiberActive(runtimeContext)) return;
+      if (!isFiberActive2(runtimeContext)) return;
       const pendingLogStore = createHostLogStore(runtimeContext);
       const pendingLogger = createSafeLogger(runtimeContext, pendingLogStore, () => readSafeLogLevel(readConfig, "info"));
       let configError;
@@ -149479,7 +150861,7 @@ async function activate(ctx, readConfig, entryId, requireRemoteEvents = false, p
       await logStore.flush();
       throw failure5;
     }
-    if (!isFiberActive(ctx)) {
+    if (!isFiberActive2(ctx)) {
       await logStore.flush();
       return;
     }
@@ -149513,7 +150895,7 @@ async function activate(ctx, readConfig, entryId, requireRemoteEvents = false, p
     return handleEarlyFailure(error62);
   }
   if (!config2.enabled) {
-    if (connection !== void 0 && isFiberActive(ctx)) {
+    if (connection !== void 0 && isFiberActive2(ctx)) {
       const controlRuntime2 = new PluginControlRuntime(
         config2,
         defaultIdentityDirectory,
@@ -149717,7 +151099,11 @@ async function activate(ctx, readConfig, entryId, requireRemoteEvents = false, p
           }
         },
         entryId,
-        new RemoteRpcCatalog(ctx)
+        new RemoteRpcCatalog(ctx),
+        new PluginPlatformRegistry(ctx, {
+          authorizedPlugins: nextConfig.authorizedPlugins,
+          dsBotEnabled: nextConfig.dsBotEnabled
+        })
       );
       let nextClientRuntime;
       if (nextConfig.serverUrl !== void 0 && connection !== void 0) {
@@ -149867,7 +151253,7 @@ async function activate(ctx, readConfig, entryId, requireRemoteEvents = false, p
   } catch (error62) {
     return handleEarlyFailure(error62);
   }
-  if (!isFiberActive(ctx)) {
+  if (!isFiberActive2(ctx)) {
     await logStore.flush();
     return;
   }
@@ -149880,11 +151266,13 @@ async function activate(ctx, readConfig, entryId, requireRemoteEvents = false, p
         current = resolveConfig(settingsBinding?.get() ?? readConfig());
       } catch {
         runtime?.setRemoteRpcAllowlist?.([], [], false);
+        runtime?.setAuthorizedPlugins?.([]);
         return;
       }
       liveHostControlEnabled = current.hostControl?.enabled !== false;
       liveModelShareEnabled = current.modelShare.enabled;
       runtime?.setRemoteRpcAllowlist?.(current.remoteRpcAllowlist, current.remoteRpcPluginGrants, current.dsBotEnabled, current.agentShareEnabled);
+      runtime?.setAuthorizedPlugins?.(current.authorizedPlugins ?? []);
       if (!liveModelShareEnabled || !liveHostControlEnabled) {
         revokeAllModelShare();
         return;
@@ -150112,7 +151500,7 @@ function readEntryConfig(entry2) {
 function isEntryConfig(value) {
   return typeof value.get === "function";
 }
-function isFiberActive(ctx) {
+function isFiberActive2(ctx) {
   const fiber = readOptionalProperty(ctx, "fiber");
   return fiber !== void 0 && fiber.uid !== null && fiber.state !== 5;
 }

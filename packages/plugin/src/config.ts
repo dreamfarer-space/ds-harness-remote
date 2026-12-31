@@ -4,6 +4,7 @@ import s from '@deepseek-ai/schemastery'
 import { z } from 'zod'
 import { DEFAULT_SIDEBAR_ENTRY, type SidebarEntryStyle } from './sidebar-entry.js'
 import { storedRemoteRpcPlugins, type RemoteRpcPlugin } from './remote-rpc-plugins.js'
+import { storedAuthorizedPlugins } from './plugin-platform/registry.js'
 import { MAX_ADDITIONAL_REMOTE_RPC_ENDPOINTS, normalizeRemoteRpcAllowlist, storedRemoteRpcAllowlist } from './remote-rpc-allowlist.js'
 
 export const DEFAULT_REMOTE_SERVER_URL = 'https://dsh.r2049.cn'
@@ -31,6 +32,8 @@ export interface Config {
   /** Host-local additional Harness unary RPC endpoints exposed to Remote peers (exact `<namespace>/<method>`). */
   remoteRpcAllowlist?: string[]
   remoteRpcPluginGrants?: RemoteRpcPlugin[]
+  /** Host-local authorized third-party plugin IDs for the universal plugin platform (fail-closed by default). */
+  authorizedPlugins?: string[]
   /** Built-in DS Bot operations are available unless the Host explicitly opts out. */
   dsBotEnabled?: boolean
   /** The fixed Agent Share sshDevice stream is available unless the Host opts out. */
@@ -123,6 +126,7 @@ export interface ResolvedConfig {
   httpServerAllowlist: string[]
   remoteRpcAllowlist: string[]
   remoteRpcPluginGrants?: RemoteRpcPlugin[]
+  authorizedPlugins?: string[]
   dsBotEnabled?: boolean
   agentShareEnabled?: boolean
   deviceName: string
@@ -172,6 +176,7 @@ export const entryConfigSchema: s<Config> = s.object({
   serverUrl: s.string(),
   httpServerAllowlist: s.array(s.string()),
   remoteRpcPluginGrants: s.transform(s.any(), storedRemoteRpcPlugins, true),
+  authorizedPlugins: s.transform(s.any(), storedAuthorizedPlugins, true),
   dsBotEnabled: s.boolean(),
   agentShareEnabled: s.boolean(),
   remoteRpcAllowlist: s.transform(s.any(), storedRemoteRpcAllowlist, true),
@@ -240,6 +245,7 @@ const configSchema = z.object({
   serverUrl: z.string().url().optional(),
   httpServerAllowlist: z.array(z.string().trim().min(1).max(128)).max(64).optional(),
   remoteRpcPluginGrants: z.unknown().transform(storedRemoteRpcPlugins).optional(),
+  authorizedPlugins: z.unknown().transform(storedAuthorizedPlugins).optional(),
   dsBotEnabled: z.boolean().optional(),
   agentShareEnabled: z.boolean().optional(),
   remoteRpcAllowlist: z.array(z.string().trim().min(1).max(128)).max(64).optional(),
@@ -305,6 +311,7 @@ export function resolveConfig(input: ConfigInput = {}, env: NodeJS.ProcessEnv = 
     httpServerAllowlist,
     remoteRpcAllowlist,
     remoteRpcPluginGrants,
+    authorizedPlugins: parsed.authorizedPlugins ?? [],
     dsBotEnabled: parsed.dsBotEnabled ?? true,
     agentShareEnabled: parsed.agentShareEnabled ?? true,
     deviceName: parsed.deviceName ?? env.DSH_REMOTE_DEVICE_NAME ?? hostname(),

@@ -15,6 +15,7 @@ import {
   type ResolvedConfig,
 } from './config.js'
 import { observeWebRoutes } from './plugin-http.js'
+import { PluginPlatformRegistry } from './plugin-platform/index.js'
 import { RemoteRpcCatalog } from './remote-rpc-plugins.js'
 import { storedRemoteRpcAllowlist } from './remote-rpc-allowlist.js'
 import { PluginControlRuntime, type PluginSettingsBinding } from './control-runtime.js'
@@ -535,6 +536,10 @@ async function activate(
         },
         entryId,
         new RemoteRpcCatalog(ctx),
+        new PluginPlatformRegistry(ctx, {
+          authorizedPlugins: nextConfig.authorizedPlugins,
+          dsBotEnabled: nextConfig.dsBotEnabled,
+        }),
       )
 
       let nextClientRuntime: ClientModeRuntime | undefined
@@ -722,11 +727,13 @@ async function activate(
         current = resolveConfig(settingsBinding?.get() ?? readConfig())
       } catch {
         runtime?.setRemoteRpcAllowlist?.([], [], false)
+        runtime?.setAuthorizedPlugins?.([])
         return
       }
       liveHostControlEnabled = current.hostControl?.enabled !== false
       liveModelShareEnabled = current.modelShare.enabled
       runtime?.setRemoteRpcAllowlist?.(current.remoteRpcAllowlist, current.remoteRpcPluginGrants, current.dsBotEnabled, current.agentShareEnabled)
+      runtime?.setAuthorizedPlugins?.(current.authorizedPlugins ?? [])
       if (!liveModelShareEnabled || !liveHostControlEnabled) {
         revokeAllModelShare()
         return

@@ -32,7 +32,7 @@ import { codexBinaryCandidates, codexBinaryCandidatesAsync } from './codex/domai
 import { cursorBinaryCandidates } from './acp/gateway.js'
 import { isValidAcpBackendId } from './acp/method-policy.js'
 import { defaultCheckExecutable, defaultCheckExecutableAsync, installOrConfigureBackend, isBuiltinAcpBackend, lookupSystemPath, lookupSystemPathAsync } from './acp/backend-installer.js'
-import { attentionAckUnreadRequestSchema, type AcpAuthDiagnostic } from '@ds-harness-remote/protocol'
+import { attentionAckUnreadRequestSchema, pluginSlugSchema, type AcpAuthDiagnostic } from '@ds-harness-remote/protocol'
 import type { HostLogSnapshot, HostLogStore, PluginLogFilter } from './host-log-store.js'
 import {
   normalizeStore,
@@ -76,6 +76,7 @@ export interface ModelShareView {
 
 export interface PluginSettingsView {
   remoteRpcPlugins?: import('./remote-rpc-plugins.js').RemoteRpcPlugin[]
+  pluginPlatformPlugins?: import('./plugin-platform/index.js').LocalPluginPlatformEntry[]
   config: Config
   deviceName: string
   writable: boolean
@@ -350,6 +351,15 @@ export class PluginControlRuntime {
         this.savingRpcPolicy = true
         try {
           return ok(await this.changeProfile(() => this.setRemoteRpcAllowlist(payload, endpoint === 'settings.remoteRpcPlugin.set')))
+        } finally {
+          this.savingRpcPolicy = false
+        }
+      }
+      if (endpoint === 'settings.pluginPlatform.set') {
+        if (this.savingRpcPolicy) throw new ClientModeError('SETTINGS_BUSY', 'A plugin authorization update is in progress.')
+        this.savingRpcPolicy = true
+        try {
+          return ok(await this.changeProfile(() => this.setPluginPlatformAuthorization(payload)))
         } finally {
           this.savingRpcPolicy = false
         }
@@ -830,6 +840,31 @@ export class PluginControlRuntime {
     // Read back the committed snapshot. Never activate an uncommitted request.
     const saved = resolveConfig(this.settings.get())
     this.host?.setRemoteRpcAllowlist?.(saved.remoteRpcAllowlist, saved.remoteRpcPluginGrants, saved.dsBotEnabled, saved.agentShareEnabled)
+    return this.refreshSettingsView()
+  }
+
+  private async setPluginPlatformAuthorization(payload: unknown): Promise<PluginSettingsView> {
+    if (this.settings === undefined) {
+      throw new ClientModeError('SETTINGS_UNAVAILABLE', 'DSH user settings are unavailable in this profile.')
+    }
+    const value = record(payload)
+    const pluginId = typeof value.pluginId === 'string' ? value.pluginId.trim() : ''
+    const enabled = value.enabled
+    if (!pluginSlugSchema.safeParse(pluginId).success || typeof enabled !== 'boolean') {
+      throw new ClientModeError('INVALID_MESSAGE', 'Plugin ID and authorization state are required.')
+    }
+    if (pluginId === 'ds-bot') {
+      throw new ClientModeError('INVALID_MESSAGE', 'DS Bot authorization is managed by the DS Bot switch.')
+    }
+    const current = this.settings.get()
+    const effective = resolveConfig({ ...current, remoteRpcAllowlist: storedRemoteRpcAllowlist(current.remoteRpcAllowlist) })
+    const authorized = new Set(effective.authorizedPlugins ?? [])
+    if (enabled) authorized.add(pluginId)
+    else authorized.delete(pluginId)
+    const next = resolveConfig({ ...current, authorizedPlugins: [...authorized] })
+    await this.settings.replace(editableConfig(next))
+    const saved = resolveConfig(this.settings.get())
+    this.host?.setAuthorizedPlugins?.(saved.authorizedPlugins ?? [])
     return this.refreshSettingsView()
   }
 
@@ -1369,6 +1404,7 @@ export class PluginControlRuntime {
       applies: 'restart',
       associations,
       remoteRpcPlugins: this.host?.remoteRpcPlugins?.() ?? [],
+      pluginPlatformPlugins: this.host?.pluginPlatformPlugins?.() ?? [],
       acpAvailability: Object.fromEntries(acpAvailabilityEntries),
       ...(acpDiagnostics === undefined || Object.keys(acpDiagnostics).length === 0 ? {} : { acpDiagnostics }),
       ...(association === undefined ? {} : { association }),
@@ -1505,6 +1541,7 @@ function editableConfig(config: ResolvedConfig): Config {
     httpServerAllowlist: config.httpServerAllowlist,
     remoteRpcAllowlist: config.remoteRpcAllowlist,
     remoteRpcPluginGrants: config.remoteRpcPluginGrants,
+    authorizedPlugins: config.authorizedPlugins ?? [],
     dsBotEnabled: config.dsBotEnabled,
     agentShareEnabled: config.agentShareEnabled,
     terminal: config.terminal,

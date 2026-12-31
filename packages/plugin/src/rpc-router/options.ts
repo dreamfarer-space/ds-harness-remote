@@ -9,6 +9,7 @@ import type { LanUploadHost } from '../lan-upload.js'
 import type { SafeLogger } from '../logging.js'
 import type { LoopbackHost } from '../loopback-host.js'
 import type { ModelShareHost } from '../model-share/host.js'
+import type { PluginPlatformPeer } from '../plugin-platform/index.js'
 import type { PluginRouteBridge } from '../plugin-route-bridge.js'
 import type { SessionTransferPeer } from '../session-transfer.js'
 import type { TransportUpgradeHost } from '../transport-upgrade.js'
@@ -50,6 +51,7 @@ export type PositionalRpcRouterArgs = [
   enableLargeSecureMessages?: () => void,
   modelShare?: ModelShareHost,
   pluginStream?: import('../plugin-stream.js').PluginStreamPeer,
+  pluginPlatform?: PluginPlatformPeer,
 ]
 
 function isOptionsObject(value: unknown): value is RpcRouterOptions {
@@ -95,6 +97,7 @@ export function normalizeRpcRouterOptions(
     enableLargeSecureMessages,
     modelShare,
     pluginStream,
+    pluginPlatform,
   ] = ([first, ...rest] as unknown) as PositionalRpcRouterArgs
 
   return finalizeOptions({
@@ -120,5 +123,6 @@ export function normalizeRpcRouterOptions(
     enableLargeSecureMessages,
     modelShare,
     pluginStream,
+    pluginPlatform,
   })
 }

@@ -23,6 +23,10 @@ function requireAttention(deps: NormalizedRpcRouterDeps) {
   return requireFeature(deps.attention, 'Attention Inbox is unavailable on this Host.')
 }
 
+function requirePluginPlatform(deps: NormalizedRpcRouterDeps) {
+  return requireFeature(deps.pluginPlatform, 'Universal plugin platform is unavailable on this Host.')
+}
+
 function buildUploadRoutes(deps: NormalizedRpcRouterDeps): RouteEntries {
   return [
     ['workspace.upload.lan.open', params => requireFeature(deps.lanUpload, 'LAN upload is unavailable on this Host.').open(params)],
@@ -75,5 +79,9 @@ export function buildFeatureRoutes(deps: NormalizedRpcRouterDeps): RouteEntries 
       method,
       params => requireFeature(deps.sessionTransfer, 'Session transfer is unavailable on this Host.').call(method, params),
     ]),
+    ['plugin.catalog.list', params => requirePluginPlatform(deps).listCatalog(params)],
+    ['plugin.ui.describe', params => requirePluginPlatform(deps).describeUi(params)],
+    ['plugin.ui.action', params => requirePluginPlatform(deps).handleAction(params)],
+    ['plugin.rpc.call', params => requirePluginPlatform(deps).callRpc(params)],
   ]
 }

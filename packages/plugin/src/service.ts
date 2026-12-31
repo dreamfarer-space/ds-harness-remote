@@ -51,6 +51,12 @@ import { HostSessionListCache, readArchivedSessionIdsSafe, type ReadArchivedSess
 import { readCompactionConfirmation, RemoteCompactionOperations } from './remote-compaction-operations.js'
 import type { PluginRouteDispatcher } from './plugin-route-bridge.js'
 import { PluginRouteBridge } from './plugin-route-bridge.js'
+import {
+  PluginPlatformBridge,
+  PluginPlatformRegistry,
+  type LocalPluginPlatformEntry,
+  type RemotePluginContribution,
+} from './plugin-platform/index.js'
 import { guardWorktreeRoute } from './worktree-route-guard.js'
 import type { LocalTypertGateway } from './typert-gateway-contract.js'
 import { loadNodeRtcFactory } from './werift-rtc.js'
@@ -171,10 +177,16 @@ export class HostPluginRuntime {
     readArchivedSessionIds?: ReadArchivedSessionIds,
     remoteSettingsEntryId?: string,
     private readonly rpcCatalog?: RemoteRpcCatalog,
+    private readonly pluginPlatform: PluginPlatformRegistry = new PluginPlatformRegistry(undefined, {
+      authorizedPlugins: config.authorizedPlugins,
+      dsBotEnabled: config.dsBotEnabled,
+    }),
   ) {
     this.terminalEnabled = config.terminal.enabled
     this.loopbackPorts = [...config.loopback.ports]
     this.remoteRpcAllowlist = new RemoteRpcPolicy(config.remoteRpcAllowlist, config.remoteRpcPluginGrants, rpcCatalog, config.dsBotEnabled, config.agentShareEnabled)
+    this.pluginPlatform.setAuthorizedPlugins(config.authorizedPlugins ?? [])
+    this.pluginPlatform.setDsBotEnabled(config.dsBotEnabled !== false)
     for (const port of this.loopbackPorts) this.webServicePolicies.set(port, new AbortController())
     this.readArchivedSessionIds = () => (
       readArchivedSessionIdsSafe(readArchivedSessionIds)
@@ -434,6 +446,9 @@ export class HostPluginRuntime {
         catalog && this.identity ? new PluginStreamPeer(catalog, () => this.remoteRpcAllowlist,
           this.identity.deviceId, context.peerDeviceId, frame => send(createEvent('plugin.stream.frame', frame)),
           () => !!context.peerIdentityKey && this.identities.isTrusted(context.peerDeviceId, context.peerIdentityKey)) : undefined,
+        new PluginPlatformBridge(this.pluginPlatform, {
+          peerDeviceId: context.peerDeviceId,
+        }),
       )
     }, this.logger)
     if (config.serverUrl !== undefined) {
@@ -476,12 +491,26 @@ export class HostPluginRuntime {
     return this.rpcCatalog?.list() ?? []
   }
 
+  pluginPlatformPlugins(): LocalPluginPlatformEntry[] {
+    return this.pluginPlatform.listLocalSettingsPlugins()
+  }
+
+  setAuthorizedPlugins(pluginIds: readonly string[]): void {
+    this.config.authorizedPlugins = [...pluginIds]
+    this.pluginPlatform.setAuthorizedPlugins(pluginIds)
+  }
+
+  registerRemotePlugin(ctx: import('@deepseek-ai/cordis').Context, contribution: RemotePluginContribution): () => Promise<void> {
+    return this.pluginPlatform.register(ctx, contribution)
+  }
+
   setRemoteRpcAllowlist(endpoints: readonly string[], grants: RemoteRpcPlugin[] = [], dsBotEnabled = this.config.dsBotEnabled, agentShareEnabled = this.config.agentShareEnabled): void {
     this.config.remoteRpcAllowlist = [...endpoints]
     this.config.remoteRpcPluginGrants = grants
     this.config.dsBotEnabled = dsBotEnabled
     this.config.agentShareEnabled = agentShareEnabled
     this.remoteRpcAllowlist = new RemoteRpcPolicy(endpoints, grants, this.rpcCatalog, dsBotEnabled, agentShareEnabled)
+    this.pluginPlatform.setDsBotEnabled(dsBotEnabled !== false)
     this.rpcCatalog?.revalidateStreams()
   }
 

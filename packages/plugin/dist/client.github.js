@@ -1854,6 +1854,15 @@ If a code was sent, recover the original submission without changing it.`,
     remoteRpcAllowlistSave: "Save allowlist",
     remoteRpcAllowlistSaved: "Additional RPC allowlist saved.",
     remoteRpcAllowlistUnsaved: "Save or discard changes in Advanced settings first.",
+    pluginPlatformTitle: "Third-party plugin remote authorization",
+    pluginPlatformHint: "Newly discovered third-party plugins are disabled by default. Review each plugin permission summary before granting remote access on this Host.",
+    pluginPlatformEmpty: "No third-party remote plugins discovered on this Host.",
+    pluginPlatformReadOnly: "Read-only",
+    pluginPlatformReadWrite: "Read / Write",
+    pluginPlatformMethods: "Methods",
+    pluginPlatformPaths: "Path prefixes",
+    pluginPlatformBuiltIn: "Built-in channel",
+    pluginPlatformUnavailable: "Inactive on Host",
     debugLogging: "Debug logging",
     debugLoggingHint: "Record detailed connection diagnostics in the Host log (Info and above are recorded by default). Applies immediately; turn off after troubleshooting.",
     debugLoggingLevelDebug: "Debug",
@@ -2374,6 +2383,15 @@ DSH Go \u626B\u7801\u6682\u4E0D\u652F\u6301\u591A\u53F0\u8BBE\u5907\u63A7\u5236\
     remoteRpcAllowlistSave: "\u4FDD\u5B58\u767D\u540D\u5355",
     remoteRpcAllowlistSaved: "\u7B2C\u4E09\u65B9\u63D2\u4EF6 RPC \u767D\u540D\u5355\u5DF2\u4FDD\u5B58\u3002",
     remoteRpcAllowlistUnsaved: "\u8BF7\u5148\u4FDD\u5B58\u6216\u653E\u5F03\u9AD8\u7EA7\u8BBE\u7F6E\u4E2D\u7684\u4FEE\u6539\u3002",
+    pluginPlatformTitle: "\u7B2C\u4E09\u65B9\u63D2\u4EF6\u8FDC\u7A0B\u6388\u6743",
+    pluginPlatformHint: "\u65B0\u53D1\u73B0\u7684\u7B2C\u4E09\u65B9\u63D2\u4EF6\u9ED8\u8BA4\u5173\u95ED\u8FDC\u7A0B\u8BBF\u95EE\u3002\u8BF7\u6838\u5BF9\u63D2\u4EF6\u6743\u9650\u6458\u8981\u540E\uFF0C\u5728\u672C\u673A\u663E\u5F0F\u5F00\u542F\u6216\u5173\u95ED\u6388\u6743\u3002",
+    pluginPlatformEmpty: "\u672C\u673A\u6682\u672A\u53D1\u73B0\u53EF\u8FDC\u7A0B\u6388\u6743\u7684\u7B2C\u4E09\u65B9\u63D2\u4EF6\u3002",
+    pluginPlatformReadOnly: "\u53EA\u8BFB",
+    pluginPlatformReadWrite: "\u8BFB\u5199",
+    pluginPlatformMethods: "\u5141\u8BB8\u65B9\u6CD5",
+    pluginPlatformPaths: "\u8DEF\u5F84\u524D\u7F00",
+    pluginPlatformBuiltIn: "\u5185\u7F6E\u901A\u9053",
+    pluginPlatformUnavailable: "\u672C\u673A\u672A\u8FD0\u884C",
     debugLogging: "Debug \u65E5\u5FD7",
     debugLoggingHint: "\u5F00\u542F\u540E\u8BB0\u5F55\u8BE6\u7EC6\u8FDE\u63A5\u8BCA\u65AD\uFF08\u9ED8\u8BA4\u4E5F\u4F1A\u8BB0\u5F55 Info \u53CA\u4EE5\u4E0A\u65E5\u5FD7\uFF09\uFF0C\u7ACB\u5373\u751F\u6548\uFF1B\u6392\u67E5\u5B8C\u6210\u540E\u53EF\u5173\u95ED\u3002",
     debugLoggingLevelDebug: "Debug",
@@ -2894,6 +2912,15 @@ DSH Go \u626B\u7801\u6682\u4E0D\u652F\u6301\u591A\u53F0\u8BBE\u5907\u63A7\u5236\
     remoteRpcAllowlistSave: "\u0421\u043E\u0445\u0440\u0430\u043D\u0438\u0442\u044C \u0441\u043F\u0438\u0441\u043E\u043A",
     remoteRpcAllowlistSaved: "\u0414\u043E\u043F\u043E\u043B\u043D\u0438\u0442\u0435\u043B\u044C\u043D\u044B\u0439 RPC-\u0441\u043F\u0438\u0441\u043E\u043A \u0441\u043E\u0445\u0440\u0430\u043D\u0451\u043D.",
     remoteRpcAllowlistUnsaved: "\u0421\u043D\u0430\u0447\u0430\u043B\u0430 \u0441\u043E\u0445\u0440\u0430\u043D\u0438\u0442\u0435 \u0438\u043B\u0438 \u043E\u0442\u043C\u0435\u043D\u0438\u0442\u0435 \u0438\u0437\u043C\u0435\u043D\u0435\u043D\u0438\u044F \u0432 \u0440\u0430\u0441\u0448\u0438\u0440\u0435\u043D\u043D\u044B\u0445 \u043D\u0430\u0441\u0442\u0440\u043E\u0439\u043A\u0430\u0445.",
+    pluginPlatformTitle: "\u0423\u0434\u0430\u043B\u0451\u043D\u043D\u0430\u044F \u0430\u0432\u0442\u043E\u0440\u0438\u0437\u0430\u0446\u0438\u044F \u0441\u0442\u043E\u0440\u043E\u043D\u043D\u0438\u0445 \u043F\u043B\u0430\u0433\u0438\u043D\u043E\u0432",
+    pluginPlatformHint: "\u041D\u043E\u0432\u044B\u0435 \u0441\u0442\u043E\u0440\u043E\u043D\u043D\u0438\u0435 \u043F\u043B\u0430\u0433\u0438\u043D\u044B \u043E\u0442\u043A\u043B\u044E\u0447\u0435\u043D\u044B \u043F\u043E \u0443\u043C\u043E\u043B\u0447\u0430\u043D\u0438\u044E. \u041F\u0440\u043E\u0432\u0435\u0440\u044C\u0442\u0435 \u0441\u0432\u043E\u0434\u043A\u0443 \u0440\u0430\u0437\u0440\u0435\u0448\u0435\u043D\u0438\u0439 \u043F\u0435\u0440\u0435\u0434 \u0432\u044B\u0434\u0430\u0447\u0435\u0439 \u0443\u0434\u0430\u043B\u0451\u043D\u043D\u043E\u0433\u043E \u0434\u043E\u0441\u0442\u0443\u043F\u0430 \u043D\u0430 \u044D\u0442\u043E\u043C Host.",
+    pluginPlatformEmpty: "\u041D\u0430 \u044D\u0442\u043E\u043C Host \u043D\u0435 \u043E\u0431\u043D\u0430\u0440\u0443\u0436\u0435\u043D\u043E \u0441\u0442\u043E\u0440\u043E\u043D\u043D\u0438\u0445 \u043F\u043B\u0430\u0433\u0438\u043D\u043E\u0432 \u0434\u043B\u044F \u0443\u0434\u0430\u043B\u0451\u043D\u043D\u043E\u0439 \u0430\u0432\u0442\u043E\u0440\u0438\u0437\u0430\u0446\u0438\u0438.",
+    pluginPlatformReadOnly: "\u0422\u043E\u043B\u044C\u043A\u043E \u0447\u0442\u0435\u043D\u0438\u0435",
+    pluginPlatformReadWrite: "\u0427\u0442\u0435\u043D\u0438\u0435 \u0438 \u0437\u0430\u043F\u0438\u0441\u044C",
+    pluginPlatformMethods: "\u041C\u0435\u0442\u043E\u0434\u044B",
+    pluginPlatformPaths: "\u041F\u0440\u0435\u0444\u0438\u043A\u0441\u044B \u043F\u0443\u0442\u0435\u0439",
+    pluginPlatformBuiltIn: "\u0412\u0441\u0442\u0440\u043E\u0435\u043D\u043D\u044B\u0439 \u043A\u0430\u043D\u0430\u043B",
+    pluginPlatformUnavailable: "\u041D\u0435\u0430\u043A\u0442\u0438\u0432\u0435\u043D \u043D\u0430 Host",
     debugLogging: "\u041E\u0442\u043B\u0430\u0434\u043E\u0447\u043D\u044B\u0439 \u0436\u0443\u0440\u043D\u0430\u043B",
     debugLoggingHint: "\u0417\u0430\u043F\u0438\u0441\u044B\u0432\u0430\u0435\u0442 \u043F\u043E\u0434\u0440\u043E\u0431\u043D\u0443\u044E \u0434\u0438\u0430\u0433\u043D\u043E\u0441\u0442\u0438\u043A\u0443 \u043F\u043E\u0434\u043A\u043B\u044E\u0447\u0435\u043D\u0438\u044F \u0432 \u0436\u0443\u0440\u043D\u0430\u043B \u0445\u043E\u0441\u0442\u0430 (\u043F\u043E \u0443\u043C\u043E\u043B\u0447\u0430\u043D\u0438\u044E \u0437\u0430\u043F\u0438\u0441\u044B\u0432\u0430\u044E\u0442\u0441\u044F \u0443\u0440\u043E\u0432\u043D\u0438 Info \u0438 \u0432\u044B\u0448\u0435). \u041F\u0440\u0438\u043C\u0435\u043D\u044F\u0435\u0442\u0441\u044F \u0441\u0440\u0430\u0437\u0443; \u043E\u0442\u043A\u043B\u044E\u0447\u0438\u0442\u0435 \u043F\u043E\u0441\u043B\u0435 \u0434\u0438\u0430\u0433\u043D\u043E\u0441\u0442\u0438\u043A\u0438.",
     debugLoggingLevelDebug: "Debug",
@@ -3414,6 +3441,15 @@ DSH Go \u626B\u7801\u6682\u4E0D\u652F\u6301\u591A\u53F0\u8BBE\u5907\u63A7\u5236\
     remoteRpcAllowlistSave: "\u0417\u0431\u0435\u0440\u0435\u0433\u0442\u0438 \u0441\u043F\u0438\u0441\u043E\u043A",
     remoteRpcAllowlistSaved: "\u0414\u043E\u0434\u0430\u0442\u043A\u043E\u0432\u0438\u0439 RPC-\u0441\u043F\u0438\u0441\u043E\u043A \u0437\u0431\u0435\u0440\u0435\u0436\u0435\u043D\u043E.",
     remoteRpcAllowlistUnsaved: "\u0421\u043F\u043E\u0447\u0430\u0442\u043A\u0443 \u0437\u0431\u0435\u0440\u0435\u0436\u0456\u0442\u044C \u0430\u0431\u043E \u0432\u0456\u0434\u043A\u0438\u043D\u044C\u0442\u0435 \u0437\u043C\u0456\u043D\u0438 \u0432 \u0440\u043E\u0437\u0448\u0438\u0440\u0435\u043D\u0438\u0445 \u043D\u0430\u043B\u0430\u0448\u0442\u0443\u0432\u0430\u043D\u043D\u044F\u0445.",
+    pluginPlatformTitle: "\u0412\u0456\u0434\u0434\u0430\u043B\u0435\u043D\u0430 \u0430\u0432\u0442\u043E\u0440\u0438\u0437\u0430\u0446\u0456\u044F \u0441\u0442\u043E\u0440\u043E\u043D\u043D\u0456\u0445 \u043F\u043B\u0430\u0433\u0456\u043D\u0456\u0432",
+    pluginPlatformHint: "\u041D\u043E\u0432\u0456 \u0441\u0442\u043E\u0440\u043E\u043D\u043D\u0456 \u043F\u043B\u0430\u0433\u0456\u043D\u0438 \u0432\u0438\u043C\u043A\u043D\u0435\u043D\u043E \u0437\u0430 \u0437\u0430\u043C\u043E\u0432\u0447\u0443\u0432\u0430\u043D\u043D\u044F\u043C. \u041F\u0435\u0440\u0435\u0432\u0456\u0440\u0442\u0435 \u0437\u0432\u0435\u0434\u0435\u043D\u043D\u044F \u0434\u043E\u0437\u0432\u043E\u043B\u0456\u0432 \u043F\u0435\u0440\u0435\u0434 \u043D\u0430\u0434\u0430\u043D\u043D\u044F\u043C \u0432\u0456\u0434\u0434\u0430\u043B\u0435\u043D\u043E\u0433\u043E \u0434\u043E\u0441\u0442\u0443\u043F\u0443 \u043D\u0430 \u0446\u044C\u043E\u043C\u0443 Host.",
+    pluginPlatformEmpty: "\u041D\u0430 \u0446\u044C\u043E\u043C\u0443 Host \u043D\u0435 \u0432\u0438\u044F\u0432\u043B\u0435\u043D\u043E \u0441\u0442\u043E\u0440\u043E\u043D\u043D\u0456\u0445 \u043F\u043B\u0430\u0433\u0456\u043D\u0456\u0432 \u0434\u043B\u044F \u0432\u0456\u0434\u0434\u0430\u043B\u0435\u043D\u043E\u0457 \u0430\u0432\u0442\u043E\u0440\u0438\u0437\u0430\u0446\u0456\u0457.",
+    pluginPlatformReadOnly: "\u041B\u0438\u0448\u0435 \u0447\u0438\u0442\u0430\u043D\u043D\u044F",
+    pluginPlatformReadWrite: "\u0427\u0438\u0442\u0430\u043D\u043D\u044F \u0442\u0430 \u0437\u0430\u043F\u0438\u0441",
+    pluginPlatformMethods: "\u041C\u0435\u0442\u043E\u0434\u0438",
+    pluginPlatformPaths: "\u041F\u0440\u0435\u0444\u0456\u043A\u0441\u0438 \u0448\u043B\u044F\u0445\u0456\u0432",
+    pluginPlatformBuiltIn: "\u0412\u0431\u0443\u0434\u043E\u0432\u0430\u043D\u0438\u0439 \u043A\u0430\u043D\u0430\u043B",
+    pluginPlatformUnavailable: "\u041D\u0435\u0430\u043A\u0442\u0438\u0432\u043D\u0438\u0439 \u043D\u0430 Host",
     debugLogging: "\u0416\u0443\u0440\u043D\u0430\u043B \u043D\u0430\u043B\u0430\u0433\u043E\u0434\u0436\u0435\u043D\u043D\u044F",
     debugLoggingHint: "\u0417\u0430\u043F\u0438\u0441\u0443\u0432\u0430\u0442\u0438 \u0434\u0435\u0442\u0430\u043B\u044C\u043D\u0443 \u0434\u0456\u0430\u0433\u043D\u043E\u0441\u0442\u0438\u043A\u0443 \u0437\u02BC\u0454\u0434\u043D\u0430\u043D\u043D\u044F \u0434\u043E \u0436\u0443\u0440\u043D\u0430\u043B\u0443 \u0445\u043E\u0441\u0442\u0430 (\u0442\u0438\u043F\u043E\u0432\u043E \u0437\u0430\u043F\u0438\u0441\u0443\u044E\u0442\u044C\u0441\u044F \u0440\u0456\u0432\u043D\u0456 Info \u0456 \u0432\u0438\u0449\u0435). \u0414\u0456\u0454 \u043E\u0434\u0440\u0430\u0437\u0443; \u0432\u0438\u043C\u043A\u043D\u0456\u0442\u044C \u043F\u0456\u0441\u043B\u044F \u0443\u0441\u0443\u043D\u0435\u043D\u043D\u044F \u043D\u0435\u0441\u043F\u0440\u0430\u0432\u043D\u043E\u0441\u0442\u0435\u0439.",
     debugLoggingLevelDebug: "Debug",
@@ -6293,6 +6329,70 @@ DSH Go \u626B\u7801\u6682\u4E0D\u652F\u6301\u591A\u53F0\u8BBE\u5907\u63A7\u5236\
             }, t(remoteRpcAllowlistBusy ? "saving" : "remoteRpcAllowlistSave"))
           )
         )
+      ), updatePluginPlatformAuth = async (pluginId, enabled) => {
+        if (!(busy || remoteRpcAllowlistBusy || !writable)) {
+          setRemoteRpcAllowlistBusy(!0), setRpcError(void 0), setNotice(void 0);
+          try {
+            let view = await props.control("settings.pluginPlatform.set", { pluginId, enabled });
+            applyView(view);
+          } catch (reason) {
+            setRpcError(messageOf(reason, t));
+          } finally {
+            setRemoteRpcAllowlistBusy(!1);
+          }
+        }
+      }, platformPlugins = settingsView?.pluginPlatformPlugins ?? [], thirdPartyPlatformPlugins = platformPlugins.filter((item) => !item.builtIn), authorizedPlatformCount = thirdPartyPlatformPlugins.filter((item) => item.authorized).length, platformPluginRows = platformPlugins.map((item) => {
+        let methods = item.permissionsSummary.allowedMethods?.join(", "), prefixes = item.permissionsSummary.allowedPathPrefixes?.join(", "), permissionParts = [
+          item.permissionsSummary.readOnly === !0 ? t("pluginPlatformReadOnly") : t("pluginPlatformReadWrite"),
+          ...methods ? [`${t("pluginPlatformMethods")}: ${methods}`] : [],
+          ...prefixes ? [`${t("pluginPlatformPaths")}: ${prefixes}`] : []
+        ];
+        return React.createElement(
+          "div",
+          { className: "dshRemoteRpcRow", key: `platform-${item.pluginId}` },
+          React.createElement(
+            "div",
+            { className: "dshRemoteRpcMethods" },
+            React.createElement("strong", null, `${item.displayName} v${item.version}`),
+            React.createElement("p", null, permissionParts.join(" \xB7 ")),
+            item.permissionsSummary.notes ? React.createElement("p", null, item.permissionsSummary.notes) : null,
+            item.builtIn ? React.createElement("p", null, t("pluginPlatformBuiltIn")) : item.status === "unavailable" ? React.createElement("p", null, t("pluginPlatformUnavailable")) : null
+          ),
+          item.builtIn ? null : React.createElement("input", {
+            type: "checkbox",
+            role: "switch",
+            className: "dshRemoteSwitch",
+            "aria-label": `${item.displayName} (${item.pluginId})`,
+            checked: item.authorized,
+            disabled: rpcDisabled,
+            onChange: (event) => void updatePluginPlatformAuth(item.pluginId, event.target.checked)
+          })
+        );
+      }), pluginPlatformSetting = React.createElement(
+        "details",
+        { className: "dshRemoteAuthorizationSetting dshRemoteAcpSetting" },
+        settingsSummary(
+          t("pluginPlatformTitle"),
+          t("pluginPlatformHint"),
+          thirdPartyPlatformPlugins.length ? `${authorizedPlatformCount}/${thirdPartyPlatformPlugins.length}` : void 0
+        ),
+        React.createElement(
+          "div",
+          { className: "dshRemoteRpcAccess" },
+          React.createElement(
+            "div",
+            { className: "dshRemoteRpcFooter" },
+            React.createElement("p", { role: "note" }, t("remoteRpcAllowlistRisk")),
+            React.createElement("button", {
+              type: "button",
+              className: "dshRemoteAcpActionBtn",
+              disabled: busy || remoteRpcAllowlistBusy,
+              onClick: () => void updateRemoteRpc("refresh")
+            }, t("refreshRemoteShort"))
+          ),
+          platformPluginRows.length > 0 ? React.createElement("div", { className: "dshRemoteAgentList" }, platformPluginRows) : React.createElement("p", null, t("pluginPlatformEmpty")),
+          rpcError ? React.createElement("div", { role: "alert", className: "dshRemoteError" }, rpcError) : null
+        )
       ), remoteRpcAllowlistSetting = React.createElement(
         "details",
         { className: "dshRemoteAuthorizationSetting dshRemoteAcpSetting" },
@@ -7136,6 +7236,7 @@ DSH Go \u626B\u7801\u6682\u4E0D\u652F\u6301\u591A\u53F0\u8BBE\u5907\u63A7\u5236\
             sidebarEntrySetting,
             hiveSetting,
             acpSetting,
+            pluginPlatformSetting,
             remoteRpcAllowlistSetting,
             React.createElement(ModelSharingSection, {
               control: props.control,
@@ -7218,6 +7319,7 @@ DSH Go \u626B\u7801\u6682\u4E0D\u652F\u6301\u591A\u53F0\u8BBE\u5907\u63A7\u5236\
             sidebarEntrySetting,
             hiveSetting,
             acpSetting,
+            pluginPlatformSetting,
             remoteRpcAllowlistSetting,
             React.createElement(ModelSharingSection, {
               control: props.control,
