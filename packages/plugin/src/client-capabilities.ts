@@ -1,4 +1,4 @@
-import { WORKSPACE_GIT_CAPABILITY, ACP_FORK_MESSAGE_CAPABILITY, ATTENTION_INBOX_CAPABILITY, LARGE_SECURE_MESSAGES_CAPABILITY, ACP_SESSION_TOOLS_CAPABILITY, DSH_WEB_SERVICE_CAPABILITY, MEMBER_RELAY_UPLOAD_CAPABILITY, MODEL_SHARE_CAPABILITY, WORKSPACE_DOWNLOAD_CAPABILITY, WORKSPACE_DOWNLOAD_LARGE_CHUNK_CAPABILITY, parseWorkspaceUploadRelayMaxBytes } from '@ds-harness-remote/protocol'
+import { WORKSPACE_GIT_CAPABILITY, ACP_FORK_MESSAGE_CAPABILITY, ATTENTION_INBOX_CAPABILITY, LARGE_SECURE_MESSAGES_CAPABILITY, ACP_SESSION_TOOLS_CAPABILITY, DSH_WEB_SERVICE_CAPABILITY, MEMBER_RELAY_UPLOAD_CAPABILITY, MODEL_SHARE_CAPABILITY, PLUGIN_PLATFORM_CAPABILITY, WORKSPACE_DOWNLOAD_CAPABILITY, WORKSPACE_DOWNLOAD_LARGE_CHUNK_CAPABILITY, parsePluginCatalogSummary, parseWorkspaceUploadRelayMaxBytes } from '@ds-harness-remote/protocol'
 import { RemoteClientCore, remoteWorkspaceTypeAvailable } from '@ds-harness-remote/client-core'
 import { MAX_REMOTE_CAPABILITY_ENTRIES, parseRemoteWorkspaceTypes } from '@ds-harness-remote/protocol'
 import type { RemoteHostFeatures } from './client-runtime-contract.js'
@@ -96,6 +96,16 @@ export async function probeRemoteHostFeatures(
       item.available && !capabilities.has(item.capability) ? { ...item, available: false } : item) }),
     ...(capabilities.has('plugin.stream.v1') ? { pluginStream: true } : {}),
     pluginRoute: capabilities.has('plugin.route.v1'),
+    ...(capabilities.has(PLUGIN_PLATFORM_CAPABILITY) ? { pluginPlatform: true } : {}),
+    ...(capabilities.has(PLUGIN_PLATFORM_CAPABILITY) && 'pluginCatalog' in value
+      ? (() => {
+        try {
+          return { pluginCatalog: parsePluginCatalogSummary(value.pluginCatalog) }
+        } catch {
+          return {}
+        }
+      })()
+      : {}),
   }
 }
 

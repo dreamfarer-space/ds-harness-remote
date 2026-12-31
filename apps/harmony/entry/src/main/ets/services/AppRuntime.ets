@@ -19,6 +19,8 @@ import { TRANSPORT_UPGRADE_CAPABILITY } from '../protocol/TransportUpgrade';
 import { normalizeTransportPreference, TRANSPORT_AUTO, TRANSPORT_RELAY, TransportPlan, transportPlan } from '../net/TransportPreference';
 import { RemoteClientCore, RemoteClientError } from '../net/RemoteClientCore';
 import { RemoteGateway, RemoteGatewayError, RemoteHostFeatures, toGatewayError } from '../net/RemoteGateway';
+import { PluginPlatformClient } from '../net/PluginPlatform';
+import { PluginPlatformState } from './PluginPlatformState';
 import { HarnessAlphaClient, HarnessClientFrame, HarnessHistoryEntry, HarnessRemoteSession,
   DirectoryEntry, HarnessSchedule, HarnessScheduleDelivery, HarnessSessionEvent, HarnessWorkspace,
   HarnessWorkspaceSnapshot, HistoryPage, PromptImagePart, WorkspaceTextPage, WorkspaceGitStatus, WorkspaceGitDiff,
@@ -184,6 +186,8 @@ export class AppRuntime {
   private webLeaseCore: RemoteClientCore | undefined = undefined;
   private webGrantOperation: Promise<void> = Promise.resolve();
   private harness: HarnessAlphaClient | undefined = undefined;
+  readonly pluginPlatform: PluginPlatformState = new PluginPlatformState();
+  private pluginPlatformGeneration: number = 0;
   private unsubscribeClose: (() => void) | undefined = undefined;
   /** 预热中的中继通道：还没交给 SecureTransport/Core 就失败时由 teardown 负责关掉，否则会漏一条 socket。 */
   private pendingRelay: RelayTransport | undefined = undefined;
@@ -1170,6 +1174,21 @@ export class AppRuntime {
       const features: RemoteHostFeatures = await gateway.probeHostFeatures();
       if (!this.isCurrentConnectAttempt(attempt) || this.core !== core) return;
       this.hostFeatures = features;
+      this.pluginPlatformGeneration++;
+      const pluginGen: number = this.pluginPlatformGeneration;
+      this.pluginPlatform.setOnChange(() => {
+        this.notify();
+      });
+      const pluginClient: PluginPlatformClient | undefined = features.pluginPlatform
+        ? PluginPlatformClient.fromCore(core, pluginGen, () => this.pluginPlatformGeneration)
+        : undefined;
+      this.pluginPlatform.attachConnection(
+        pluginGen,
+        deviceId,
+        features.capabilities,
+        features.pluginCatalog,
+        pluginClient,
+      );
       logInfo('host features: sessionFormat=' + features.sessionFormat + ' apiProxy=' + features.apiProxy
         + ' remoteGateway=' + features.remoteGateway + ' caps=' + features.capabilities.join(','));
       // In-band 传输升级（remote.transport.upgrade.v1）：relay-first 认证完成后，
@@ -4927,6 +4946,8 @@ export class AppRuntime {
     this.harness = undefined;
     this.promptAttempts.clear();
     this.hostFeatures = undefined;
+    this.pluginPlatformGeneration++;
+    this.pluginPlatform.detachConnection();
     this.modelCatalogLoaded = false;
     this.modelOptions = [];
     this.modelCatalogRaw = {};

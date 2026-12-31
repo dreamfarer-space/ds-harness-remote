@@ -1,4 +1,5 @@
 import { createServerNotice } from './server-notice.js'
+import { createPluginPlatformAppCenter } from './plugin-platform.js'
 import { renderBodyPortal } from './portal.js'
 import type { Translate } from '../client-locale.js'
 import type { StatusFeed } from '../status-stream.js'
@@ -7,6 +8,7 @@ import type { ClientReact, PortalRenderer, RemoteStatus } from './types.js'
 
 export function createRemoteSessionHeaderAction(React: ClientReact, portal?: PortalRenderer) {
   const ServerNotice = createServerNotice(React)
+  const PluginPlatformAppCenter = createPluginPlatformAppCenter(React, portal)
   function RemoteSessionHeaderAction(props: {
     control: <T>(endpoint: string, payload?: unknown) => Promise<T>
     statusFeed: StatusFeed<RemoteStatus>
@@ -22,6 +24,7 @@ export function createRemoteSessionHeaderAction(React: ClientReact, portal?: Por
     )
     const [busy, setBusy] = React.useState(false)
     const [routeOpen, setRouteOpen] = React.useState(false)
+    const [appCenterOpen, setAppCenterOpen] = React.useState(false)
     const [hostReference, setHostReference] = React.useState<{ label: string; platform: string; deviceId: string; invocation: string } | undefined>(undefined)
     React.useEffect(() => {
       const onReference = (event: Event): void => {
@@ -131,7 +134,20 @@ export function createRemoteSessionHeaderAction(React: ClientReact, portal?: Por
         linked: networkOnline, expiresAt: network?.recoveryExpiresAt, t,
       }),
       renderHostReference(),
+      networkOnline && status.remoteFeatures?.pluginPlatform === true ? React.createElement('button', {
+        type: 'button',
+        className: 'dshRemoteHeaderExitLink',
+        onClick: () => setAppCenterOpen(true),
+      }, t('pluginPlatformAppCenter')) : null,
       React.createElement('button', { type: 'button', className: 'dshRemoteHeaderExitLink', disabled: busy, onClick: () => void exit() }, t('exitRemote')),
+      !appCenterOpen || !networkOnline ? null : React.createElement(PluginPlatformAppCenter, {
+        open: appCenterOpen,
+        onClose: () => setAppCenterOpen(false),
+        control: props.control,
+        hostName: status.target?.name ?? t('host'),
+        initialCatalog: status.remoteFeatures?.pluginCatalog,
+        t,
+      }),
       !routeOpen || !networkOnline ? null : renderBodyPortal(portal, React.createElement('div', {
         className: 'dshRemoteRouteBackdrop',
         role: 'presentation',

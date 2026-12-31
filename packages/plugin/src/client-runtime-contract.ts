@@ -1,6 +1,6 @@
 import type { ControlResult } from './control-result.js'
 import { RemoteClientCore } from '@ds-harness-remote/client-core'
-import type { AcpAuthDiagnostic, CodexAppFrameData, CodexAppStreamClosedData, RemoteWorkspaceTypeDescription } from '@ds-harness-remote/protocol'
+import type { AcpAuthDiagnostic, CodexAppFrameData, CodexAppStreamClosedData, PluginCatalogSummary, RemoteWorkspaceTypeDescription } from '@ds-harness-remote/protocol'
 import type { RtcConnectionDiagnostics, RtcIceServer } from '@ds-harness-remote/webrtc'
 import { AdaptiveTransport, stunOnlyIceServers } from '@ds-harness-remote/webrtc'
 import type { ResolvedConfig } from './config.js'
@@ -56,6 +56,8 @@ export interface RemoteHostFeatures {
   workspaceTypes?: readonly RemoteWorkspaceTypeDescription[]
   pluginStream?: boolean
   pluginRoute: boolean
+  pluginPlatform?: boolean
+  pluginCatalog?: PluginCatalogSummary
 }
 
 export interface CodexLoopbackStream {

@@ -32,6 +32,7 @@
 | [DSH Go 对话备份与同步](dsh-go-session-backup.md) | 手机本地备份、恢复与双 Host 同步 |
 | [跨机器会话传输接入](session-transfer.md) | 双 Host 能力探测、分块转发和断线恢复 |
 | [Host 插件接入](plugin-integration.md) | 账号、设备身份、凭据、迁移与刷新 |
+| [通用第三方插件平台](plugin-platform.md) | `plugin.platform.v1` 零改动接入、声明式原生 UI 与安全红线 |
 | [端到端加密](end-to-end-encryption.md) | Noise、信任、密钥生命周期和可见元数据 |
 | [网络与传输](network.md) | LAN/P2P/TURN/Relay、降级和恢复 |
 | [设备配对](device-pairing-v1.md) | 协议、扫码与证明、关系授权及手机客户端接入 |

@@ -3,6 +3,9 @@ import { ImageLoad } from '../util/ImageLoad';
 import { LocalFileLink, parseLocalFileLink } from '../util/LocalFileLink';
 import { PluginSettingOperation, PluginSettingsForm } from '../net/PluginSettings';
 import { PluginSettingsPage } from '../ui/PluginSettingsPage';
+import { AppCenterPage } from '../ui/AppCenterPage';
+import { DeclarativePluginPage } from '../ui/DeclarativePluginPage';
+import { DeclarativeUiDocument, PluginManifest } from '../net/PluginPlatform';
 import { BotCatalogRow } from '../net/BotCatalog';
 import { TerminalPage } from '../ui/TerminalPage';
 import { TerminalSession } from '../net/TerminalSession';
@@ -131,6 +134,17 @@ struct Index {
   @State pluginFormTitle: string = '';
   private pluginFormDevice: string = '';
   @State pluginsOpen: boolean = false;
+  @State appCenterOpen: boolean = false;
+  @State pluginPlatformSupported: boolean = false;
+  @State pluginPlatformLoading: boolean = false;
+  @State pluginPlatformError: string = '';
+  @State pluginPlatformCatalog: PluginManifest[] = [];
+  @State activePlatformPlugin: PluginManifest | undefined = undefined;
+  @State activePlatformDocument: DeclarativeUiDocument | undefined = undefined;
+  @State platformDocLoading: boolean = false;
+  @State platformDocError: string = '';
+  @State platformInFlightActionId: string = '';
+  @State platformToastMessage: string = '';
   @State pluginsLoading: boolean = false;
   @State pluginsError: string = '';
   @State pluginBundles: HostPluginBundle[] = [];
@@ -962,6 +976,25 @@ struct Index {
         this.pluginBundles = [];
         this.pluginSelected = '';
       }
+      if (this.appCenterOpen && this.connectedDeviceId !== this.runtime.connectedDeviceId) {
+        this.appCenterOpen = false;
+      }
+    }
+    this.pluginPlatformSupported = this.runtime.pluginPlatform.supported;
+    this.pluginPlatformLoading = this.runtime.pluginPlatform.catalogLoading;
+    this.pluginPlatformError = this.runtime.pluginPlatform.catalogError;
+    this.pluginPlatformCatalog = this.runtime.pluginPlatform.sortedPlugins();
+    this.activePlatformPlugin = this.runtime.pluginPlatform.activePlugin;
+    this.activePlatformDocument = this.runtime.pluginPlatform.activeDocument;
+    this.platformDocLoading = this.runtime.pluginPlatform.documentLoading;
+    this.platformDocError = this.runtime.pluginPlatform.documentError;
+    this.platformInFlightActionId = this.runtime.pluginPlatform.inFlightActionId;
+    this.platformToastMessage = this.runtime.pluginPlatform.toastMessage;
+    const pendingSession: string = this.runtime.pluginPlatform.consumePendingHarnessSession();
+    if (pendingSession.length > 0) {
+      this.runtime.pluginPlatform.closePlugin();
+      this.appCenterOpen = false;
+      this.runtime.openSession(pendingSession);
     }
     const hostChanged: boolean = this.connectedDeviceId !== this.runtime.connectedDeviceId;
     this.connectedDeviceId = this.runtime.connectedDeviceId;
@@ -2813,6 +2846,43 @@ struct Index {
       if (this.pluginsOpen) {
         this.PluginsOverlay()
       }
+      if (this.appCenterOpen) {
+        AppCenterPage({
+          palette: this.pal(),
+          supported: this.pluginPlatformSupported,
+          loading: this.pluginPlatformLoading,
+          error: this.pluginPlatformError,
+          plugins: this.pluginPlatformCatalog,
+          onBack: () => { this.appCenterOpen = false; },
+          onRefresh: () => { this.runtime.pluginPlatform.refreshCatalog(); },
+          onOpenPlugin: (plugin: PluginManifest) => {
+            if (plugin.uiMode === 'custom-native' && plugin.pluginId === 'ds-bot') {
+              this.appCenterOpen = false;
+              this.botTabOpen = true;
+              this.loadBotCatalog();
+              return;
+            }
+            this.runtime.pluginPlatform.openPlugin(plugin);
+          }
+        })
+      }
+      if (this.activePlatformPlugin !== undefined) {
+        DeclarativePluginPage({
+          palette: this.pal(),
+          plugin: this.activePlatformPlugin,
+          document: this.activePlatformDocument,
+          loading: this.platformDocLoading,
+          error: this.platformDocError,
+          inFlightActionId: this.platformInFlightActionId,
+          toastMessage: this.platformToastMessage,
+          onBack: () => { this.runtime.pluginPlatform.goBack(); },
+          onRefresh: () => { this.runtime.pluginPlatform.refreshDocument(); },
+          onAction: (actionId: string, payload: Record<string, Object>) => {
+            this.runtime.pluginPlatform.submitAction(actionId, payload).catch(() => undefined);
+          },
+          onDismissToast: () => { this.runtime.pluginPlatform.clearToast(); }
+        })
+      }
       if (this.pluginForm !== undefined) {
         PluginSettingsPage({
           palette: this.pal(),
@@ -2985,6 +3055,10 @@ struct Index {
           })
         } else if (this.phase === PHASE_CHAT) {
           if (!this.reconnecting) {
+            this.MoreMenuRow($r('app.media.ic_puzzle'), this.tr('应用中心'), false, () => {
+              this.appCenterOpen = true;
+              this.runtime.pluginPlatform.refreshCatalog();
+            })
             this.MoreMenuRow($r('app.media.ic_puzzle'), this.tr('插件管理'), false, () => {
               this.pluginsOpen = true;
               this.pluginSelected = '';

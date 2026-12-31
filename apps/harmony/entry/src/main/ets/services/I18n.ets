@@ -674,6 +674,37 @@ function buildEnglish(): Map<string, string> {
   map.set('展开引用', 'Expand quote');
   map.set('收起引用', 'Collapse quote');
   map.set('移除引用', 'Remove quote');
+  map.set('应用中心', 'App Center');
+  map.set('可用应用', 'Available Apps');
+  map.set('待主机授权', 'Pending Host Authorization');
+  map.set('需升级主机', 'Host Upgrade Required');
+  map.set('暂不可用', 'Unavailable');
+  map.set('状态异常', 'Error');
+  map.set('读写访问', 'Read/write access');
+  map.set('刷新中', 'Refreshing');
+  map.set('加载中', 'Loading');
+  map.set('知道了', 'Got it');
+  map.set('确认', 'Confirm');
+  map.set('该插件默认关闭远程访问，请在主机本地 DSH Remote 设置中核对权限并开启授权。', 'Remote access is disabled by default for this plugin. Review its permissions and enable authorization locally on the Host in DSH Remote settings.');
+  map.set('当前主机上该插件暂不可用，请在主机本地检查运行状态。', 'This plugin is currently unavailable on the Host. Check its status locally on the Host.');
+  map.set('仅支持在主机本地设置中开启授权，客户端不提供远程提权开关。', 'Authorization can only be enabled locally on the Host. Remote clients cannot elevate permissions.');
+  map.set('当前主机暂不支持应用中心', 'App Center is not supported on this Host');
+  map.set('该主机未宣告 plugin.platform.v1 能力，既有会话与内置功能不受影响。', 'This Host does not advertise plugin.platform.v1. Existing sessions and built-in features continue working normally.');
+  map.set('暂无已发现的插件应用', 'No plugin apps discovered');
+  map.set('在主机安装支持 Remote 的第三方插件并在主机本地开启授权后，即可在此使用。', 'Install a Remote-compatible third-party plugin on the Host and authorize it locally to use it here.');
+  map.set('确认操作', 'Confirm action');
+  map.set('确定要执行该操作吗？', 'Are you sure you want to perform this action?');
+  map.set('允许方法', 'Allowed methods');
+  map.set('路径前缀', 'Path prefixes');
+  map.set('权限摘要', 'Permissions summary');
+  map.set('权限仅可在主机本地 DSH Remote 设置中调整。', 'Permissions can only be changed locally on the Host in DSH Remote settings.');
+  map.set('请检查输入内容', 'Please check your input');
+  map.set('进度', 'Progress');
+  map.set('暂无内容', 'No content');
+  map.set('提交中', 'Submitting');
+  map.set('提交', 'Submit');
+  map.set('不支持的组件类型', 'Unsupported component type');
+  map.set('正在加载插件页面…', 'Loading plugin screen…');
 
   return map;
 }

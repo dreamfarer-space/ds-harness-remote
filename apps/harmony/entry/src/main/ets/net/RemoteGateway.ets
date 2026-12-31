@@ -1,5 +1,6 @@
 import { RemoteClientCore, RemoteClientError, RemoteEvent } from './RemoteClientCore';
 import { jsonStr, jsonNum, jsonValue, asRecord, asBool } from '../protocol/Types';
+import { PLUGIN_PLATFORM_CAPABILITY, PluginCatalogSummary, safeParsePluginCatalogSummary } from './PluginPlatform';
 import { util } from '@kit.ArkTS';
 import { randomId } from '../crypto/Bytes';
 
@@ -210,6 +211,8 @@ export class RemoteHostFeatures {
   remoteGateway: boolean = false;
   sessionFormat: number = 0;
   capabilities: string[] = [];
+  pluginPlatform: boolean = false;
+  pluginCatalog: PluginCatalogSummary | undefined = undefined;
 }
 
 /** Client-side Typert Gateway carrier over the authenticated Remote channel. */
@@ -301,6 +304,10 @@ export class RemoteGateway {
     }
     features.apiProxy = apiProxy;
     features.remoteGateway = remoteV1 || remoteV3;
+    features.pluginPlatform = features.capabilities.includes(PLUGIN_PLATFORM_CAPABILITY);
+    if (features.pluginPlatform && root['pluginCatalog'] !== undefined) {
+      features.pluginCatalog = safeParsePluginCatalogSummary(root['pluginCatalog']);
+    }
     if (!apiProxy && !features.remoteGateway) {
       throw new RemoteGatewayError('FEATURE_NOT_SUPPORTED', 'The remote Host exposes no supported Harness transport.');
     }

@@ -46,6 +46,9 @@ export interface ClientControlContext {
   readonly requireLocalCodex: () => Required<Pick<HostAuthorizationControl, "codexCall" | "codexRespond" | "codexOpenStream" | "codexCloseStream">>
   readonly localCodexAvailable: () => boolean
   readonly pluginRoute: (route: string, body: unknown, signal: AbortSignal) => Promise<PluginRouteCallResult>
+  readonly pluginPlatformListCatalog?: (signal: AbortSignal) => Promise<unknown>
+  readonly pluginPlatformDescribeUi?: (payload: unknown, signal: AbortSignal) => Promise<unknown>
+  readonly pluginPlatformDispatchUiAction?: (payload: unknown, signal: AbortSignal) => Promise<unknown>
   readonly openCodexStream: (payload: unknown, signal?: AbortSignal) => Promise<unknown>
   readonly nextCodexFrames: (payload: unknown, signal?: AbortSignal) => Promise<unknown>
   readonly closeCodexStream: (payload: unknown) => Promise<unknown>
@@ -266,6 +269,24 @@ function buildHostAndRouteHandlers(context: ClientControlContext): readonly Cont
       }
       if (!isRecord(value.body)) throw new ClientModeError('INVALID_MESSAGE', 'A plugin route body object is required.')
       return context.pluginRoute(value.route, value.body, signal)
+    }],
+    ['pluginPlatform.catalog.list', (_payload, signal) => {
+      if (context.pluginPlatformListCatalog === undefined) {
+        throw new ClientModeError('FEATURE_NOT_SUPPORTED', 'Plugin platform is unavailable in this runtime.')
+      }
+      return context.pluginPlatformListCatalog(signal)
+    }],
+    ['pluginPlatform.ui.describe', (payload, signal) => {
+      if (context.pluginPlatformDescribeUi === undefined) {
+        throw new ClientModeError('FEATURE_NOT_SUPPORTED', 'Plugin platform is unavailable in this runtime.')
+      }
+      return context.pluginPlatformDescribeUi(payload, signal)
+    }],
+    ['pluginPlatform.ui.action', (payload, signal) => {
+      if (context.pluginPlatformDispatchUiAction === undefined) {
+        throw new ClientModeError('FEATURE_NOT_SUPPORTED', 'Plugin platform is unavailable in this runtime.')
+      }
+      return context.pluginPlatformDispatchUiAction(payload, signal)
     }],
     ['host.account.login', (payload) => {
       if (context.host === undefined) throw new ClientModeError('METHOD_NOT_ALLOWED', 'This plugin is not running as a Host.')

@@ -2732,6 +2732,8 @@ A Host that exposes read-only Git change inspection advertises `workspace.git.re
 
 ### Universal Third-Party Plugin Platform (`plugin.platform.v1`)
 
+> 第三方 DSH 插件接入指南、声明式原生 UI 示例与安全红线详见 [通用第三方插件平台开发指南](plugin-platform.md)。
+
 支持通用第三方插件发现、声明式原生 UI 与受控桥接 RPC 的 Host 在已认证 Noise 加密通道内的 `harness.transport.describe` 中宣告能力 `plugin.platform.v1`，并可附带可选只读摘要字段 `pluginCatalog`。未宣告 `plugin.platform.v1` 且缺省 `pluginCatalog` 的旧版 Host 保持完全向后兼容：客户端仅展示既有内置能力，不主动发起 `plugin.platform.v1` RPC。
 
 #### 1. 发现与插件清单（`PluginCatalogSummary` / `PluginManifest`）

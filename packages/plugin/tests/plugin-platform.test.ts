@@ -14,6 +14,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { resolveConfig, type Config } from '../src/config.js'
+import { probeRemoteHostFeatures } from '../src/client-capabilities.js'
+import { ClientControl } from '../src/client-control.js'
 import { PluginControlRuntime, type PluginSettingsBinding } from '../src/control-runtime.js'
 import type { HostAuthorizationControl } from '../src/client-runtime-contract.js'
 import { observeWebRoutes } from '../src/plugin-http.js'
@@ -664,5 +666,77 @@ describe('PluginPlatformRegistry & PluginPlatformBridge', () => {
     })
     expect(stored.authorizedPlugins).toEqual([])
     expect(setAuthorizedPlugins).toHaveBeenCalledWith([])
+  })
+
+  it('probes plugin.platform.v1 and optional pluginCatalog in PC Client Mode while degrading silently on legacy Hosts', async () => {
+    const modernClient = {
+      rpc: vi.fn(async () => ({
+        capabilities: ['harness.remote.v3', PLUGIN_PLATFORM_CAPABILITY],
+        pluginCatalog: {
+          version: 1,
+          revision: 3,
+          plugins: [{
+            pluginId: 'acme-notes',
+            displayName: 'Acme Notes',
+            version: '1.0.0',
+            status: 'ready',
+            uiMode: 'declarative-native',
+            capabilities: [PLUGIN_DECLARATIVE_UI_CAPABILITY],
+            permissionsSummary: { readOnly: true },
+          }],
+        },
+      })),
+    } as unknown as Parameters<typeof probeRemoteHostFeatures>[0]
+
+    const modernFeatures = await probeRemoteHostFeatures(modernClient)
+    expect(modernFeatures.pluginPlatform).toBe(true)
+    expect(modernFeatures.pluginCatalog?.revision).toBe(3)
+    expect(modernFeatures.pluginCatalog?.plugins[0]?.pluginId).toBe('acme-notes')
+
+    const malformedCatalogClient = {
+      rpc: vi.fn(async () => ({
+        capabilities: ['harness.remote.v3', PLUGIN_PLATFORM_CAPABILITY],
+        pluginCatalog: { version: 999, plugins: 'invalid' },
+      })),
+    } as unknown as Parameters<typeof probeRemoteHostFeatures>[0]
+
+    const malformedFeatures = await probeRemoteHostFeatures(malformedCatalogClient)
+    expect(malformedFeatures.pluginPlatform).toBe(true)
+    expect(malformedFeatures.pluginCatalog).toBeUndefined()
+
+    const legacyClient = {
+      rpc: vi.fn(async () => ({
+        capabilities: ['harness.remote.v3'],
+      })),
+    } as unknown as Parameters<typeof probeRemoteHostFeatures>[0]
+
+    const legacyFeatures = await probeRemoteHostFeatures(legacyClient)
+    expect(legacyFeatures.pluginPlatform).toBeUndefined()
+    expect(legacyFeatures.pluginCatalog).toBeUndefined()
+  })
+
+  it('routes pluginPlatform.catalog.list, pluginPlatform.ui.describe, and pluginPlatform.ui.action through ClientControl', async () => {
+    const listCatalog = vi.fn(async () => ({ version: 1, revision: 2, plugins: [] }))
+    const describeUi = vi.fn(async (payload: unknown) => ({ pluginId: 'acme-notes', document: createSampleDocument(), echo: payload }))
+    const dispatchUiAction = vi.fn(async (payload: unknown) => ({ kind: 'toast', toast: { message: 'ok', tone: 'success' }, echo: payload }))
+
+    const control = new ClientControl({
+      pluginPlatformListCatalog: listCatalog,
+      pluginPlatformDescribeUi: describeUi,
+      pluginPlatformDispatchUiAction: dispatchUiAction,
+    } as unknown as ConstructorParameters<typeof ClientControl>[0])
+
+    const signal = new AbortController().signal
+    const listRes = await control.handleControl('pluginPlatform.catalog.list', {}, signal)
+    expect(listRes).toMatchObject({ ok: true, value: { version: 1, revision: 2, plugins: [] } })
+    expect(listCatalog).toHaveBeenCalledTimes(1)
+
+    const describeRes = await control.handleControl('pluginPlatform.ui.describe', { pluginId: 'acme-notes', screenId: 'home' }, signal)
+    expect(describeRes).toMatchObject({ ok: true, value: { pluginId: 'acme-notes' } })
+    expect(describeUi).toHaveBeenCalledWith({ pluginId: 'acme-notes', screenId: 'home' }, signal)
+
+    const actionRes = await control.handleControl('pluginPlatform.ui.action', { pluginId: 'acme-notes', screenId: 'home', actionId: 'refresh' }, signal)
+    expect(actionRes).toMatchObject({ ok: true, value: { kind: 'toast' } })
+    expect(dispatchUiAction).toHaveBeenCalledWith({ pluginId: 'acme-notes', screenId: 'home', actionId: 'refresh' }, signal)
   })
 })

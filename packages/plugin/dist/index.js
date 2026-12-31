@@ -65427,9 +65427,32 @@ var UNSAFE_MARKUP_SUBSTRINGS = [
 ];
 var CONTROL_CHAR_PATTERN = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/;
 var INLINE_HTML_EVENT_PATTERN = /<[a-z][^>]{0,200}\bon[a-z]{1,24}\s*=/i;
-var utf8Encoder = new TextEncoder();
+var cachedUtf8Encoder;
 function utf8ByteLength(value) {
-  return utf8Encoder.encode(value).byteLength;
+  if (typeof TextEncoder !== "undefined") {
+    cachedUtf8Encoder ??= new TextEncoder();
+    return cachedUtf8Encoder.encode(value).byteLength;
+  }
+  let bytes = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 128)
+      bytes += 1;
+    else if (code < 2048)
+      bytes += 2;
+    else if (code >= 55296 && code <= 56319 && i + 1 < value.length) {
+      const next = value.charCodeAt(i + 1);
+      if (next >= 56320 && next <= 57343) {
+        bytes += 4;
+        i += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
 }
 function hasPrototypePollutionKey(value, maxDepth = 16) {
   const walk = (current, depth) => {
@@ -85734,6 +85757,228 @@ function createFollowAbortedError(reason) {
   return new RemoteClientError("RPC_ABORTED", "RPC attention.follow was aborted", reason === void 0 ? void 0 : { cause: reason });
 }
 
+// packages/client-core/dist/plugin-platform-client.js
+var PluginPlatformError = class extends Error {
+  code;
+  options;
+  constructor(code, message, options = {}) {
+    super(message, options.cause === void 0 ? void 0 : { cause: options.cause });
+    this.code = code;
+    this.options = options;
+    this.name = "PluginPlatformError";
+  }
+  get retryable() {
+    return this.options.retryable === true;
+  }
+  get remoteCode() {
+    return this.options.remoteCode;
+  }
+};
+function createPluginPlatformRpcTransport(core, options = {}) {
+  return {
+    call: (method, params, callOptions) => core.rpc(method, params, callOptions?.signal, callOptions?.timeoutMs === void 0 ? void 0 : { timeoutMs: callOptions.timeoutMs }),
+    ...options.getGeneration === void 0 ? {} : { getGeneration: options.getGeneration },
+    onClose: (listener) => core.onClose(listener)
+  };
+}
+var PluginPlatformClient = class {
+  transport;
+  localGeneration;
+  inFlightMutations = /* @__PURE__ */ new Set();
+  unsubscribeClose;
+  constructor(transport, options = {}) {
+    this.transport = transport;
+    this.localGeneration = options.initialGeneration ?? 1;
+    this.unsubscribeClose = this.transport.onClose?.(() => {
+      this.localGeneration += 1;
+    });
+  }
+  get generation() {
+    const external = this.transport.getGeneration?.();
+    return external === void 0 ? this.localGeneration : external + this.localGeneration - 1;
+  }
+  /** Marks prior connections stale so any in-flight call resolves as `CONNECTION_STALE`. */
+  advanceGeneration() {
+    this.localGeneration += 1;
+    return this.generation;
+  }
+  dispose() {
+    this.unsubscribeClose?.();
+    this.unsubscribeClose = void 0;
+    this.localGeneration += 1;
+    this.inFlightMutations.clear();
+  }
+  async listCatalog(request2 = {}, options) {
+    const validatedRequest = parseOrThrowValidation(() => parsePluginCatalogListRequest(request2), "Invalid plugin.catalog.list request.");
+    const raw = await this.invoke("plugin.catalog.list", validatedRequest, {
+      options,
+      mutating: false
+    });
+    return parseOrThrowValidation(() => parsePluginCatalogListResult(raw), "The remote Host returned an invalid plugin.catalog.list response.");
+  }
+  async describeUi(request2, options) {
+    const validatedRequest = parseOrThrowValidation(() => parsePluginUiDescribeRequest(request2), "Invalid plugin.ui.describe request.");
+    const raw = await this.invoke("plugin.ui.describe", validatedRequest, {
+      options,
+      mutating: false
+    });
+    return parseOrThrowValidation(() => parsePluginUiDescribeResult(raw, { allowUnknownNodes: true }), "The remote Host returned an invalid plugin.ui.describe response.");
+  }
+  async dispatchUiAction(request2, options) {
+    const validatedRequest = parseOrThrowValidation(() => parsePluginUiActionRequest(request2), "Invalid plugin.ui.action request.");
+    const mutationKey = options?.dedupeKey ?? (validatedRequest.idempotencyKey === void 0 ? `ui.action:${validatedRequest.pluginId}:${validatedRequest.screenId}:${validatedRequest.actionId}` : `ui.action:${validatedRequest.pluginId}:${validatedRequest.idempotencyKey}`);
+    const raw = await this.invoke("plugin.ui.action", validatedRequest, {
+      options,
+      mutating: true,
+      mutationKey
+    });
+    return parseOrThrowValidation(() => parsePluginUiActionResult(raw, { allowUnknownNodes: true }), "The remote Host returned an invalid plugin.ui.action response.");
+  }
+  async callPluginRpc(request2, options) {
+    const validatedRequest = parseOrThrowValidation(() => parsePluginRpcCallRequest(request2), "Invalid plugin.rpc.call request.");
+    const mutating = validatedRequest.method !== "GET";
+    const mutationKey = mutating ? options?.dedupeKey ?? `rpc:${validatedRequest.pluginId}:${validatedRequest.method}:${validatedRequest.path}` : void 0;
+    const raw = await this.invoke("plugin.rpc.call", validatedRequest, {
+      options,
+      mutating,
+      mutationKey
+    });
+    return parseOrThrowValidation(() => parsePluginRpcCallResult(raw), "The remote Host returned an invalid plugin.rpc.call response.");
+  }
+  async invoke(method, params, context) {
+    const signal = context.options?.signal;
+    if (signal?.aborted) {
+      throw new PluginPlatformError("ABORTED", `Plugin platform RPC ${method} was aborted.`, {
+        retryable: !context.mutating,
+        cause: signal.reason
+      });
+    }
+    const startGeneration = this.generation;
+    const mutationKey = context.mutating ? context.mutationKey : void 0;
+    if (mutationKey !== void 0) {
+      if (this.inFlightMutations.has(mutationKey)) {
+        throw new PluginPlatformError("MUTATION_IN_FLIGHT", `An identical plugin mutation (${mutationKey}) is already in flight.`, { retryable: false });
+      }
+      this.inFlightMutations.add(mutationKey);
+    }
+    try {
+      const result = await this.transport.call(method, params, {
+        ...signal === void 0 ? {} : { signal },
+        ...context.options?.timeoutMs === void 0 ? {} : { timeoutMs: context.options.timeoutMs }
+      });
+      if (signal?.aborted) {
+        throw new PluginPlatformError("ABORTED", `Plugin platform RPC ${method} was aborted.`, {
+          retryable: !context.mutating,
+          cause: signal.reason
+        });
+      }
+      if (this.generation !== startGeneration) {
+        throw new PluginPlatformError("CONNECTION_STALE", `Connection generation changed while ${method} was in flight.`, { retryable: !context.mutating });
+      }
+      return result;
+    } catch (error62) {
+      if (error62 instanceof PluginPlatformError)
+        throw error62;
+      throw mapToPluginPlatformError(error62, {
+        method,
+        mutating: context.mutating,
+        staleConnection: this.generation !== startGeneration
+      });
+    } finally {
+      if (mutationKey !== void 0) {
+        this.inFlightMutations.delete(mutationKey);
+      }
+    }
+  }
+};
+function mapToPluginPlatformError(error62, context = {}) {
+  if (error62 instanceof PluginPlatformError)
+    return error62;
+  const mutating = context.mutating === true;
+  const rawCode = extractErrorCode(error62);
+  const rawMessage = error62 instanceof Error && error62.message.trim().length > 0 ? error62.message : `Plugin platform RPC ${context.method ?? "call"} failed.`;
+  if (rawCode === "RPC_ABORTED" || isAbortError(error62)) {
+    return new PluginPlatformError("ABORTED", rawMessage, {
+      retryable: !mutating,
+      remoteCode: rawCode,
+      cause: error62
+    });
+  }
+  if (context.staleConnection === true || rawCode === "TRANSPORT_CLOSED" || rawCode === "CLIENT_CLOSED" || rawCode === "CONNECTION_REPLACED" || rawCode === "CONNECTION_NOT_FOUND" || rawCode === "CONNECTION_FAILED") {
+    return new PluginPlatformError("CONNECTION_STALE", rawMessage, {
+      retryable: !mutating,
+      remoteCode: rawCode,
+      cause: error62
+    });
+  }
+  if (rawCode === "RPC_TIMEOUT") {
+    return new PluginPlatformError("TIMEOUT", rawMessage, {
+      retryable: !mutating,
+      remoteCode: rawCode,
+      cause: error62
+    });
+  }
+  if (rawCode === "AUTH_REQUIRED" || rawCode === "AUTH_INVALID" || rawCode === "ACCOUNT_AUTH_REQUIRED" || rawCode === "TOKEN_EXPIRED" || rawCode === "PERMISSION_DENIED" || rawCode === "PLUGIN_UNAUTHORIZED" || rawCode === "PLUGIN_DISABLED" || rawCode === "DEVICE_REVOKED" || rawCode === "MEMBERSHIP_REQUIRED") {
+    return new PluginPlatformError("UNAUTHORIZED", rawMessage, {
+      retryable: false,
+      remoteCode: rawCode,
+      cause: error62
+    });
+  }
+  if (rawCode === "HOST_OFFLINE" || rawCode === "HARNESS_UNAVAILABLE" || rawCode === "PLUGIN_OFFLINE" || rawCode === "PLUGIN_UNAVAILABLE" || rawCode === "PLUGIN_NOT_FOUND") {
+    return new PluginPlatformError("PLUGIN_OFFLINE", rawMessage, {
+      retryable: !mutating,
+      remoteCode: rawCode,
+      cause: error62
+    });
+  }
+  if (rawCode === "METHOD_NOT_FOUND" || rawCode === "CAPABILITY_NOT_SUPPORTED" || rawCode === "FEATURE_NOT_SUPPORTED" || rawCode === "UNSUPPORTED_VERSION" || rawCode === "HOST_UPGRADE_REQUIRED") {
+    return new PluginPlatformError("HOST_UNSUPPORTED", rawMessage, {
+      retryable: false,
+      remoteCode: rawCode,
+      cause: error62
+    });
+  }
+  if (rawCode === "INVALID_MESSAGE" || rawCode === "INVALID_RESPONSE" || rawCode === "METHOD_NOT_ALLOWED" || rawCode === "FRAME_TOO_LARGE" || rawCode === "RESPONSE_TOO_LARGE") {
+    return new PluginPlatformError("VALIDATION_FAILED", rawMessage, {
+      retryable: false,
+      remoteCode: rawCode,
+      cause: error62
+    });
+  }
+  if (rawCode === "RATE_LIMITED") {
+    return new PluginPlatformError("RATE_LIMITED", rawMessage, {
+      retryable: !mutating,
+      remoteCode: rawCode,
+      cause: error62
+    });
+  }
+  return new PluginPlatformError("INTERNAL_ERROR", rawMessage, {
+    retryable: false,
+    remoteCode: rawCode,
+    cause: error62
+  });
+}
+function parseOrThrowValidation(fn, message) {
+  try {
+    return fn();
+  } catch (error62) {
+    throw new PluginPlatformError("VALIDATION_FAILED", message, {
+      retryable: false,
+      cause: error62
+    });
+  }
+}
+function extractErrorCode(error62) {
+  if (typeof error62 !== "object" || error62 === null || !("code" in error62))
+    return void 0;
+  const code = error62.code;
+  return typeof code === "string" && code.length > 0 ? code : void 0;
+}
+function isAbortError(error62) {
+  return error62 instanceof Error && error62.name === "AbortError";
+}
+
 // packages/client-core/dist/workspace-download.js
 function invalid() {
   return new RemoteGatewayError("INVALID_MESSAGE", "Invalid workspace download response.");
@@ -87889,7 +88134,7 @@ var VirtualHistoryResponseTooLargeError = class extends Error {
   code = "RESPONSE_TOO_LARGE";
   retryable = false;
 };
-var utf8Encoder2 = new TextEncoder();
+var utf8Encoder = new TextEncoder();
 function isPlainRecord3(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -87897,7 +88142,7 @@ function isSafeScalar(value) {
   return typeof value === "string" || typeof value === "number" || typeof value === "boolean" || value === null;
 }
 function utf8ByteLength2(value) {
-  return utf8Encoder2.encode(value).byteLength;
+  return utf8Encoder.encode(value).byteLength;
 }
 function sliceUtf8BytesSafe(value, maxBytes2) {
   if (maxBytes2 <= 0 || value.length === 0) return "";
@@ -88194,7 +88439,7 @@ function isSurfaceAppendEvent(entry2) {
 }
 function utf8JsonByteLength(value) {
   const serialized = JSON.stringify(value);
-  return serialized === void 0 ? 0 : utf8Encoder2.encode(serialized).byteLength;
+  return serialized === void 0 ? 0 : utf8Encoder.encode(serialized).byteLength;
 }
 function normalizeVirtualHistoryTurnWindow(value) {
   if (value === void 0 || value === null) return void 0;
@@ -91396,7 +91641,15 @@ async function probeRemoteHostFeatures(client, clientVersion) {
     ...capabilities.has("agent.acp.history.page.v1") ? { acpHistoryPage: true } : {},
     ...workspaceTypes === void 0 ? {} : { workspaceTypes: workspaceTypes.map((item) => item.available && !capabilities.has(item.capability) ? { ...item, available: false } : item) },
     ...capabilities.has("plugin.stream.v1") ? { pluginStream: true } : {},
-    pluginRoute: capabilities.has("plugin.route.v1")
+    pluginRoute: capabilities.has("plugin.route.v1"),
+    ...capabilities.has(PLUGIN_PLATFORM_CAPABILITY) ? { pluginPlatform: true } : {},
+    ...capabilities.has(PLUGIN_PLATFORM_CAPABILITY) && "pluginCatalog" in value ? (() => {
+      try {
+        return { pluginCatalog: parsePluginCatalogSummary(value.pluginCatalog) };
+      } catch {
+        return {};
+      }
+    })() : {}
   };
 }
 function hasAcpFeature(features, backend) {
@@ -93653,6 +93906,24 @@ function buildHostAndRouteHandlers(context) {
       }
       if (!isRecord(value.body)) throw new ClientModeError("INVALID_MESSAGE", "A plugin route body object is required.");
       return context.pluginRoute(value.route, value.body, signal);
+    }],
+    ["pluginPlatform.catalog.list", (_payload, signal) => {
+      if (context.pluginPlatformListCatalog === void 0) {
+        throw new ClientModeError("FEATURE_NOT_SUPPORTED", "Plugin platform is unavailable in this runtime.");
+      }
+      return context.pluginPlatformListCatalog(signal);
+    }],
+    ["pluginPlatform.ui.describe", (payload, signal) => {
+      if (context.pluginPlatformDescribeUi === void 0) {
+        throw new ClientModeError("FEATURE_NOT_SUPPORTED", "Plugin platform is unavailable in this runtime.");
+      }
+      return context.pluginPlatformDescribeUi(payload, signal);
+    }],
+    ["pluginPlatform.ui.action", (payload, signal) => {
+      if (context.pluginPlatformDispatchUiAction === void 0) {
+        throw new ClientModeError("FEATURE_NOT_SUPPORTED", "Plugin platform is unavailable in this runtime.");
+      }
+      return context.pluginPlatformDispatchUiAction(payload, signal);
     }],
     ["host.account.login", (payload) => {
       if (context.host === void 0) throw new ClientModeError("METHOD_NOT_ALLOWED", "This plugin is not running as a Host.");
@@ -110296,6 +110567,9 @@ var ClientModeRuntime = class {
       requireLocalCodex: (...args) => owner.codexStreamBridge.requireLocalCodex(...args),
       localCodexAvailable: (...args) => owner.codexStreamBridge.localCodexAvailable(...args),
       pluginRoute: (...args) => owner.pluginRoute(...args),
+      pluginPlatformListCatalog: (signal) => owner.pluginPlatformListCatalog(signal),
+      pluginPlatformDescribeUi: (payload, signal) => owner.pluginPlatformDescribeUi(payload, signal),
+      pluginPlatformDispatchUiAction: (payload, signal) => owner.pluginPlatformDispatchUiAction(payload, signal),
       openCodexStream: (...args) => owner.codexStreamBridge.openCodexStream(...args),
       nextCodexFrames: (...args) => owner.codexStreamBridge.nextCodexFrames(...args),
       closeCodexStream: (...args) => owner.codexStreamBridge.closeCodexStream(...args),
@@ -111387,6 +111661,49 @@ var ClientModeRuntime = class {
     ]);
     const failure5 = results.find((result) => result.status === "rejected");
     if (failure5?.status === "rejected") throw failure5.reason;
+  }
+  pluginPlatformClients = /* @__PURE__ */ new WeakMap();
+  requirePluginPlatformClient() {
+    const remote = this.activeRemote();
+    if (remote === void 0) {
+      throw new ClientModeError("TRANSPORT_CLOSED", "Connect to a Remote Host first.");
+    }
+    if (remote.features.pluginPlatform !== true) {
+      throw new ClientModeError("FEATURE_NOT_SUPPORTED", "This Host does not support plugin.platform.v1.");
+    }
+    let client = this.pluginPlatformClients.get(remote);
+    if (client === void 0) {
+      client = new PluginPlatformClient(
+        createPluginPlatformRpcTransport(remote.client, {
+          getGeneration: () => this.connected === remote ? 1 : 2
+        }),
+        { initialGeneration: 1 }
+      );
+      this.pluginPlatformClients.set(remote, client);
+    }
+    return client;
+  }
+  async pluginPlatformListCatalog(signal) {
+    const client = this.requirePluginPlatformClient();
+    return client.listCatalog({}, { signal });
+  }
+  async pluginPlatformDescribeUi(payload, signal) {
+    const parsed = pluginUiDescribeRequestSchema.safeParse(payload);
+    if (!parsed.success) {
+      throw new ClientModeError("INVALID_MESSAGE", "Invalid plugin UI describe request.");
+    }
+    const client = this.requirePluginPlatformClient();
+    return client.describeUi(parsed.data, { signal });
+  }
+  async pluginPlatformDispatchUiAction(payload, signal) {
+    let request2;
+    try {
+      request2 = parsePluginUiActionRequest(payload);
+    } catch {
+      throw new ClientModeError("INVALID_MESSAGE", "Invalid plugin UI action request.");
+    }
+    const client = this.requirePluginPlatformClient();
+    return client.dispatchUiAction(request2, { signal });
   }
   async pluginRoute(route, body, signal) {
     const remote = this.connected;

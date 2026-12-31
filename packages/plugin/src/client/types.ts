@@ -1,4 +1,4 @@
-import type { AcpAuthDiagnostic } from '@ds-harness-remote/protocol'
+import type { AcpAuthDiagnostic, PluginCatalogSummary } from '@ds-harness-remote/protocol'
 import type { LocaleKey } from '../client-locale.js'
 import type { SidebarEntryStyle } from '../sidebar-entry.js'
 
@@ -61,6 +61,8 @@ export interface RemoteStatus {
     commandList: boolean
     terminal?: boolean
     pluginRoute?: boolean
+    pluginPlatform?: boolean
+    pluginCatalog?: PluginCatalogSummary
     codex?: boolean
     cursor?: boolean
     antigravity?: boolean

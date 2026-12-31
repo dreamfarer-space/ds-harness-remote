@@ -7,8 +7,8 @@ import { uploadRemoteBuffer } from './remote-file-upload.js'
 import { formatWorkspaceUploadBytes, workspaceUploadMaxBytes } from './workspace-transfer-limits.js'
 import { withLocalMentions } from './local-mention-upload.js'
 import type { ControlResult } from './control-result.js'
-import { AgentAcpClient, CodexRemoteClient } from '@ds-harness-remote/client-core'
-import { attentionAckUnreadRequestSchema } from '@ds-harness-remote/protocol'
+import { AgentAcpClient, CodexRemoteClient, PluginPlatformClient, createPluginPlatformRpcTransport } from '@ds-harness-remote/client-core'
+import { attentionAckUnreadRequestSchema, parsePluginUiActionRequest, pluginUiDescribeRequestSchema } from '@ds-harness-remote/protocol'
 import { ClientAttentionFollow } from './client-attention.js'
 import { dshWebServicePortsSchema, type PluginRouteCallResult } from '@ds-harness-remote/protocol'
 import type { RtcPeerConnectionFactory } from '@ds-harness-remote/webrtc'
@@ -584,6 +584,9 @@ export class ClientModeRuntime {
       requireLocalCodex: (...args) => owner.codexStreamBridge.requireLocalCodex(...args),
       localCodexAvailable: (...args) => owner.codexStreamBridge.localCodexAvailable(...args),
       pluginRoute: (...args) => owner.pluginRoute(...args),
+      pluginPlatformListCatalog: signal => owner.pluginPlatformListCatalog(signal),
+      pluginPlatformDescribeUi: (payload, signal) => owner.pluginPlatformDescribeUi(payload, signal),
+      pluginPlatformDispatchUiAction: (payload, signal) => owner.pluginPlatformDispatchUiAction(payload, signal),
       openCodexStream: (...args) => owner.codexStreamBridge.openCodexStream(...args),
       nextCodexFrames: (...args) => owner.codexStreamBridge.nextCodexFrames(...args),
       closeCodexStream: (...args) => owner.codexStreamBridge.closeCodexStream(...args),
@@ -1398,6 +1401,54 @@ export class ClientModeRuntime {
     ])
     const failure = results.find(result => result.status === 'rejected')
     if (failure?.status === 'rejected') throw failure.reason
+  }
+
+  private readonly pluginPlatformClients = new WeakMap<ConnectedRemote, PluginPlatformClient>()
+
+  private requirePluginPlatformClient(): PluginPlatformClient {
+    const remote = this.activeRemote()
+    if (remote === undefined) {
+      throw new ClientModeError('TRANSPORT_CLOSED', 'Connect to a Remote Host first.')
+    }
+    if (remote.features.pluginPlatform !== true) {
+      throw new ClientModeError('FEATURE_NOT_SUPPORTED', 'This Host does not support plugin.platform.v1.')
+    }
+    let client = this.pluginPlatformClients.get(remote)
+    if (client === undefined) {
+      client = new PluginPlatformClient(
+        createPluginPlatformRpcTransport(remote.client, {
+          getGeneration: () => (this.connected === remote ? 1 : 2),
+        }),
+        { initialGeneration: 1 },
+      )
+      this.pluginPlatformClients.set(remote, client)
+    }
+    return client
+  }
+
+  private async pluginPlatformListCatalog(signal?: AbortSignal): Promise<unknown> {
+    const client = this.requirePluginPlatformClient()
+    return client.listCatalog({}, { signal })
+  }
+
+  private async pluginPlatformDescribeUi(payload: unknown, signal?: AbortSignal): Promise<unknown> {
+    const parsed = pluginUiDescribeRequestSchema.safeParse(payload)
+    if (!parsed.success) {
+      throw new ClientModeError('INVALID_MESSAGE', 'Invalid plugin UI describe request.')
+    }
+    const client = this.requirePluginPlatformClient()
+    return client.describeUi(parsed.data, { signal })
+  }
+
+  private async pluginPlatformDispatchUiAction(payload: unknown, signal?: AbortSignal): Promise<unknown> {
+    let request: ReturnType<typeof parsePluginUiActionRequest>
+    try {
+      request = parsePluginUiActionRequest(payload)
+    } catch {
+      throw new ClientModeError('INVALID_MESSAGE', 'Invalid plugin UI action request.')
+    }
+    const client = this.requirePluginPlatformClient()
+    return client.dispatchUiAction(request, { signal })
   }
 
   private async pluginRoute(route: string, body: unknown, signal: AbortSignal): Promise<PluginRouteCallResult> {

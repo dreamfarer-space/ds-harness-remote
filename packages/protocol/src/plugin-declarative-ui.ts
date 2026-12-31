@@ -43,10 +43,31 @@ const UNSAFE_MARKUP_SUBSTRINGS = [
 const CONTROL_CHAR_PATTERN = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/
 const INLINE_HTML_EVENT_PATTERN = /<[a-z][^>]{0,200}\bon[a-z]{1,24}\s*=/i
 
-const utf8Encoder = new TextEncoder()
+let cachedUtf8Encoder: TextEncoder | undefined
 
 export function utf8ByteLength(value: string): number {
-  return utf8Encoder.encode(value).byteLength
+  if (typeof TextEncoder !== 'undefined') {
+    cachedUtf8Encoder ??= new TextEncoder()
+    return cachedUtf8Encoder.encode(value).byteLength
+  }
+  let bytes = 0
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code < 0x80) bytes += 1
+    else if (code < 0x800) bytes += 2
+    else if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
+      const next = value.charCodeAt(i + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4
+        i += 1
+      } else {
+        bytes += 3
+      }
+    } else {
+      bytes += 3
+    }
+  }
+  return bytes
 }
 
 /**
