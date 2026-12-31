@@ -1,9 +1,10 @@
-import type { RemoteWorkspaceTypeDescription } from '@ds-harness-remote/protocol'
+import type { RemotePluginAccessSummary, RemoteWorkspaceTypeDescription } from '@ds-harness-remote/protocol'
 import type { AcpPeerBridge } from '../acp/peer-bridge.js'
 import type { AttentionPeerRoute } from '../attention-tracker.js'
 import type { CodexPeerBridge } from '../codex/peer-bridge.js'
 import type { DshWebPeer } from '../dsh-web-host.js'
 import type { DshWebLanPeer } from '../dsh-web-lan.js'
+import type { GrindRouteBridge } from '../grind-route-bridge.js'
 import type { HarnessRemoteBridge } from '../harness-remote-bridge.js'
 import type { LanUploadHost } from '../lan-upload.js'
 import type { SafeLogger } from '../logging.js'
@@ -49,6 +50,8 @@ export type PositionalRpcRouterArgs = [
   attention?: AttentionPeerRoute,
   enableLargeSecureMessages?: () => void,
   modelShare?: ModelShareHost,
+  grindRoute?: GrindRouteBridge,
+  pluginAccess?: () => RemotePluginAccessSummary | undefined | Promise<RemotePluginAccessSummary | undefined>,
 ]
 
 function isOptionsObject(value: unknown): value is RpcRouterOptions {
@@ -93,6 +96,8 @@ export function normalizeRpcRouterOptions(
     attention,
     enableLargeSecureMessages,
     modelShare,
+    grindRoute,
+    pluginAccess,
   ] = ([first, ...rest] as unknown) as PositionalRpcRouterArgs
 
   return finalizeOptions({
@@ -117,5 +122,7 @@ export function normalizeRpcRouterOptions(
     attention,
     enableLargeSecureMessages,
     modelShare,
+    grindRoute,
+    pluginAccess,
   })
 }

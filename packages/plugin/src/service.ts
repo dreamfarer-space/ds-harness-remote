@@ -15,7 +15,7 @@ import { WorkspaceUploadBudget } from './workspace-upload-budget.js'
 import { resolveSessionWorkspaceRoot, workspaceUploadRootResolver } from './workspace-upload-authority.js'
 import { LoopbackHost } from './loopback-host.js'
 import { TerminalPolicy } from './terminal-policy.js'
-import { createEvent, REMOTE_SESSION_EVENTS_CAPABILITY, type RemoteWorkspaceTypeDescription } from '@ds-harness-remote/protocol'
+import { createEvent, REMOTE_SESSION_EVENTS_CAPABILITY, type RemotePluginAccessSummary, type RemoteWorkspaceTypeDescription } from '@ds-harness-remote/protocol'
 import { ConnectionController } from './connection-controller.js'
 import type { ResolvedConfig } from './config.js'
 import type { HostIdentity, IdentityStore } from './identity-store.js'
@@ -47,6 +47,7 @@ import { HostSessionListCache, readArchivedSessionIdsSafe, type ReadArchivedSess
 import { readCompactionConfirmation, RemoteCompactionOperations } from './remote-compaction-operations.js'
 import type { PluginRouteDispatcher } from './plugin-route-bridge.js'
 import { PluginRouteBridge } from './plugin-route-bridge.js'
+import type { GrindRouteBridge } from './grind-route-bridge.js'
 import { guardWorktreeRoute } from './worktree-route-guard.js'
 import type { LocalTypertGateway } from './typert-gateway-contract.js'
 import { loadNodeRtcFactory } from './werift-rtc.js'
@@ -95,6 +96,7 @@ export class HostPluginRuntime {
   private readonly loopbackHosts = new Set<LoopbackHost>()
   private readonly hivePeers = new Set<(enabled: boolean) => void>()
   private terminalEnabled: boolean
+  private grindEnabled: boolean
   private loopbackPorts: readonly number[]
   private readonly webServicePolicies = new Map<number, AbortController>()
   private identity?: HostIdentity
@@ -145,8 +147,11 @@ export class HostPluginRuntime {
     // simply lends nothing instead of failing to start.
     private readonly modelShareFactory?: (deviceId: string, localHostId?: string) => ModelShareHost | undefined,
     readArchivedSessionIds?: ReadArchivedSessionIds,
+    private readonly grindBridgeFactory?: (isGrindEnabled: () => boolean) => GrindRouteBridge | undefined,
+    private readonly pluginAccessProvider?: (isGrindEnabled: () => boolean) => Promise<RemotePluginAccessSummary | undefined> | RemotePluginAccessSummary | undefined,
   ) {
     this.terminalEnabled = config.terminal.enabled
+    this.grindEnabled = config.grind?.enabled === true
     this.loopbackPorts = [...config.loopback.ports]
     for (const port of this.loopbackPorts) this.webServicePolicies.set(port, new AbortController())
     this.readArchivedSessionIds = () => (
@@ -385,6 +390,10 @@ export class HostPluginRuntime {
         ),
         context.enableLargeSecureMessages,
         this.modelShareFactory?.(context.peerDeviceId, this.identity?.deviceId),
+        this.grindBridgeFactory?.(() => this.grindEnabled),
+        this.pluginAccessProvider === undefined
+          ? undefined
+          : () => this.pluginAccessProvider!(() => this.grindEnabled),
       )
     }, this.logger)
     if (config.serverUrl !== undefined) {
@@ -395,6 +404,11 @@ export class HostPluginRuntime {
   setHiveEnabled(enabled: boolean): void {
     this.config.hive = { enabled }
     for (const toggle of this.hivePeers) toggle(enabled)
+  }
+
+  setGrindEnabled(enabled: boolean): void {
+    this.grindEnabled = enabled
+    this.config.grind = { enabled }
   }
 
   setTerminalEnabled(enabled: boolean): void {

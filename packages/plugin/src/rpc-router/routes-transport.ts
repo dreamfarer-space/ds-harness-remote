@@ -1,4 +1,4 @@
-import { NEGOTIATED_SECURE_MESSAGE_BYTES } from '@ds-harness-remote/protocol'
+import { NEGOTIATED_SECURE_MESSAGE_BYTES, PLUGIN_GRIND_RPC_METHOD } from '@ds-harness-remote/protocol'
 import { z } from 'zod'
 import { describeTransport } from './transport-describe.js'
 import { emptyParamsSchema, requireFeature, type NormalizedRpcRouterDeps, type RouteEntries } from './types.js'
@@ -44,6 +44,7 @@ export function buildTransportRoutes(deps: NormalizedRpcRouterDeps): RouteEntrie
     ['dsh.web.lan.direct.close', params => requireFeature(deps.lanWeb, 'LAN Web is unavailable.').close(params)],
     ['loopback.call', params => requireFeature(deps.loopback, 'Loopback preview is unavailable on this Host.').call(params)],
     ['plugin.route.call', params => requireFeature(deps.pluginRoute, 'This Host cannot forward local plugin routes.').call(params)],
+    [PLUGIN_GRIND_RPC_METHOD, params => requireFeature(deps.grindRoute, 'This Host cannot forward Grind plugin routes.').call(params)],
     ['remote.transport.upgrade.offer', params => requireTransportUpgrade(deps).offer(params)],
     ['remote.transport.upgrade.ice', params => requireTransportUpgrade(deps).addIce(params)],
     ['remote.transport.upgrade.activate', params => requireTransportUpgrade(deps).activate(params)],

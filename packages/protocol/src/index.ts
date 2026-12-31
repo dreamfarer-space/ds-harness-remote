@@ -73,6 +73,11 @@ import {
 export * from './attention.js'
 import { WORKSPACE_GIT_METHODS } from './workspace-git.js'
 import { MODEL_SHARE_METHODS } from './model-share.js'
+import {
+  PLUGIN_GRIND_RPC_METHOD,
+  remotePluginAccessSchema,
+  type RemotePluginAccessSummary,
+} from './plugin-access.js'
 import { z } from 'zod'
 
 export const WEBRTC_RESUME_CAPABILITY = 'transport.webrtc.resume.v1'
@@ -343,6 +348,7 @@ export const rpcMethods = [
   'acp.session.cancel',
   'acp.session.set_mode',
   'plugin.route.call',
+  PLUGIN_GRIND_RPC_METHOD,
 ] as const
 
 export const remoteEvents = [
@@ -1021,6 +1027,7 @@ export interface RemoteHistoryConfigureParams {
 export interface HarnessTransportDescription {
   capabilities: string[]
   workspaceTypes?: RemoteWorkspaceTypeDescription[]
+  pluginAccess?: RemotePluginAccessSummary
   sameLinkIpv6Endpoints?: string[]
   sameLinkIpv6PairProbe?: true
 }
@@ -1374,6 +1381,7 @@ export const harnessTransportDescriptionSchema = z.object({
   workspaceTypes: z.array(z.unknown()).max(MAX_WORKSPACE_TYPE_ENTRIES).pipe(
     z.array(remoteWorkspaceTypeDescriptionSchema),
   ).optional(),
+  pluginAccess: remotePluginAccessSchema.optional(),
 })
 
 export function parseRemoteWorkspaceTypes(value: unknown): RemoteWorkspaceTypeDescription[] {
@@ -1812,6 +1820,7 @@ function cryptoRandomId(): string {
 export * from './dsh-web.js'
 export * from './workspace-git.js'
 export * from './model-share.js'
+export * from './plugin-access.js'
 export * from './base64.js'
 export * from './base64url.js'
 export * from './ice-servers.js'

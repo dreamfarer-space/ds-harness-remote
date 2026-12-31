@@ -8,14 +8,17 @@ import {
   DSH_WEB_SERVICE_CAPABILITY,
   LAN_UPLOAD_CAPABILITY,
   LARGE_SECURE_MESSAGES_CAPABILITY,
+  PLUGIN_GRIND_CAPABILITY,
   REMOTE_COMPACTION_CAPABILITY,
   WORKSPACE_DOWNLOAD_CAPABILITY,
   WORKSPACE_OFFICE_DOWNLOAD_CAPABILITY,
   WORKSPACE_DOWNLOAD_LARGE_CHUNK_CAPABILITY,
   WORKSPACE_GIT_CAPABILITY,
   WORKSPACE_GIT_TURN_CAPABILITY,
+  parseRemotePluginAccess,
   parseRemoteWorkspaceTypes,
   sameLinkIpv6PairSchema,
+  type RemotePluginAccessSummary,
   type RemoteWorkspaceTypeDescription,
 } from '@ds-harness-remote/protocol'
 import { z } from 'zod'
@@ -79,6 +82,7 @@ function collectPeerFeatureCapabilities(deps: NormalizedRpcRouterDeps): string[]
   if (deps.attention !== undefined) extras.push(ATTENTION_INBOX_CAPABILITY)
   // Clients gate the whole feature on this flag. Only advertise lending when this Host can serve it.
   if (deps.modelShare !== undefined) extras.push(MODEL_SHARE_CAPABILITY)
+  if (deps.grindRoute !== undefined) extras.push(PLUGIN_GRIND_CAPABILITY)
   return extras
 }
 
@@ -90,6 +94,17 @@ function resolveWorkspaceTypes(
     return parseRemoteWorkspaceTypes(provider())
   } catch {
     return []
+  }
+}
+
+async function resolvePluginAccess(
+  provider: NormalizedRpcRouterDeps['pluginAccess'],
+): Promise<RemotePluginAccessSummary | undefined> {
+  if (provider === undefined) return undefined
+  try {
+    return parseRemotePluginAccess(await provider())
+  } catch {
+    return undefined
   }
 }
 
@@ -115,6 +130,7 @@ export async function describeTransport(deps: NormalizedRpcRouterDeps, params: u
     ]),
   ]
   const workspaceTypes = resolveWorkspaceTypes(deps.workspaceTypes)
+  const pluginAccess = await resolvePluginAccess(deps.pluginAccess)
   const sameLinkIpv6Endpoints = await probeSameLinkIpv6Endpoints(deps, sameLinkIpv6Pair)
   const dshWebLanReady = capabilities.includes(DSH_WEB_LAN_CAPABILITY) ? await deps.lanWeb?.onLan() === true : undefined
 
@@ -124,5 +140,6 @@ export async function describeTransport(deps: NormalizedRpcRouterDeps, params: u
     ...(sameLinkIpv6Endpoints.length > 0 ? { sameLinkIpv6Endpoints } : {}),
     ...(dshWebLanReady === undefined ? {} : { dshWebLanReady }),
     ...(workspaceTypes === undefined ? {} : { workspaceTypes }),
+    ...(pluginAccess === undefined ? {} : { pluginAccess }),
   }
 }

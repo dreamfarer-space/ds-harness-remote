@@ -25,7 +25,7 @@ import {
 import { basename, dirname } from 'node:path'
 import { HostLogStore, resolveHostLogPath } from './host-log-store.js'
 import { SafeLogger, type LogLevel } from './logging.js'
-import { safeStartupError } from './safe-error.js'
+import { RpcError, safeStartupError } from './safe-error.js'
 import { HostPluginRuntime } from './service.js'
 import { bindHarnessTaskEvents } from './attention-tracker.js'
 // Cross-device model sharing: the lending side plus the borrow coordinator.
@@ -44,6 +44,15 @@ import type { LocalTypertGateway, TypertGatewayLike } from './typert-gateway-con
 import { subprocessTerminalSpawner, type HostSubprocessLike } from './codex-workspace-bridge.js'
 import { TypertGatewaySwitch } from './typert-gateway-switch.js'
 import { createPluginRouteDispatcher, type PluginRouteConnectionLike } from './plugin-route-dispatcher.js'
+import {
+  createGrindHttpDispatcher,
+  isGrindPrefixOwner,
+  observeWebRoutes,
+  resolveHostPluginAccess,
+  type ObservableWebServerLike,
+  type PluginHttpContextLike,
+} from './plugin-http.js'
+import { GrindRouteBridge } from './grind-route-bridge.js'
 import { installRemoteDiscoveryTools } from './remote-tools.js'
 import { runHmrSafe, type HmrContextLike } from './hmr-safe-settings.js'
 import { PluginUpdateChecker } from './update-check.js'
@@ -303,6 +312,8 @@ async function activate(
     return
   }
 
+  // Capture real Cordis fiber ownership of `webServer` prefix routes for fail-closed Grind forwarding.
+  const webRouteObserver = observeWebRoutes(ctx as unknown as PluginHttpContextLike, rootContext(ctx) as unknown as PluginHttpContextLike | undefined)
   // Startup and daily npm dist-tags lookup backing the client update notice.
   // Lives for the whole activation so Server switches keep its snapshot.
   const updateChecker = new PluginUpdateChecker(logger)
@@ -528,6 +539,37 @@ async function activate(
             return undefined
           }
         },
+        isGrindEnabled => {
+          const verifyOwnership = (path: string) => webRouteObserver.verifyPrefixOwner(path, isGrindPrefixOwner)
+          const grindDispatcher = createGrindHttpDispatcher({
+            readWebServer: () => (safeGetService(ctx, 'webServer') ?? safeGetService(rootContext(ctx), 'webServer')) as ObservableWebServerLike | undefined,
+            readConnection: () => (safeGetService(ctx, 'connection') ?? safeGetService(rootContext(ctx), 'connection')) as PluginRouteConnectionLike | undefined,
+            ctx: ctx as unknown as PluginHttpContextLike,
+            rootCtx: rootContext(ctx) as unknown as PluginHttpContextLike | undefined,
+            assertAuthorized: path => {
+              if (!isGrindEnabled()) {
+                throw new RpcError('PERMISSION_DENIED', 'Remote access to Grind is disabled on this Host.')
+              }
+              if (!verifyOwnership(path)) {
+                throw new RpcError('PERMISSION_DENIED', 'The Grind route is not owned by dsh-grind on this Host.')
+              }
+            },
+            logger,
+          })
+          return new GrindRouteBridge({
+            dispatch: grindDispatcher,
+            isGrindEnabled,
+            verifyPrefixOwnership: verifyOwnership,
+            logger,
+          })
+        },
+        isGrindEnabled => resolveHostPluginAccess({
+          ctx: ctx as unknown as PluginHttpContextLike,
+          rootCtx: rootContext(ctx) as unknown as PluginHttpContextLike | undefined,
+          webPrefixOwners: webRouteObserver.webPrefixOwners,
+          isPluginRouteAvailable: () => Boolean(safeGetService(ctx, 'connection') ?? safeGetService(rootContext(ctx), 'connection')),
+          isGrindRemoteEnabled: isGrindEnabled,
+        }),
       )
 
       let nextClientRuntime: ClientModeRuntime | undefined
@@ -769,6 +811,7 @@ async function activate(
       closed = true
       clientActive = false
       disposeTaskEvents?.()
+      webRouteObserver.dispose()
       updateChecker.stop()
       try { borrowCoordinator?.close() } catch { /* best-effort */ }
       borrowCoordinator = undefined
