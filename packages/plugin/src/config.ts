@@ -3,14 +3,23 @@ import type { Volatile, VolatileSnapshot } from '@deepseek-ai/cordis'
 import s from '@deepseek-ai/schemastery'
 import { z } from 'zod'
 import { DEFAULT_SIDEBAR_ENTRY, type SidebarEntryStyle } from './sidebar-entry.js'
+import { storedRemoteRpcPlugins, type RemoteRpcPlugin } from './remote-rpc-plugins.js'
+import { MAX_ADDITIONAL_REMOTE_RPC_ENDPOINTS, normalizeRemoteRpcAllowlist, storedRemoteRpcAllowlist } from './remote-rpc-allowlist.js'
 
 export const DEFAULT_REMOTE_SERVER_URL = 'https://dsh.r2049.cn'
 export const DEFAULT_DETACHED_APPROVAL_GRACE_SEC = 300
 export const MAX_DETACHED_APPROVAL_GRACE_SEC = 600
+export const DEFAULT_STARTUP_CONNECT_DELAY_MS = 3_000
+export const MAX_STARTUP_CONNECT_DELAY_MS = 60_000
 
 export function clampDetachedApprovalGraceSec(value: number | undefined): number {
   if (value === undefined || !Number.isFinite(value)) return DEFAULT_DETACHED_APPROVAL_GRACE_SEC
   return Math.min(MAX_DETACHED_APPROVAL_GRACE_SEC, Math.max(0, Math.floor(value)))
+}
+
+export function clampStartupConnectDelayMs(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value)) return DEFAULT_STARTUP_CONNECT_DELAY_MS
+  return Math.min(MAX_STARTUP_CONNECT_DELAY_MS, Math.max(0, Math.floor(value)))
 }
 
 export interface Config {
@@ -19,6 +28,13 @@ export interface Config {
   serverUrl?: string
   /** Additional hosts or CIDR ranges that may use HTTP for a self-hosted Server. */
   httpServerAllowlist?: string[]
+  /** Host-local additional Harness unary RPC endpoints exposed to Remote peers (exact `<namespace>/<method>`). */
+  remoteRpcAllowlist?: string[]
+  remoteRpcPluginGrants?: RemoteRpcPlugin[]
+  /** Built-in DS Bot operations are available unless the Host explicitly opts out. */
+  dsBotEnabled?: boolean
+  /** The fixed Agent Share sshDevice stream is available unless the Host opts out. */
+  agentShareEnabled?: boolean
   deviceName?: string
   terminal?: { enabled?: boolean }
   hive?: { enabled?: boolean }
@@ -35,6 +51,13 @@ export interface Config {
    * before automatically declining them. 0 disables detached approval hold; clamped to 0..600.
    */
   detachedApprovalGraceSec?: number
+  /**
+   * Milliseconds to delay the initial Host Server control connection on cold
+   * startup so activation does not contend with the desktop boot window.
+   * Manual reconnect and interactive authorization cancel the delay immediately.
+   * 0 disables startup delay; clamped to 0..60_000.
+   */
+  startupConnectDelayMs?: number
   /**
    * When a known peer device presents a NEW identity key after re-authorizing with the
    * same account membership (e.g. the peer reinstalled the Harness), rotate the pinned
@@ -98,9 +121,14 @@ export interface ResolvedConfig {
   role: 'host' | 'client' | 'both'
   serverUrl?: string
   httpServerAllowlist: string[]
+  remoteRpcAllowlist: string[]
+  remoteRpcPluginGrants?: RemoteRpcPlugin[]
+  dsBotEnabled?: boolean
+  agentShareEnabled?: boolean
   deviceName: string
   forceRelay: boolean
   detachedApprovalGraceSec?: number
+  startupConnectDelayMs?: number
   rotatePinnedPeerKey: boolean
   logLevel: 'debug' | 'info' | 'warn' | 'error'
   reconnect: {
@@ -143,6 +171,10 @@ export const entryConfigSchema: s<Config> = s.object({
   role: s.union(['host', 'client', 'both'] as const),
   serverUrl: s.string(),
   httpServerAllowlist: s.array(s.string()),
+  remoteRpcPluginGrants: s.transform(s.any(), storedRemoteRpcPlugins, true),
+  dsBotEnabled: s.boolean(),
+  agentShareEnabled: s.boolean(),
+  remoteRpcAllowlist: s.transform(s.any(), storedRemoteRpcAllowlist, true),
   deviceName: s.string(),
   terminal: s.object({ enabled: s.boolean() }),
   hive: s.object({ enabled: s.boolean() }),
@@ -153,6 +185,7 @@ export const entryConfigSchema: s<Config> = s.object({
   loopback: s.object({ ports: s.array(s.number()) }),
   forceRelay: s.boolean(),
   detachedApprovalGraceSec: s.number(),
+  startupConnectDelayMs: s.number(),
   rotatePinnedPeerKey: s.boolean(),
   logLevel: s.union(['debug', 'info', 'warn', 'error'] as const),
   reconnect: s.union([
@@ -206,6 +239,10 @@ const configSchema = z.object({
   role: z.enum(['host', 'client', 'both']).optional(),
   serverUrl: z.string().url().optional(),
   httpServerAllowlist: z.array(z.string().trim().min(1).max(128)).max(64).optional(),
+  remoteRpcPluginGrants: z.unknown().transform(storedRemoteRpcPlugins).optional(),
+  dsBotEnabled: z.boolean().optional(),
+  agentShareEnabled: z.boolean().optional(),
+  remoteRpcAllowlist: z.array(z.string().trim().min(1).max(128)).max(64).optional(),
   deviceName: z.string().trim().min(1).max(80).optional(),
   terminal: z.object({ enabled: z.boolean().optional() }).strict().optional(),
   hive: z.object({ enabled: z.boolean().optional() }).strict().optional(),
@@ -216,6 +253,7 @@ const configSchema = z.object({
   loopback: z.object({ ports: z.array(z.number().int().min(1024).max(65535)).max(16).optional() }).strict().optional(),
   forceRelay: z.boolean().optional(),
   detachedApprovalGraceSec: z.number().finite().optional(),
+  startupConnectDelayMs: z.number().finite().optional(),
   rotatePinnedPeerKey: z.boolean().optional(),
   logLevel: z.enum(['debug', 'info', 'warn', 'error']).optional(),
   reconnect: reconnectSchema.optional(),
@@ -249,6 +287,11 @@ export function resolveConfig(input: ConfigInput = {}, env: NodeJS.ProcessEnv = 
   const httpServerAllowlist = normalizeHttpServerAllowlist(
     parsed.httpServerAllowlist ?? parseHttpServerAllowlistEnv(env.DSH_REMOTE_HTTP_SERVER_ALLOWLIST),
   )
+  const remoteRpcAllowlist = normalizeRemoteRpcAllowlist(parsed.remoteRpcAllowlist)
+  const grants = parsed.remoteRpcPluginGrants ?? []
+  const granted = grants.flatMap(grant => grant.endpoints)
+  const remoteRpcPluginGrants = granted.length + remoteRpcAllowlist.length <= MAX_ADDITIONAL_REMOTE_RPC_ENDPOINTS
+    && granted.every(endpoint => !remoteRpcAllowlist.includes(endpoint)) ? grants : []
   const serverUrl = configuredServerUrl === undefined ? undefined : normalizeServerUrl(configuredServerUrl, httpServerAllowlist)
   const initialDelayMs = reconnect.initialDelayMs ?? 4_000
   const maxDelayMs = reconnect.maxDelayMs ?? 30_000
@@ -260,6 +303,10 @@ export function resolveConfig(input: ConfigInput = {}, env: NodeJS.ProcessEnv = 
     role: parsed.role ?? 'host',
     ...(serverUrl === undefined ? {} : { serverUrl }),
     httpServerAllowlist,
+    remoteRpcAllowlist,
+    remoteRpcPluginGrants,
+    dsBotEnabled: parsed.dsBotEnabled ?? true,
+    agentShareEnabled: parsed.agentShareEnabled ?? true,
     deviceName: parsed.deviceName ?? env.DSH_REMOTE_DEVICE_NAME ?? hostname(),
     hostControl: { enabled: parsed.hostControl?.enabled ?? true },
     terminal: { enabled: parsed.terminal?.enabled ?? (env.DSH_REMOTE_TERMINAL_ENABLED === undefined || env.DSH_REMOTE_TERMINAL_ENABLED === 'true') },
@@ -270,6 +317,7 @@ export function resolveConfig(input: ConfigInput = {}, env: NodeJS.ProcessEnv = 
     loopback: { ports: [...new Set(parsed.loopback?.ports ?? [])] },
     forceRelay: parsed.forceRelay ?? false,
     detachedApprovalGraceSec: clampDetachedApprovalGraceSec(parsed.detachedApprovalGraceSec),
+    startupConnectDelayMs: clampStartupConnectDelayMs(parsed.startupConnectDelayMs),
     rotatePinnedPeerKey: parsed.rotatePinnedPeerKey ?? false,
     logLevel: parsed.logLevel ?? 'info',
     reconnect: {

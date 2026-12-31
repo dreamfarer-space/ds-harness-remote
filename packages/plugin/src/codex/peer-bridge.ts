@@ -1,4 +1,5 @@
 import { encodeImageFrameParts, imageFrameParts } from '../image-frame.js'
+import { filterHistoryTools } from '../filter-history-tools.js'
 import { compactHistory } from '../compact-history.js'
 import { previewCall } from './history-preview.js'
 import type {
@@ -58,6 +59,7 @@ const MAX_ACTIVE_TRANSFERS = MAX_ACTIVE_TRANSFERS_PER_DIRECTION
 /** Per-authenticated-connection state for the Codex Remote domain. */
 export class CodexPeerBridge {
   compactHistoryEnabled = false
+  filterHistoryTools = false
   private readonly streams = new Map<string, string>()
   private readonly openingStreams = new Map<string, OpeningStream>()
   private readonly pendingOpens = new Map<string, { threadId: string; cancelled: boolean }>()
@@ -80,11 +82,49 @@ export class CodexPeerBridge {
     return this.callDomain(input, true)
   }
 
+  // Private Host callback, never a field in a client-supplied request.
+  async startHiveTurn(params: unknown, onDispatch: () => void): Promise<unknown> {
+    this.requireOpen()
+    return this.domain.call(this.context.connectionId, { method: 'turn/start', params }, { onTurnDispatch: onDispatch })
+  }
+
+  async resumeHiveThread(threadId: string) {
+    this.requireOpen()
+    return this.domain.resumeHiveThread(this.context.connectionId, this, threadId)
+  }
+
+  async hiveRevision(threadId: string) {
+    this.requireOpen()
+    const revision = await this.domain.hiveRevision(this.context.connectionId, this, threadId)
+    this.requireOpen()
+    return revision
+  }
+
+  async probeHiveDesktop(threadId: string, cwd: string, cursor: import('./desktop-activity.js').DesktopActivity) {
+    this.requireOpen()
+    const activity = await this.domain.probeHiveDesktop(this.context.connectionId, this, threadId, cwd, cursor)
+    this.requireOpen()
+    return activity
+  }
+
+  async readHiveHistory(threadId: string, cwd?: string, limit?: number, prepareResume = false, check?: () => void) {
+    this.requireOpen()
+    const history = await this.domain.readHiveHistory(this.context.connectionId, this, threadId, cwd, limit, prepareResume, check)
+    this.requireOpen()
+    return history
+  }
+
   private async callDomain(input: unknown, logFailure: boolean): Promise<unknown> {
     this.requireOpen()
     try {
-      const result = await previewCall(this, input, value => this.domain.call(this.context.connectionId, value))
-      return this.compactHistoryEnabled && safeMethod(input) === 'dsh/sessionHistory' ? compactHistory(result) : result
+      const history = this.compactHistoryEnabled && safeMethod(input) === 'dsh/sessionHistory'
+      const filter = history && this.filterHistoryTools
+      const result = await previewCall(this, input, async value => {
+        const page = await this.domain.call(this.context.connectionId, value)
+        // Inspect the original result before the preview replaces it with a detail handle.
+        return filter ? filterHistoryTools(page) : page
+      })
+      return history ? compactHistory(result) : result
     } catch (error) {
       if (logFailure) {
         this.logger?.warn('Codex call failed', {

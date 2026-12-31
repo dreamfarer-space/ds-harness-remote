@@ -9,6 +9,7 @@ import {
 } from './remote-gateway.js'
 import type { RemoteClientCore } from './index.js'
 import {
+  compactPageBoundary,
   REMOTE_COMPACTION_CAPABILITY,
   REMOTE_SESSION_LIST_ARCHIVE_FILTER_CAPABILITY,
   type SessionListArchivedFilter,
@@ -310,6 +311,7 @@ export interface HarnessHistoryEntry {
 }
 
 export interface HarnessSessionHistoryPage {
+  compactOldestSeq?: number
   events: HarnessHistoryEntry[]
   hasMore: boolean
   throughSeq?: number
@@ -322,6 +324,8 @@ interface PendingRemoteEvent {
   eventId: string
   sessionId: string
   frame: HarnessClientFrame
+  timeout?: StreamHandle & { id: string; holding?: boolean }
+  answering?: boolean
 }
 
 type StreamHandle = {
@@ -336,6 +340,7 @@ interface AssistantStreamState {
   turn: number
   step: number
   nextIndex: number
+  gap?: { through: number }
 }
 
 type SessionFollowHandle = StreamHandle & {
@@ -376,9 +381,15 @@ export class HarnessAlphaClient {
     startedAt: number
     promise: Promise<HarnessRemoteSession[]>
   }>()
+  private refreshAfterEventsRestart = false
   private eventClientId?: string
   private eventHostHome?: string
   private hasLoadedSessionList = false
+  /** Local notification. The follow guard is for matching the active view only. */
+  onStreamEnd?: (stream: 'events' | 'control' | 'follow', outcome: 'completed' | 'failed', code?: string,
+    context?: { matchesFollow?: (sessionId: string) => boolean; retryable?: boolean }) => void
+  /** A live follow can still deliver its durable result while a snapshot repair is pending. */
+  onAssistantGap?: (sessionId: string, matches: (id: string) => boolean) => void
 
   constructor(
     core: RemoteClientCore,
@@ -392,13 +403,13 @@ export class HarnessAlphaClient {
     this.questions = new HarnessQuestions(this.gateway, (id, outcome) => this.respondEvent(id, outcome), frame => this.emitFrame(frame))
   }
 
-  start(): void {
-    if (this.events === undefined) {
+  start(only?: 'events' | 'control'): void {
+    if (only !== 'control' && this.events === undefined) {
       const handle = { controller: new AbortController() }
       this.events = handle
       void this.pumpEvents(handle).catch(error => this.emitStreamFailure(handle, this.events, error))
     }
-    if (this.control === undefined) {
+    if (only !== 'events' && this.control === undefined) {
       const handle = { controller: new AbortController() }
       this.control = handle
       void this.pumpControl(handle).catch(error => this.emitStreamFailure(handle, this.control, error))
@@ -408,6 +419,7 @@ export class HarnessAlphaClient {
   async close(notifyRemote = true): Promise<void> {
     this.invalidateSessionListInFlight()
     ++this.followGeneration
+    this.followCursors.clear()
     this.questions.close(notifyRemote)
     const follow = this.sessionFollow
     const events = this.events
@@ -415,12 +427,14 @@ export class HarnessAlphaClient {
     this.sessionFollow = undefined
     this.events = undefined
     this.control = undefined
+    const pending = [...this.pendingEvents.values()]
+    this.pendingEvents.clear()
     await Promise.all([
+      ...pending.map(event => this.closeHandle(event.timeout, notifyRemote)),
       this.closeHandle(follow, notifyRemote),
       this.closeHandle(events, notifyRemote),
       this.closeHandle(control, notifyRemote),
     ])
-    this.pendingEvents.clear()
     this.sessionsCache.clear()
     this.latestAppliedSessionListSeqByFilter.clear()
     this.hasLoadedSessionList = false
@@ -919,7 +933,7 @@ export class HarnessAlphaClient {
   async sessionHistory(sessionId: string, beforeSeq?: number, maxMessages = 60, parentSessionId?: string): Promise<HarnessSessionHistoryPage> {
     if (beforeSeq !== undefined) {
       const throughSeq = this.followCursors.get(sessionId) ?? beforeSeq
-      const page = await this.callValue<{ records: unknown[]; hasMore: boolean }>('session/page', {
+      const page = await this.callValue<{ records: unknown[]; hasMore: boolean; compactOldestSeq?: number }>('session/page', {
         request: {
           address: this.sessionAddress(sessionId, parentSessionId),
           throughSeq,
@@ -927,8 +941,10 @@ export class HarnessAlphaClient {
           maxMessages,
         },
       })
+      const events = historyEntriesFromRecords(Array.isArray(page.records) ? page.records : [])
       return {
-        events: historyEntriesFromRecords(Array.isArray(page.records) ? page.records : []),
+        events,
+        ...compactPageBoundary(page.compactOldestSeq, beforeSeq, events),
         hasMore: page.hasMore === true,
         throughSeq,
       }
@@ -973,10 +989,18 @@ export class HarnessAlphaClient {
     }
     const snapshot = first.value
     const cursor = typeof snapshot.cursor === 'number' ? snapshot.cursor : undefined
+    const events = historyEntriesFromRecords(Array.isArray(snapshot.records) ? snapshot.records : [])
+    let boundary: ReturnType<typeof compactPageBoundary>
+    try {
+      boundary = compactPageBoundary(snapshot.compactOldestSeq, undefined, events)
+    } catch {
+      await this.closeSessionFollow()
+      throw new RemoteGatewayError('INVALID_MESSAGE', 'The Host returned an invalid history boundary.')
+    }
     if (cursor !== undefined) this.followCursors.set(sessionId, cursor)
+    else this.followCursors.delete(sessionId)
     handle.durableCursor = cursor ?? -1
     handle.transientInGap = 0
-    const events = historyEntriesFromRecords(Array.isArray(snapshot.records) ? snapshot.records : [])
     if (this.host.sessionFormat === 3) {
       handle.assistant = assistantStreamBaseline(snapshot.assistantStream)
       if (handle.assistant !== undefined && handle.assistant.nextIndex >= 0
@@ -1002,6 +1026,7 @@ export class HarnessAlphaClient {
     void this.pumpSessionFollow(handle, iterator).catch(error => this.emitStreamFailure(handle, this.sessionFollow, error))
     return {
       events,
+      ...boundary,
       hasMore: snapshot.hasMore === true,
       ...(cursor === undefined ? {} : { throughSeq: cursor }),
     }
@@ -1332,7 +1357,18 @@ export class HarnessAlphaClient {
 
   async respondApproval(frameRpcId: string, sessionId: string, approvalId: string, outcome: 'allowed-once' | 'rejected'): Promise<void> {
     const eventId = this.pendingEvents.has(frameRpcId) ? frameRpcId : approvalId
-    await this.respondEvent(eventId, { kind: 'result', value: outcome })
+    const pending = this.pendingEvents.get(eventId)
+    if (pending?.event !== 'approval/request' || pending.sessionId !== sessionId || pending.answering) {
+      throw new RemoteGatewayError('PERMISSION_NOT_PENDING', 'That approval is no longer pending.')
+    }
+    pending.answering = true
+    try {
+      await this.respondEvent(eventId, { kind: 'result', value: outcome })
+    } catch (error) {
+      if (this.pendingEvents.get(eventId) === pending) this.cancelRemoteEvent(eventId)
+      throw error
+    }
+    if (this.pendingEvents.get(eventId) !== pending) return
     this.pendingEvents.delete(eventId)
     this.emitFrame({
       rpcId: '',
@@ -1342,8 +1378,21 @@ export class HarnessAlphaClient {
 
   async respondQuestion(frameRpcId: string, sessionId: string, answer: HarnessQuestionAnswer): Promise<void> {
     if (await this.questions.answer(frameRpcId, sessionId, answer)) return
-    await this.respondEvent(frameRpcId, { kind: 'result', value: answer })
+    const pending = this.pendingEvents.get(frameRpcId)
+    if (pending?.event !== 'user-questions/request' || pending.sessionId !== sessionId || pending.answering) {
+      throw new RemoteGatewayError('PERMISSION_NOT_PENDING', 'That question is no longer pending.')
+    }
+    pending.answering = true
+    try {
+      await this.respondEvent(frameRpcId, { kind: 'result', value: answer })
+    } catch (error) {
+      // A lost response cannot establish whether the Host accepted the answer.
+      if (this.pendingEvents.get(frameRpcId) === pending) this.cancelRemoteEvent(frameRpcId)
+      throw error
+    }
+    if (this.pendingEvents.get(frameRpcId) !== pending) return
     this.pendingEvents.delete(frameRpcId)
+    void this.closeHandle(pending.timeout, true)
     this.emitFrame({
       rpcId: '',
       payload: { type: 'question/resolved', sessionId, questionRpcId: frameRpcId, outcome: 'answered' },
@@ -1395,12 +1444,13 @@ export class HarnessAlphaClient {
         if (this.events === handle) {
           this.events = undefined
           if (!handle.controller.signal.aborted) {
+            this.reportStreamEnd('events', 'completed')
             this.emitFrame({ rpcId: '', payload: { type: 'stream/closed', reason: 'completed' } })
           }
         }
         return
       }
-      this.routeEventFrame(next.value)
+      if (this.events === handle && !handle.controller.signal.aborted) this.routeEventFrame(next.value)
     }
   }
 
@@ -1415,12 +1465,13 @@ export class HarnessAlphaClient {
         if (this.control === handle) {
           this.control = undefined
           if (!handle.controller.signal.aborted) {
+            this.reportStreamEnd('control', 'completed')
             this.emitFrame({ rpcId: '', payload: { type: 'stream/closed', reason: 'completed' } })
           }
         }
         return
       }
-      this.routeControlFrame(next.value)
+      if (this.control === handle && !handle.controller.signal.aborted) this.routeControlFrame(next.value)
     }
   }
 
@@ -1428,11 +1479,18 @@ export class HarnessAlphaClient {
     handle: SessionFollowHandle,
     iterator: AsyncIterator<unknown>,
   ): Promise<void> {
+    // This follow owns its own cut. A re-open after rollback can have a lower
+    // cursor; a replay from within the snapshot must not restore removed rows.
+    const snapshotCursor = handle.durableCursor
     while (this.sessionFollow === handle) {
       const next = await iterator.next()
       if (this.sessionFollow !== handle || handle.controller.signal.aborted) return
-      if (next.done) return
-      for (const entry of this.entriesFromSessionFollow(handle, next.value)) {
+      if (next.done) {
+        this.sessionFollow = undefined
+        this.reportStreamEnd('follow', 'completed', undefined, handle)
+        return
+      }
+      for (const entry of this.entriesFromSessionFollow(handle, next.value, snapshotCursor)) {
         this.emitFrame({
           rpcId: '',
           payload: {
@@ -1446,10 +1504,15 @@ export class HarnessAlphaClient {
     }
   }
 
-  private entriesFromSessionFollow(handle: SessionFollowHandle, value: unknown): HarnessHistoryEntry[] {
+  private entriesFromSessionFollow(handle: SessionFollowHandle, value: unknown, snapshotCursor: number): HarnessHistoryEntry[] {
     if (this.host.sessionFormat !== 3 || !isRecord(value) || value.type !== 'assistant-stream') {
-      const entries = entriesFromFollowValue(value)
+      const entries = entriesFromFollowValue(value).filter(entry => entry.event.seq > snapshotCursor)
       for (const entry of entries) {
+        const attempt = handle.assistant
+        if (attempt && entry.event.type === 'assistant/message'
+          && entry.event.data.turn === attempt.turn && entry.event.data.step === attempt.step) {
+          handle.assistant = undefined
+        }
         handle.durableCursor = Math.max(handle.durableCursor, entry.event.seq)
         handle.transientInGap = 0
       }
@@ -1481,10 +1544,24 @@ export class HarnessAlphaClient {
     }
     if (frame.type !== 'chunk' || attempt === undefined
       || frame.attemptId !== attempt.attemptId
-      || frame.index !== attempt.nextIndex
+      || typeof frame.index !== 'number' || !Number.isSafeInteger(frame.index) || frame.index < attempt.nextIndex
       || typeof frame.time !== 'number'
       || !isRecord(frame.chunk)) return []
+    if (frame.index > attempt.nextIndex) {
+      // A skipped delta cannot be appended out of order. Coalesce the entire
+      // missing range until it is covered by a snapshot or contiguous frames.
+      if (attempt.gap) {
+        attempt.gap.through = Math.max(attempt.gap.through, frame.index)
+        return []
+      }
+      const gap = { through: frame.index }
+      attempt.gap = gap
+      this.onAssistantGap?.(handle.sessionId, id => this.sessionFollow === handle
+        && id === handle.sessionId && handle.assistant === attempt && attempt.gap === gap)
+      return []
+    }
     attempt.nextIndex += 1
+    if (attempt.gap && attempt.nextIndex > attempt.gap.through) attempt.gap = undefined
     handle.transientInGap += 1
     return [{
       event: {
@@ -1502,6 +1579,11 @@ export class HarnessAlphaClient {
       this.eventClientId = typeof value.clientId === 'string' ? value.clientId : undefined
       const host = isRecord(value.host) ? value.host : undefined
       this.eventHostHome = typeof host?.home === 'string' ? host.home : undefined
+      if (this.refreshAfterEventsRestart) {
+        this.refreshAfterEventsRestart = false
+        this.invalidateSessionListInFlight()
+        this.emitCatalogChanged('events-restarted')
+      }
       return
     }
     if (value.type === 'emit' && typeof value.event === 'string' && Array.isArray(value.args)) {
@@ -1602,9 +1684,64 @@ export class HarnessAlphaClient {
           questions: Array.isArray(request.questions) ? request.questions : [],
         },
       }
-      this.pendingEvents.set(eventId, { event, eventId, sessionId, frame })
+      const pending: PendingRemoteEvent = { event, eventId, sessionId, frame }
+      const id = isRecord(request.timeout) ? request.timeout.id : undefined
+      if (typeof id === 'string' && id.length > 0) {
+        pending.timeout = { id, controller: new AbortController() }
+        frame.payload.questionState = 'open'
+      }
+      void this.closeHandle(this.pendingEvents.get(eventId)?.timeout, true)
+      this.pendingEvents.set(eventId, pending)
       this.emitFrame(frame)
+      // A legacy bridge can reject observation. The original event still owns the reply.
+      if (pending.timeout) void this.watchQuestionTimeout(pending, pending.timeout).catch(() => undefined)
     }
+  }
+
+  private async watchQuestionTimeout(pending: PendingRemoteEvent, timeout: NonNullable<PendingRemoteEvent['timeout']>): Promise<void> {
+    const stream = await this.gateway.open('userQuestions/watchTimeout', {
+      args: { agentId: pending.sessionId, id: timeout.id },
+    }, timeout.controller.signal)
+    if (timeout.controller.signal.aborted) { await stream.close(false); return }
+    timeout.stream = stream
+    for await (const value of stream) {
+      if (this.pendingEvents.get(pending.eventId) !== pending || pending.timeout !== timeout) return
+      if (!isRecord(value)) continue
+      if (value.held === true) {
+        this.clearQuestionTimeout(pending)
+        return
+      }
+      const ms = value.remainingMs
+      if (typeof ms !== 'number' || !Number.isSafeInteger(ms) || ms < 0 || ms > 2_147_483_647) continue
+      pending.frame = { ...pending.frame, payload: { ...pending.frame.payload, deadline: Date.now() + ms } }
+      this.emitFrame(pending.frame)
+    }
+  }
+
+  /** Only a user gesture can stop a blocking deadline. Observation never claims the answer. */
+  async holdQuestionTimeout(eventId: string, sessionId: string): Promise<void> {
+    const pending = this.pendingEvents.get(eventId)
+    const timeout = pending?.timeout
+    if (!pending || pending.sessionId !== sessionId || pending.answering || !timeout || timeout.holding) return
+    timeout.holding = true
+    try {
+      const held = await this.gateway.call<boolean>('userQuestions/holdTimeout', {
+        args: { agentId: sessionId, id: timeout.id },
+      }, timeout.controller.signal)
+      if (held === true && this.pendingEvents.get(eventId) === pending && pending.timeout === timeout) {
+        this.clearQuestionTimeout(pending)
+      }
+    } finally {
+      timeout.holding = false
+    }
+  }
+
+  private clearQuestionTimeout(pending: PendingRemoteEvent): void {
+    void this.closeHandle(pending.timeout, true)
+    pending.timeout = undefined
+    const { deadline: _deadline, ...payload } = pending.frame.payload
+    pending.frame = { ...pending.frame, payload }
+    this.emitFrame(pending.frame)
   }
 
   private republishPendingSessionInteractions(sessionId: string, hasUserQuestionsProjection: boolean): void {
@@ -1619,6 +1756,7 @@ export class HarnessAlphaClient {
     const pending = this.pendingEvents.get(eventId)
     if (pending === undefined) return
     this.pendingEvents.delete(eventId)
+    void this.closeHandle(pending.timeout, true)
     if (pending.event === 'approval/request') {
       this.emitFrame({
         rpcId: '',
@@ -1729,12 +1867,38 @@ export class HarnessAlphaClient {
     })
   }
 
+  private reportStreamEnd(stream: 'events' | 'control' | 'follow', outcome: 'completed' | 'failed', code?: string,
+    handle?: SessionFollowHandle, retryable?: boolean): void {
+    if (stream === 'events') {
+      // A replacement subscription has a new clientId. Never submit an old
+      // approval or question against that new event client.
+      this.eventClientId = undefined
+      for (const id of this.pendingEvents.keys()) this.cancelRemoteEvent(id)
+      this.questions.detachEvents()
+      this.refreshAfterEventsRestart = true
+      this.invalidateSessionListInFlight()
+    }
+    try {
+      if (handle || retryable !== undefined) {
+        const generation = this.followGeneration
+        this.onStreamEnd?.(stream, outcome, code, {
+          retryable,
+          matchesFollow: handle && (id => generation === this.followGeneration && id === handle.sessionId),
+        })
+      } else this.onStreamEnd?.(stream, outcome, code)
+    } catch { /* A local observer must not prevent stream/closed delivery. */ }
+  }
+
   private emitStreamFailure(handle: StreamHandle, active: StreamHandle | undefined, error: unknown): void {
+    const stream = this.events === handle ? 'events' : this.control === handle ? 'control' : 'follow'
     if (this.events === handle) this.events = undefined
     if (this.control === handle) this.control = undefined
     if (this.sessionFollow === handle) this.sessionFollow = undefined
     if (active !== handle || handle.controller.signal.aborted) return
     const failure = this.gateway.failure(error)
+    const retryable = error instanceof Error && 'retryable' in error && typeof error.retryable === 'boolean'
+      ? error.retryable : undefined
+    this.reportStreamEnd(stream, 'failed', failure.code, stream === 'follow' ? handle as SessionFollowHandle : undefined, retryable)
     this.emitFrame({ rpcId: '', payload: { type: 'stream/closed', reason: 'failed', error: failure } })
   }
 

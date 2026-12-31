@@ -46,6 +46,8 @@ function confirmShareForCreatedSession() {
 }
 
 export const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
+  visible,
+  animateVisible = visible,
   inline,
   hasBottomInset,
   errorBannerVisible,
@@ -139,14 +141,19 @@ export const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
   }, [store.deviceId, store.selected?.backend])
 
   useEffect(() => {
-    if (store.connected) void dispatchSessionCatalogCommand({ type: 'refresh-catalog', backend })
-  }, [backend, store.connected, store.deviceId])
+    if (!store.connected) return
+    if (store.agentsOnly && backend === 'harness') {
+      if (store.backends[0]) setBackend(store.backends[0])
+      return
+    }
+    void dispatchSessionCatalogCommand({ type: 'refresh-catalog', backend })
+  }, [backend, store.connected, store.deviceId, store.agentsOnly, store.backends[0]])
 
   useEffect(() => {
-    if (store.connected && backend === 'harness' && (prefs.filterMode === 'all' || prefs.filterMode === 'archivedOnly') && store.archivedIds.length > 0) {
+    if (store.connected && !store.agentsOnly && backend === 'harness' && (prefs.filterMode === 'all' || prefs.filterMode === 'archivedOnly') && store.archivedIds.length > 0) {
       void loadArchivedSessions?.()
     }
-  }, [store.connected, backend, prefs.filterMode, store.archivedIds, loadArchivedSessions])
+  }, [store.connected, store.agentsOnly, backend, prefs.filterMode, store.archivedIds, loadArchivedSessions])
 
   // The header toggle only browses the other roster. In single-pane phone
   // overlay mode the underlying conversation stays untouched until an item is
@@ -297,7 +304,7 @@ export const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
   const handleRefresh = useCallback(async () => {
     if (refreshing || store.busy !== undefined) return
     if (!store.connected) {
-      if (!store.devicesRefreshing) await refreshDevices()
+      if (!store.devicesRefreshing) await refreshDevices('force')
       return
     }
     setRefreshing(true)
@@ -636,6 +643,7 @@ export const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
   )
 
   const selectedSessionId = store.selected?.sessionId
+  const animateRunning = animateVisible && !reduceMotion
   const renderItem = useCallback(
     ({ item, section, index }: { item: RemoteSession; section: DrawerSection; index: number }) => {
       const activeDrag = dragState
@@ -667,6 +675,7 @@ export const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
           isFirstInCard={index === 0 && (prefs.groupBy === 'list' || (!section.title && colors.outlineWidth > 0))}
           isLastInCard={index === section.data.length - 1 && !hasFooter}
           attentionStatus={attentionStatus}
+          animateRunning={attentionStatus === 'running' && animateRunning}
           scheme={scheme}
           isPinned={isPinned}
           isArchived={isHarness && store.archivedSet.has(item.sessionId)}
@@ -690,6 +699,7 @@ export const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
     },
     [
       store.attentionStatusBySession,
+      animateRunning,
       scheme,
       selectedSessionId,
       prefs.groupBy,
@@ -772,7 +782,7 @@ export const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
                   if (store.deviceId !== undefined && store.connectionError === store.error) {
                     void store.reconnect()
                   } else {
-                    void store.refreshDevices()
+                    void store.refreshDevices('force')
                   }
                 }
               : undefined}
@@ -912,6 +922,7 @@ export const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
         workspaces={store.workspaces}
         backendWorkspaces={store.backendWorkspaces}
         pinnedSet={store.pinnedSet}
+        opencodeArchiveSupported={store.opencodeArchiveSupported}
         archivedSet={store.archivedSet}
         handoffOrigins={store.handoffOrigins}
         menuSession={overlays.menuSession}

@@ -3,16 +3,18 @@ import { runScenarios, scenarioName } from '../../../scripts/test-scenarios.mjs'
 import { NoiseIkSession, createNoisePrologue, generateKeyPair, toBase64Url } from '@ds-harness-remote/crypto'
 import { createControlFrame, createEvent, createRpcRequest, createRpcResponse, decodeMessage, encodeMessage, SecureMessageCodec, type RemoteMessage } from '@ds-harness-remote/protocol'
 import { describe, expect, it, vi } from 'vitest'
-import type { ConnectionController } from '../src/connection-controller.js'
+import { ConnectionController } from '../src/connection-controller.js'
+import type { RpcRouter } from '../src/rpc-router.js'
 import type { ResolvedConfig } from '../src/config.js'
 import type { HostIdentity, IdentityStore, TrustedPeer } from '../src/identity-store.js'
-import type { SafeLogger } from '../src/logging.js'
+import { SafeLogger } from '../src/logging.js'
 import { ServerApiError, HostServerApi } from '../src/server-api.js'
 import { HostServerConnection, resolveWebRtcNegotiateTimeoutMs, ServerNoiseChannel } from '../src/server-connection.js'
 import { filterSessionListProjections } from '../src/session-list-cache.js'
 import type { AuthenticatedPeerChannel } from '../src/types.js'
 import { PLUGIN_VERSION } from '../src/version.js'
 import { ServerCredentialStore } from '../src/server-credentials.js'
+import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -47,9 +49,95 @@ class FakeWebSocket {
 }
 
 describe('HostServerConnection', () => {
+  it('limits only the cached reconnect upgrade and keeps bounded exponential jitter before rediscovery', async () => {
+    vi.useFakeTimers()
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.5)
+    const sockets: FakeWebSocket[] = []
+    const origin = 'https://gateway.example'
+    const api = {
+      baseUrl: 'https://server.example',
+      discoverHostGateway: vi.fn()
+        .mockResolvedValueOnce({ origin, source: 'cache' })
+        .mockResolvedValueOnce({ origin, source: 'cache' })
+        .mockResolvedValue({ origin, source: 'discovery' }),
+      forgetHostGateway: vi.fn(async () => {}),
+      authenticate: async () => ({ accessToken: 'token' }),
+    }
+    const server = new HostServerConnection(
+      { ...config(), reconnect: { enabled: true, initialDelayMs: 4_000, maxDelayMs: 30_000, jitter: 0 } },
+      { schemaVersion: 1, deviceId: 'host', name: 'Host', fingerprint: 'HOST', ...generateKeyPair() },
+      {} as IdentityStore, api as unknown as HostServerApi,
+      { close: async () => {} } as unknown as ConnectionController, logger(),
+      () => { const socket = new FakeWebSocket(); sockets.push(socket); return socket },
+    )
+    try {
+      server.start()
+      await vi.advanceTimersByTimeAsync(29_999)
+      sockets[0]!.open()
+      sockets[0]!.receive(createControlFrame('hello.ack', helloAck('before-loss')))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(server.isOnline()).toBe(true)
+      sockets[0]!.close(1006)
+      await vi.advanceTimersByTimeAsync(2_999)
+      expect(sockets).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(sockets).toHaveLength(2)
+      await vi.advanceTimersByTimeAsync(9_999)
+      expect(api.forgetHostGateway).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(api.forgetHostGateway).toHaveBeenCalledOnce()
+      expect(sockets[1]!.readyState).toBe(3)
+      await vi.advanceTimersByTimeAsync(5_999)
+      expect(api.discoverHostGateway).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(sockets).toHaveLength(3)
+      // A fresh assignment may point at the same origin. Its normal budget still applies.
+      await vi.advanceTimersByTimeAsync(29_999)
+      expect(sockets[2]!.readyState).toBe(0)
+      sockets[2]!.open()
+      sockets[2]!.receive(createControlFrame('hello.ack', helloAck('after-loss')))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(server.isOnline()).toBe(true)
+    } finally { await server.stop(); random.mockRestore(); vi.useRealTimers() }
+  })
+
+  it('invalidates a failed gateway without mistaking authentication or limits for routing failures', async () => {
+    await runScenarios([
+      { name: 'HTTP 503', status: 503, forget: true },
+      { name: 'HTTP 429', status: 429, forget: false },
+      { name: 'explicit redirect', code: 1013, reason: 'rediscover gateway', forget: true },
+      { name: 'hello rate limit', code: 4007, forget: false },
+      { name: 'credential refresh', code: 4002, forget: false },
+      { name: 'replaced', code: 4003, forget: false },
+      { name: 'unsupported version', code: 4011, forget: false },
+    ].map(row => ({ name: row.name, run: async () => {
+      vi.useFakeTimers()
+      const socket = new FakeWebSocket()
+      const api = {
+        baseUrl: 'https://server.example', discoverHostGateway: async () => undefined,
+        authenticate: async () => ({ accessToken: 'token' }),
+        refreshCredentials: vi.fn(async () => {}), forgetHostGateway: vi.fn(async () => {}),
+      }
+      const server = new HostServerConnection(
+        config(), { schemaVersion: 1, deviceId: 'host', name: 'Host', fingerprint: 'HOST', ...generateKeyPair() },
+        {} as IdentityStore, api as unknown as HostServerApi,
+        { close: async () => {} } as unknown as ConnectionController, logger(), () => socket,
+      )
+      try {
+        server.start()
+        await vi.advanceTimersByTimeAsync(0)
+        if (row.status) socket.onerror?.({ error: new Error('Unexpected server response: ' + row.status) })
+        else { socket.open(); socket.close(row.code, row.reason) }
+        await vi.advanceTimersByTimeAsync(0)
+        expect(api.forgetHostGateway).toHaveBeenCalledTimes(row.forget ? 1 : 0)
+        expect(api.refreshCredentials).toHaveBeenCalledTimes(row.code === 4002 ? 1 : 0)
+      } finally { await server.stop(); vi.useRealTimers() }
+    } })))
+  })
+
   it('rediscovers before reconnecting and follows a changed assignment with the same identity', async () => {
     const primary = 'https://test-dsh.r2049.cn'
-    const discover = vi.fn().mockResolvedValueOnce('https://test-pro.r2049.cn').mockResolvedValueOnce(undefined)
+    const discover = vi.fn().mockResolvedValueOnce({ origin: 'https://test-pro.r2049.cn', source: 'cache' }).mockResolvedValueOnce(undefined)
     const forgetHostGateway = vi.fn(async () => {})
     const api = { baseUrl: primary, forgetHostGateway, discoverHostGateway: discover, authenticate: async () => ({ accessToken: 'token' }) }
     const sockets: FakeWebSocket[] = []
@@ -206,6 +294,69 @@ describe('HostServerConnection', () => {
     } })))
   })
 
+  it('scopes ICE prefetch to an accepted WebRTC tunnel and handles the HTTP/WS race', async () => {
+    await runScenarios(['fast', 'legacy', 'prefetch', 'pending', 'forbidden', 'cancel', 'relay'].map(row => ({ name: row, run: async () => {
+      vi.useFakeTimers()
+      const hostKeys = generateKeyPair(new Uint8Array(32).fill(51))
+      const clientKeys = generateKeyPair(new Uint8Array(32).fill(52))
+      const peer = { deviceId: 'client-1', name: 'Client', platform: 'linux', publicKey: clientKeys.publicKey,
+        fingerprint: 'CLIENT', membershipId: 'member', trustedAt: 1 }
+      const socket = new FakeWebSocket()
+      const pc = { connectionState: 'new', iceConnectionState: 'new', iceGatheringState: 'new',
+        setRemoteDescription: async () => {}, createAnswer: async () => ({ type: 'answer', sdp: 'answer' }),
+        setLocalDescription: async () => {}, getStats: async () => [], close: vi.fn() }
+      const turnCredentials = vi.fn(async (_id: string, _gateway: string, signal: AbortSignal) => {
+        if (row === 'pending' && turnCredentials.mock.calls.length === 1) {
+          throw new ServerApiError('CONNECTION_NOT_FOUND', 'pending', false, 404)
+        }
+        if (row === 'forbidden') throw new ServerApiError('AUTH_INVALID', 'forbidden', false, 403)
+        if (row === 'cancel') await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve()))
+        return []
+      })
+      const server = new HostServerConnection({ ...config(), forceRelay: false },
+        { schemaVersion: 1, deviceId: 'host-1', name: 'Host', fingerprint: 'HOST', ...hostKeys },
+        { trustedPeer: () => peer } as unknown as IdentityStore,
+        { baseUrl: 'https://remote.test', forgetHostGateway: async () => {}, discoverHostGateway: async () => undefined, authenticate: async () => ({ accessToken: 'test-token' }),
+          deviceFor: async () => ({ ...peer, role: 'client', identityKey: clientKeys.publicKey }),
+          turnCredentials,
+        } as unknown as HostServerApi,
+        { close: async () => {} } as unknown as ConnectionController, logger(), () => socket,
+        async () => ({ create: () => pc }) as unknown as RtcPeerConnectionFactory)
+      try {
+        server.start()
+        await vi.advanceTimersByTimeAsync(0)
+        socket.open()
+        socket.receive(createControlFrame('hello.ack', { ...helloAck('control-1'),
+          capabilities: [...(row === 'fast' ? ['transport.lan', 'transport.lan.fast.v1'] : []),
+            'transport.p2p', 'transport.turn', 'transport.relay', ...(row === 'legacy' ? [] : ['transport.ice.prefetch.v1'])],
+        }))
+        socket.receive(createControlFrame('connect.incoming', { connectionId: 'connection-1',
+          clientDeviceId: 'client-1', clientIdentityKey: clientKeys.publicKey,
+          ...(row === 'fast' && { fastLan: true }),
+          authorization: 'account', preferredTransports: row === 'fast' ? ['lan', 'relay'] : row === 'relay' ? ['relay'] : ['p2p', 'turn', 'relay'],
+        }))
+        await vi.advanceTimersByTimeAsync(0)
+        expect(socket.sent.map(frame => JSON.parse(frame).type)).toContain('connect.accepted')
+        expect(turnCredentials).toHaveBeenCalledTimes(row === 'fast' || row === 'legacy' || row === 'relay' ? 0 : 1)
+        if (row === 'relay') return
+        if (row === 'cancel') {
+          socket.receive(createControlFrame('transport.selected', { connectionId: 'connection-1', targetDeviceId: 'host-1', transport: 'relay' }))
+          await vi.advanceTimersByTimeAsync(0)
+          expect(turnCredentials.mock.calls[0][2].aborted).toBe(true)
+          return
+        }
+        const offer = createControlFrame('signal.offer', { connectionId: 'connection-1', targetDeviceId: 'host-1', sdp: 'offer' })
+        socket.receive(offer)
+        socket.receive(offer)
+        await vi.advanceTimersByTimeAsync(0)
+        expect(turnCredentials).toHaveBeenCalledTimes(row === 'fast' ? 0 : row === 'pending' ? 2 : 1)
+        expect(socket.sent.filter(frame => JSON.parse(frame).type === 'signal.answer')).toHaveLength(1)
+      } finally {
+        try { await server.stop() } finally { vi.useRealTimers() }
+      }
+    } })))
+  })
+
   it('drops only the timed-out tunnel on late WebRTC transport.selected while still rejecting unoffered WebRTC', async () => {
     await runScenarios([
       { name: 'late WebRTC after responder fallback', sendOffer: true },
@@ -351,7 +502,7 @@ describe('HostServerConnection', () => {
         deviceId: 'host-1',
         clientVersion: PLUGIN_VERSION,
         harnessVersion: '0.1.0-rc.8',
-        capabilities: ['transport.relay.resume.v1', 'attention.signal.v1', 'transport.relay', 'transport.relay.attach', 'harness.api.v1', 'gateway.discovery.v1'],
+        capabilities: ['transport.relay.resume.v1', 'attention.signal.v1', 'transport.relay', 'transport.relay.attach', 'harness.api.v1', 'agent-share-v1', 'agent-share.close.v1', 'gateway.discovery.v1'],
       },
     })
     socket.receive(createControlFrame('hello.ack', {
@@ -388,12 +539,13 @@ describe('HostServerConnection', () => {
       remotePublicKey: hostKeys.publicKey,
       prologue: createNoisePrologue('connection-1', 'host-1', 'client-1'),
     })
-    socket.receive(createControlFrame('secure.handshake', {
+    const firstHandshake = createControlFrame('secure.handshake', {
       connectionId: 'connection-1',
       targetDeviceId: 'host-1',
       step: 1,
       data: toBase64Url(clientNoise.writeHandshake()),
-    }))
+    })
+    socket.receive(firstHandshake)
     await flush()
     const handshakeReply = JSON.parse(socket.sent[2]!)
     expect(handshakeReply).toMatchObject({ type: 'secure.handshake', payload: { step: 2, targetDeviceId: 'client-1' } })
@@ -458,13 +610,34 @@ describe('HostServerConnection', () => {
       counter: 1,
       ciphertext: toBase64Url(clientNoise.encrypt(encodeMessage(request))),
     }))
+    socket.receive(firstHandshake)
+    socket.receive(createControlFrame('ping', { nonce: 'after-disconnect' }))
     await flush()
+    expect(JSON.parse(socket.sent.at(-1)!)).toMatchObject({ type: 'pong', payload: { nonce: 'after-disconnect' } })
+    expect(connections.accept).toHaveBeenCalledTimes(1)
     expect(socket.readyState).toBe(1)
 
     await server.stop()
   })
 
-  it('attaches assigned Relay data sockets and keeps ciphertext off control', async () => {
+  it('still rejects a wrong target or handshake step even when the tunnel has disappeared', async () => {
+    const server = new HostServerConnection(
+      config(), { schemaVersion: 1, deviceId: 'host-1', name: 'Host', fingerprint: 'HOST', ...generateKeyPair() },
+      {} as IdentityStore, {} as HostServerApi, {} as ConnectionController, logger(),
+    )
+    const internals = server as unknown as { handleHandshake(payload: unknown): Promise<void> }
+    await runScenarios([
+      { name: 'wrong target', targetDeviceId: 'host-2', step: 1 },
+      { name: 'wrong step', targetDeviceId: 'host-1', step: 2 },
+    ].map(({ name, targetDeviceId, step }) => ({
+      name, run: async () => {
+        await expect(internals.handleHandshake({ connectionId: 'gone', targetDeviceId, step, data: '' }))
+          .rejects.toMatchObject({ code: 'SECURE_CHANNEL_FAILED' })
+      },
+    })))
+  })
+
+  async function openAssignedRelay(handshakeFirst: boolean, log = logger()) {
     const hostKeys = generateKeyPair(new Uint8Array(32).fill(71))
     const clientKeys = generateKeyPair(new Uint8Array(32).fill(72))
     const identity: HostIdentity = {
@@ -516,14 +689,14 @@ describe('HostServerConnection', () => {
       { trustedPeer: vi.fn(() => undefined), trustPeer: vi.fn(async (input: Omit<TrustedPeer, 'fingerprint' | 'trustedAt'>) => ({ ...input, fingerprint: 'CLIENT', trustedAt: 1 })) } as unknown as IdentityStore,
       api,
       connections,
-      logger(),
+      log,
       createWebSocket,
     )
     server.start()
     await flush()
     control.open()
     control.receive(createControlFrame('hello.ack', { ...helloAck('control-relay'), capabilities: ['transport.relay', 'transport.relay.attach'] }))
-    control.receive(createControlFrame('connect.incoming', {
+    const incoming = {
       connectionId: 'connection-relay',
       clientDeviceId: peer.deviceId,
       clientIdentityKey: peer.publicKey,
@@ -533,7 +706,8 @@ describe('HostServerConnection', () => {
       relayTicket: 'dshrt.host-ticket',
       relayNodeId: 'relay-1',
       relayEpoch: 4,
-    }))
+    }
+    control.receive(createControlFrame('connect.incoming', incoming))
     await flush()
     expect(JSON.parse(control.sent[1]!)).toMatchObject({ type: 'connect.accepted', payload: { connectionId: 'connection-relay' } })
     control.receive(createControlFrame('transport.selected', {
@@ -554,9 +728,6 @@ describe('HostServerConnection', () => {
         ticket: 'dshrt.host-ticket',
       },
     })
-    data.receive({ v: 1, id: 'ready', type: 'relay.ready', timestamp: Date.now(), payload: { connectionId: 'connection-relay', epoch: 4 } })
-    await flush()
-
     const clientNoise = new NoiseIkSession({
       role: 'initiator',
       localPrivateKey: clientKeys.privateKey,
@@ -564,16 +735,33 @@ describe('HostServerConnection', () => {
       remotePublicKey: hostKeys.publicKey,
       prologue: createNoisePrologue('connection-relay', identity.deviceId, peer.deviceId),
     })
-    control.receive(createControlFrame('secure.handshake', {
+    const handshake = createControlFrame('secure.handshake', {
       connectionId: 'connection-relay',
       targetDeviceId: identity.deviceId,
       step: 1,
       data: toBase64Url(clientNoise.writeHandshake()),
-    }))
+    })
+    if (handshakeFirst) control.receive(handshake)
+    // The data socket may take seconds to attach. Control heartbeats must
+    // continue, and authentication must wait for both prerequisites.
+    control.receive(createControlFrame('ping', { nonce: 'while-attaching' }))
     await flush()
+    expect(JSON.parse(control.sent.at(-1)!)).toMatchObject({ type: 'pong', payload: { nonce: 'while-attaching' } })
+    expect(accepted).toBeUndefined()
+    data.receive({ v: 1, id: 'ready', type: 'relay.ready', timestamp: Date.now(), payload: { connectionId: 'connection-relay', epoch: 4 } })
+    await flush()
+    if (!handshakeFirst) {
+      control.receive(handshake)
+      await flush()
+    }
     const handshakeReply = JSON.parse(control.sent.find(frame => JSON.parse(frame).type === 'secure.handshake')!)
     clientNoise.readHandshake(fromBase64UrlForTest(handshakeReply.payload.data))
     expect(accepted).toBeDefined()
+    return { server, connections, accepted: accepted!, identity, peer, clientKeys, hostKeys, incoming, sockets, control, data, clientNoise }
+  }
+
+  it('attaches assigned Relay data sockets and keeps ciphertext off control', async () => {
+    const { server, accepted, identity, peer, control, data, clientNoise } = await openAssignedRelay(false)
     const request = createRpcRequest('harness.api.call', { method: 'host.describe', rpcId: 'relay-1', payload: {} })
     data.receive({
       v: 1,
@@ -588,10 +776,124 @@ describe('HostServerConnection', () => {
       },
     })
     await flush()
-    await accepted!.send(request)
+    await accepted.send(request)
     const outgoing = JSON.parse(data.sent[1]!)
     expect(outgoing).toMatchObject({ type: 'relay', payload: { connectionId: 'connection-relay', targetDeviceId: peer.deviceId, counter: 0 } })
     expect(control.sent.filter(frame => JSON.parse(frame).type === 'relay')).toHaveLength(0)
+    await server.stop()
+  })
+
+  it('records the reason for an active Relay data failure without logging raw wire data', async () => {
+    const sensitive = 'example-secret-not-for-logs'
+    const frame = (type: string) => ({ v: 1, id: 'test', type, timestamp: Date.now(), payload: { reason: sensitive } })
+    const rows = [
+      { name: 'socket close', trigger: (data: FakeWebSocket) => data.close(1006, sensitive), reasonCode: 'relay_socket_closed', closeCode: 1006 },
+      { name: 'relay detach', trigger: (data: FakeWebSocket) => data.receive(frame('relay.detach')), reasonCode: 'relay_detached' },
+      { name: 'invalid frame', trigger: (data: FakeWebSocket) => data.onmessage?.({ data: sensitive }), reasonCode: 'relay_invalid_frame' },
+      { name: 'unsupported frame', trigger: (data: FakeWebSocket) => data.receive(frame(sensitive)), reasonCode: 'relay_frame_handler_failed' },
+    ]
+    await runScenarios(rows.map(row => ({
+      name: row.name,
+      async run() {
+        const warn = vi.fn<(message: string) => void>()
+        const log = new SafeLogger({ debug: vi.fn(), info: vi.fn(), warn, error: vi.fn() }, 'debug')
+        const { server, connections, data, control, clientNoise } = await openAssignedRelay(false, log)
+        try {
+          row.trigger(data)
+          await flush()
+          expect(connections.closeConnection).toHaveBeenCalledTimes(1)
+          expect(connections.closeConnection).toHaveBeenCalledWith('connection-relay', 'CONNECTION_FAILED')
+          expect(control.readyState).toBe(1)
+          const failures = warn.mock.calls.map(([line]) => line).filter(line => line.includes('relay data connection failed; disconnecting peer'))
+          expect(failures).toHaveLength(1)
+          const fields = JSON.parse(failures[0]!.slice(failures[0]!.indexOf('{')))
+          expect(fields).toMatchObject({ connectionId: 'connecti…elay', transport: 'relay', reasonCode: row.reasonCode })
+          if (row.closeCode !== undefined) expect(fields).toMatchObject({ closeCode: row.closeCode, reason: 'abnormal_closure' })
+          expect(failures[0]).not.toContain(sensitive)
+        } finally {
+          clientNoise.destroy()
+          await server.stop()
+        }
+      },
+    })))
+  })
+
+  it('does not report intentional Relay teardown as a transport failure', async () => {
+    const log = logger()
+    const { server, connections, control, clientNoise } = await openAssignedRelay(false, log)
+    clientNoise.destroy()
+    await server.stop()
+    expect(control.readyState).toBe(3)
+    expect(connections.close).toHaveBeenCalled()
+    expect(log.warn).not.toHaveBeenCalledWith('relay data connection failed; disconnecting peer', expect.anything())
+  })
+
+  it('keeps the active Relay channel when a second attach is cancelled before relay.ready', async () => {
+    const { server, connections, incoming, identity, control, sockets, accepted, data } = await openAssignedRelay(true)
+    // Delayed duplicates of the original connect must not replace its
+    // live data plane. A new connection ID can proceed independently.
+    control.receive(createControlFrame('connect.incoming', incoming))
+    await flush()
+    expect(control.sent.filter(frame => JSON.parse(frame).type === 'connect.accepted')).toHaveLength(1)
+
+    const cancelledId = 'connection-cancelled'
+    control.receive(createControlFrame('connect.incoming', { ...incoming, connectionId: cancelledId }))
+    control.receive(createControlFrame('transport.selected', { connectionId: cancelledId, targetDeviceId: identity.deviceId, transport: 'relay' }))
+    await flush()
+    const cancelled = sockets[2]!
+    cancelled.open()
+    control.receive(createControlFrame('error', {
+      code: 'CONNECTION_FAILED', message: 'remote disconnected', retryable: true, connectionId: cancelledId,
+    }))
+    await flush()
+    expect(cancelled.readyState).toBe(3)
+    expect(control.sent.filter(frame => JSON.parse(frame).type === 'error')).toHaveLength(0)
+    expect(connections.accept).toHaveBeenCalledTimes(1)
+
+    await accepted.send(createRpcRequest('harness.transport.describe', {}))
+    expect(data.sent).toHaveLength(2)
+    await server.stop()
+  })
+
+  it('does not send a late handshake reply when a second Relay channel closes during registration', async () => {
+    const { server, connections, incoming, identity, control, sockets, accepted, data, clientKeys, hostKeys, peer } = await openAssignedRelay(true)
+    // A second connection for the same client can disappear while its
+    // registration is queued. Its delayed callback must never publish step 2.
+    const connectionId = 'connection-interrupted'
+    let finishAccept!: () => void
+    const stalled = new Promise<void>(resolve => { finishAccept = resolve })
+    vi.mocked(connections.accept).mockImplementationOnce(() => stalled)
+    vi.mocked(connections.closeConnection).mockResolvedValueOnce(false)
+    const secondNoise = new NoiseIkSession({
+      role: 'initiator',
+      localPrivateKey: clientKeys.privateKey,
+      localPublicKey: clientKeys.publicKey,
+      remotePublicKey: hostKeys.publicKey,
+      prologue: createNoisePrologue(connectionId, identity.deviceId, peer.deviceId),
+    })
+    control.receive(createControlFrame('connect.incoming', { ...incoming, connectionId }))
+    control.receive(createControlFrame('transport.selected', { connectionId, targetDeviceId: identity.deviceId, transport: 'relay' }))
+    control.receive(createControlFrame('secure.handshake', {
+      connectionId, targetDeviceId: identity.deviceId, step: 1, data: toBase64Url(secondNoise.writeHandshake()),
+    }))
+    await flush()
+    const interrupted = sockets[2]!
+    interrupted.open()
+    interrupted.receive({ v: 1, id: 'ready', type: 'relay.ready', timestamp: Date.now(), payload: { connectionId, epoch: 4 } })
+    await flush()
+    expect(connections.accept).toHaveBeenCalledTimes(2)
+    const interruptedChannel = vi.mocked(connections.accept).mock.calls[1]![0]
+    interrupted.close()
+    await flush()
+    finishAccept()
+    await flush()
+    expect(() => interruptedChannel.onMessage(() => {})).toThrow(/closed/i)
+    expect(control.sent.filter(frame => JSON.parse(frame).type === 'secure.handshake')).toHaveLength(1)
+    expect(connections.closeConnection).toHaveBeenCalledTimes(1)
+    expect(connections.closeConnection).toHaveBeenCalledWith(connectionId, 'CONNECTION_FAILED')
+    expect(control.readyState).toBe(1)
+    await accepted.send(createRpcRequest('harness.transport.describe', {}))
+    expect(data.sent).toHaveLength(2)
     await server.stop()
   })
 
@@ -618,6 +920,196 @@ describe('HostServerConnection', () => {
     await flush()
     expect(api.authenticate).toHaveBeenCalledTimes(1)
     expect(server.lastError()).toBe('ACCOUNT_AUTH_REQUIRED')
+    await server.stop()
+  })
+
+  it('resumes automatically once external reauthorization writes usable credentials', async () => {
+    const keys = generateKeyPair(new Uint8Array(32).fill(13))
+    let usable = false
+    const sockets: FakeWebSocket[] = []
+    const api = {
+      baseUrl: 'https://dsh.r2049.cn',
+      forgetHostGateway: async () => {}, discoverHostGateway: async () => undefined,
+      authenticate: vi.fn()
+        .mockRejectedValueOnce(new ServerApiError('ACCOUNT_AUTH_REQUIRED', 'refresh token expired', false, 401, 'credential_lookup', 'refresh_token_expired'))
+        .mockResolvedValue({ accessToken: 'renewed-access-token' }),
+      hasUsableStoredAuthorization: vi.fn(async () => usable),
+    } as unknown as HostServerApi
+    const server = new HostServerConnection(
+      { ...config(), reconnect: { ...config().reconnect, enabled: true } },
+      { schemaVersion: 1, deviceId: 'host-2', name: 'Host', fingerprint: 'HOST', ...keys },
+      { trustedPeer: vi.fn() } as unknown as IdentityStore,
+      api,
+      { close: vi.fn(async () => undefined) } as unknown as ConnectionController,
+      logger(),
+      () => {
+        const socket = new FakeWebSocket()
+        sockets.push(socket)
+        return socket
+      },
+      undefined, undefined, undefined, undefined, 5,
+    )
+
+    server.start()
+    await flush()
+    expect(api.authenticate).toHaveBeenCalledTimes(1)
+    expect(server.lastError()).toBe('ACCOUNT_AUTH_REQUIRED')
+    expect(server.isReconnecting()).toBe(false)
+
+    usable = true
+    await vi.waitFor(() => expect(api.authenticate).toHaveBeenCalledTimes(2))
+    expect(sockets.length).toBeGreaterThanOrEqual(1)
+    await server.stop()
+  })
+
+  it('waits for a newer credential revision before resuming rejected authorization', async () => {
+    const failures = [
+      { code: 'AUTH_INVALID', message: 'stale token' },
+      { code: 'TOKEN_EXPIRED', message: 'expired token' },
+    ] as const
+    await runScenarios(failures.map(({ code, message }) => ({
+      name: code,
+      async run() {
+        const keys = generateKeyPair(new Uint8Array(32).fill(13))
+        let revision = 'rev-1'
+        const api = {
+          baseUrl: 'https://dsh.r2049.cn',
+          forgetHostGateway: async () => {}, discoverHostGateway: async () => undefined,
+          authenticate: vi.fn()
+            .mockRejectedValueOnce(new ServerApiError(code, message, false, 401))
+            .mockResolvedValue({ accessToken: 'renewed-access-token' }),
+          hasUsableStoredAuthorization: vi.fn(async () => true),
+          storedAuthorizationRevision: vi.fn(async () => revision),
+          resetCachedCredentials: vi.fn(),
+        } as unknown as HostServerApi
+        const server = new HostServerConnection(
+          { ...config(), reconnect: { ...config().reconnect, enabled: true } },
+          { schemaVersion: 1, deviceId: 'host-2', name: 'Host', fingerprint: 'HOST', ...keys },
+          { trustedPeer: vi.fn() } as unknown as IdentityStore,
+          api,
+          { close: vi.fn(async () => undefined) } as unknown as ConnectionController,
+          logger(),
+          () => new FakeWebSocket(),
+          undefined, undefined, undefined, undefined, 5,
+        )
+
+        try {
+          server.start()
+          await flush()
+          expect(api.authenticate).toHaveBeenCalledTimes(1)
+          expect(server.lastError()).toBe(code)
+          await new Promise(resolve => setTimeout(resolve, 25))
+          expect(api.authenticate).toHaveBeenCalledTimes(1)
+
+          revision = 'rev-2'
+          await vi.waitFor(() => expect(api.authenticate).toHaveBeenCalledTimes(2))
+          expect(api.resetCachedCredentials).toHaveBeenCalledTimes(1)
+        } finally {
+          await server.stop()
+        }
+      },
+    })))
+  })
+
+  it('captures the failed credential revision before external renewal can advance it', async () => {
+    const keys = generateKeyPair(new Uint8Array(32).fill(13))
+    let revision = 'rev-1'
+    const api = {
+      baseUrl: 'https://dsh.r2049.cn',
+      forgetHostGateway: async () => {}, discoverHostGateway: async () => undefined,
+      authenticate: vi.fn()
+        .mockImplementationOnce(async () => {
+          revision = 'rev-2'
+          throw new ServerApiError('AUTH_INVALID', 'stale token', false, 401)
+        })
+        .mockResolvedValue({ accessToken: 'renewed-access-token' }),
+      hasUsableStoredAuthorization: vi.fn(async () => true),
+      storedAuthorizationRevision: vi.fn(async () => revision),
+      resetCachedCredentials: vi.fn(),
+    } as unknown as HostServerApi
+    const server = new HostServerConnection(
+      { ...config(), reconnect: { ...config().reconnect, enabled: true } },
+      { schemaVersion: 1, deviceId: 'host-2', name: 'Host', fingerprint: 'HOST', ...keys },
+      { trustedPeer: vi.fn() } as unknown as IdentityStore,
+      api,
+      { close: vi.fn(async () => undefined) } as unknown as ConnectionController,
+      logger(),
+      () => new FakeWebSocket(),
+      undefined, undefined, undefined, undefined, 5,
+    )
+
+    server.start()
+    await vi.waitFor(() => expect(api.authenticate).toHaveBeenCalledTimes(2))
+    expect(api.resetCachedCredentials).toHaveBeenCalledTimes(1)
+    await server.stop()
+  })
+
+  it('compares rejected cached credentials with their own generation when a CLI renewal already finished', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'dsh-cached-reauthorize-'))
+    const store = new ServerCredentialStore(directory)
+    const record = {
+      serverUrl: 'https://remote.test', deviceId: 'host-renewed', authorizationMethod: 'account' as const,
+      accessTokenExpiresAt: Date.now() + 120_000, refreshTokenExpiresAt: Date.now() + 240_000,
+    }
+    const identity = { schemaVersion: 1 as const, deviceId: record.deviceId, name: 'Host', fingerprint: 'HOST', ...generateKeyPair() }
+    const api = new HostServerApi(record.serverUrl, store)
+    vi.spyOn(api, 'discoverHostGateway').mockResolvedValue(undefined)
+    vi.spyOn(api, 'refreshCredentials').mockRejectedValue(new ServerApiError('AUTH_INVALID', 'stale token', false))
+    const sockets: FakeWebSocket[] = []
+    const server = new HostServerConnection(
+      { ...config(), reconnect: { ...config().reconnect, enabled: true } }, identity, {} as IdentityStore, api,
+      { close: async () => {} } as unknown as ConnectionController, logger(),
+      () => { const socket = new FakeWebSocket(); sockets.push(socket); return socket },
+    )
+    try {
+      await store.save({ ...record, accessToken: 'stale-access-token', refreshToken: 'stale-refresh-token' })
+      await api.authenticate(identity)
+      await store.save({ ...record, accessToken: 'renewed-access-token', refreshToken: 'renewed-refresh-token' })
+      server.start()
+      await vi.waitFor(() => expect(sockets).toHaveLength(1))
+      sockets[0]!.open()
+      expect(JSON.parse(sockets[0]!.sent[0]!).payload.accessToken).toBe('stale-access-token')
+      sockets[0]!.close(4001, 'AUTH_INVALID')
+      await vi.waitFor(() => expect(sockets).toHaveLength(2))
+      sockets[1]!.open()
+      expect(JSON.parse(sockets[1]!.sent[0]!).payload.accessToken).toBe('renewed-access-token')
+    } finally {
+      await server.stop()
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  it('does not wait for credential renewal when reconnect is disabled', async () => {
+    const keys = generateKeyPair(new Uint8Array(32).fill(13))
+    const api = {
+      baseUrl: 'https://dsh.r2049.cn',
+      forgetHostGateway: async () => {}, discoverHostGateway: async () => undefined,
+      authenticate: vi.fn(async () => {
+        throw new ServerApiError('ACCOUNT_AUTH_REQUIRED', 'account login required', false, 401)
+      }),
+      hasUsableStoredAuthorization: vi.fn(async () => true),
+      storedAuthorizationRevision: vi.fn(async () => 'rev-1'),
+      resetCachedCredentials: vi.fn(),
+    } as unknown as HostServerApi
+    const server = new HostServerConnection(
+      { ...config(), reconnect: { ...config().reconnect, enabled: false } },
+      { schemaVersion: 1, deviceId: 'host-2', name: 'Host', fingerprint: 'HOST', ...keys },
+      { trustedPeer: vi.fn() } as unknown as IdentityStore,
+      api,
+      { close: vi.fn(async () => undefined) } as unknown as ConnectionController,
+      logger(),
+      () => new FakeWebSocket(),
+      undefined, undefined, undefined, undefined, 5,
+    )
+
+    server.start()
+    await flush()
+    expect(api.authenticate).toHaveBeenCalledTimes(1)
+    expect(server.lastError()).toBe('ACCOUNT_AUTH_REQUIRED')
+    await new Promise(resolve => setTimeout(resolve, 25))
+    expect(api.hasUsableStoredAuthorization).not.toHaveBeenCalled()
+    expect(api.authenticate).toHaveBeenCalledTimes(1)
+    expect(server.isReconnecting()).toBe(false)
     await server.stop()
   })
 
@@ -755,6 +1247,7 @@ describe('HostServerConnection', () => {
               if (scenario === 'replaced') {
                 sockets[0]!.receive(createControlFrame('hello.ack', helloAck('control-first')))
                 await flush()
+                server.resume()
               }
               if (scenario === 'stopped') await server.stop()
               else if (scenario === 'revoked-frame' || scenario === 'revoked-superseded') {
@@ -975,6 +1468,50 @@ describe('HostServerConnection', () => {
     )
   })
 
+  it('detaches a closed channel before RTC cleanup can race a replacement with the same ID', async () => {
+    const connections = {
+      closeConnection: vi.fn(async () => true),
+      close: vi.fn(async () => undefined),
+    }
+    const server = new HostServerConnection(
+      config(), { schemaVersion: 1, deviceId: 'host-1', name: 'Host', fingerprint: 'HOST', ...generateKeyPair() },
+      {} as IdentityStore, {} as HostServerApi, connections as unknown as ConnectionController, logger(),
+    )
+    const internals = server as unknown as {
+      tunnels: Map<string, unknown>
+      dropTunnel(id: string): Promise<void>
+    }
+    const connectionId = 'connection-reused'
+    let completeClose!: () => void
+    const closing = new Promise<void>(resolve => { completeClose = resolve })
+    const rtc = { close: () => closing }
+    internals.tunnels.set(connectionId, { connectionId, rtc, channel: {} })
+    const dropping = internals.dropTunnel(connectionId)
+    expect(connections.closeConnection).toHaveBeenCalledOnce()
+    const dataSocket = { close: vi.fn() }
+    const draining = { close: vi.fn(async () => undefined) }
+    const replacement = {
+      connectionId,
+      channel: { close: vi.fn(async () => undefined) },
+      rtc: { close: vi.fn(async () => { throw new Error('RTC already gone') }) },
+      drainingRtcs: new Set([draining]),
+      dataSocket,
+    }
+    internals.tunnels.set(connectionId, replacement)
+    completeClose()
+    await dropping
+    expect(connections.closeConnection).toHaveBeenCalledOnce()
+    expect(replacement.channel.close).not.toHaveBeenCalled()
+    expect(internals.tunnels.get(connectionId)).toBe(replacement)
+    await server.stop()
+    expect(replacement.channel.close).toHaveBeenCalledOnce()
+    expect(replacement.rtc.close).toHaveBeenCalledOnce()
+    expect(draining.close).toHaveBeenCalledOnce()
+    expect(replacement.drainingRtcs.size).toBe(0)
+    expect(dataSocket.close).toHaveBeenCalledOnce()
+    expect(connections.close).toHaveBeenCalledOnce()
+  })
+
   it('notifies the Server and closes the RTC when an authenticated channel is closed directly', async () => {
     const hostKeys = generateKeyPair()
     const clientKeys = generateKeyPair()
@@ -1053,6 +1590,78 @@ describe('HostServerConnection', () => {
     expect(internals.tunnels.has(tunnel.connectionId)).toBe(false)
   })
 
+  it('releases only a negotiated share tunnel on a normal close, once and without a failure code', async () => {
+    const closeConnection = vi.fn(async () => true)
+    const server = new HostServerConnection(
+      config(),
+      { schemaVersion: 1, deviceId: 'host', name: 'Host', fingerprint: 'HOST', ...generateKeyPair() },
+      {} as IdentityStore,
+      { baseUrl: 'https://dsh.r2049.cn' } as HostServerApi,
+      { closeConnection } as unknown as ConnectionController,
+      logger(),
+      () => new FakeWebSocket(),
+    )
+    const state = server as unknown as {
+      tunnels: Map<string, unknown>
+      negotiatedCapabilities: string[]
+      handleFrame(frame: unknown): Promise<void>
+    }
+    const share = { stop: vi.fn() }
+    state.tunnels.set('shared', { connectionId: 'shared', share, channel: {} })
+    state.tunnels.set('account', { connectionId: 'account', channel: {} })
+    const close = (connectionId: string) => state.handleFrame(createControlFrame('agent-share.closed', { connectionId }))
+    state.negotiatedCapabilities = ['agent-share-v1']
+    await close('shared')
+    expect(share.stop).not.toHaveBeenCalled()
+    state.negotiatedCapabilities.push('agent-share.close.v1')
+    await close('account')
+    await close('shared')
+    await close('shared')
+    expect([...state.tunnels.keys()]).toEqual(['account'])
+    expect(share.stop).toHaveBeenCalledOnce()
+    expect(closeConnection.mock.calls).toEqual([['shared', undefined]])
+  })
+
+  it('waits for the share close notification after RTC closes but still reports an unconfirmed loss', async () => {
+    vi.useFakeTimers()
+    try {
+      const closeConnection = vi.fn(async () => true)
+      const log = logger()
+      const server = new HostServerConnection(
+        config(),
+        { schemaVersion: 1, deviceId: 'host', name: 'Host', fingerprint: 'HOST', ...generateKeyPair() },
+        {} as IdentityStore,
+        { baseUrl: 'https://dsh.r2049.cn' } as HostServerApi,
+        { closeConnection } as unknown as ConnectionController,
+        log,
+        () => new FakeWebSocket(),
+      )
+      const state = server as unknown as {
+        tunnels: Map<string, unknown>
+        negotiatedCapabilities: string[]
+        handleRtcClosed(tunnel: unknown, rtc: unknown): void
+        handleFrame(frame: unknown): Promise<void>
+      }
+      state.negotiatedCapabilities = ['agent-share-v1', 'agent-share.close.v1']
+      for (const connectionId of ['normal', 'lost']) {
+        const rtc = { close: vi.fn(async () => undefined) }
+        const tunnel = { connectionId, transport: 'p2p', share: { stop: vi.fn() }, rtc, channel: {} }
+        state.tunnels.set(connectionId, tunnel)
+        state.handleRtcClosed(tunnel, rtc)
+      }
+      await vi.advanceTimersByTimeAsync(500)
+      expect(closeConnection).not.toHaveBeenCalled()
+      await state.handleFrame(createControlFrame('agent-share.closed', { connectionId: 'normal' }))
+      expect(log.warn).not.toHaveBeenCalled()
+      expect(vi.getTimerCount()).toBe(1)
+      await vi.advanceTimersByTimeAsync(500)
+      expect(log.warn).toHaveBeenCalledOnce()
+      expect(closeConnection.mock.calls).toEqual([['normal', undefined], ['lost', 'CONNECTION_FAILED']])
+      expect(state.tunnels.size).toBe(0)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally { vi.useRealTimers() }
+  })
+
   it('closes an established WebRTC peer when the Server Control socket closes', async () => {
     const socket = new FakeWebSocket()
     const rtc = { close: vi.fn(async () => undefined) }
@@ -1127,8 +1736,12 @@ describe('HostServerConnection', () => {
     // Hosted Server shutdown closes with 4001/'server shutdown'; apps/server
     // uses 4009. Both must retain because the reason string is the semantic
     // key; the label only names the row.
-    await runScenarios(['supported Server', 'rolled-back Server', 'recovery rejected', 'legacy recovery rejected', 'expired access token', 'Server unavailable', '4009 shutdown', '4001 shutdown', '4009 heartbeat timeout'].map(name => ({ name, run: async () => {
+    await runScenarios(['supported Server', 'rolled-back Server', 'recovery rejected', 'legacy recovery rejected', 'expired access token', 'Server unavailable', 'new gateway after 503', '4009 shutdown', '4001 shutdown', '4009 heartbeat timeout'].map(name => ({ name, run: async () => {
     const sockets: FakeWebSocket[] = []
+    const forgetHostGateway = vi.fn(async () => {})
+    const changeGateway = name === 'new gateway after 503'
+    const discoverHostGateway = async () => changeGateway && forgetHostGateway.mock.calls.length > 0
+      ? { origin: 'https://replacement.example', source: 'discovery' } : undefined
     const rtc = { close: vi.fn(async () => undefined) }
     const channel = { close: vi.fn(async () => undefined) }
     const cfg = config()
@@ -1138,7 +1751,7 @@ describe('HostServerConnection', () => {
       { ...cfg, forceRelay: false, reconnect: { ...cfg.reconnect, enabled: true, initialDelayMs: 20, maxDelayMs: 120 } },
       { schemaVersion: 1, deviceId: 'host-rtc', name: 'Host', fingerprint: 'HOST', ...generateKeyPair() },
       { trustedPeer: vi.fn() } as unknown as IdentityStore,
-      { baseUrl: 'https://dsh.r2049.cn', forgetHostGateway: async () => {}, discoverHostGateway: async () => undefined, authenticate: vi.fn(async () => ({ accessToken: 'access-token' })), refreshCredentials: vi.fn(async () => undefined) } as unknown as HostServerApi,
+      { baseUrl: 'https://dsh.r2049.cn', forgetHostGateway, discoverHostGateway, authenticate: vi.fn(async () => ({ accessToken: 'access-token' })), refreshCredentials: vi.fn(async () => undefined) } as unknown as HostServerApi,
       { close: vi.fn(async () => undefined) } as unknown as ConnectionController,
       logger(),
       () => { const socket = new FakeWebSocket(); sockets.push(socket); return socket },
@@ -1165,15 +1778,17 @@ describe('HostServerConnection', () => {
       expect(rtc.close).not.toHaveBeenCalled()
       expect(channel.close).not.toHaveBeenCalled()
       const next = sockets[1]!
-      if (name === 'Server unavailable') {
-        next.close(1006, 'offline')
+      const unavailable = name === 'Server unavailable' || changeGateway
+      if (unavailable) {
+        if (changeGateway) next.onerror?.({ error: new Error('Unexpected server response: 503') })
+        else next.close(1006, 'offline')
         await vi.waitFor(() => expect(sockets).toHaveLength(3))
-        expect(rtc.close).not.toHaveBeenCalled()
-        expect(channel.close).not.toHaveBeenCalled()
+        expect(rtc.close).toHaveBeenCalledTimes(changeGateway ? 1 : 0)
+        expect(channel.close).toHaveBeenCalledTimes(changeGateway ? 1 : 0)
       }
-      const reconnect = name === 'Server unavailable' ? sockets[2]! : next
+      const reconnect = unavailable ? sockets[2]! : next
       reconnect.open()
-      expect(JSON.parse(reconnect.sent[0]!).payload.recoveryTickets).toEqual(['confirmed'])
+      expect(JSON.parse(reconnect.sent[0]!).payload.recoveryTickets).toEqual(changeGateway ? undefined : ['confirmed'])
       if (name === 'rolled-back Server' || name === 'recovery rejected' || name === 'legacy recovery rejected' || name === 'expired access token') {
         // Keep each row's historical (code, reason) pair: 'legacy recovery
         // rejected' is 4002 + a distinct reason, not a shutdown.
@@ -1193,7 +1808,8 @@ describe('HostServerConnection', () => {
         reconnect.receive(createControlFrame('hello.ack', { ...helloAck('recovered'), capabilities: ['transport.p2p', 'transport.webrtc.resume.v1'] }))
       }
       await vi.waitFor(() => expect(server.isOnline()).toBe(true))
-      expect(internals.tunnels.size).toBe(['rolled-back Server', 'recovery rejected', 'legacy recovery rejected'].includes(name) ? 0 : 1)
+      expect(internals.tunnels.size).toBe(changeGateway || ['rolled-back Server', 'recovery rejected', 'legacy recovery rejected'].includes(name) ? 0 : 1)
+      expect(forgetHostGateway).toHaveBeenCalledTimes(unavailable ? 1 : 0)
     } finally {
       await server.stop()
       lease.stop()
@@ -1203,20 +1819,19 @@ describe('HostServerConnection', () => {
     } })))
   })
 
-  it('backs off the first reconnect after every close into the maxDelayMs window', async () => {
+  it('backs off the first reconnect after every close into the initial jitter window', async () => {
     await runScenarios([
       { name: '4001/server shutdown', code: 4001, reason: 'server shutdown' },
       { name: '4009/server shutdown', code: 4009, reason: 'server shutdown' },
       { name: '4009/heartbeat timeout', code: 4009, reason: 'heartbeat timeout' },
       { name: '1006/network drop', code: 1006, reason: '' },
     ].map(row => ({ name: row.name, run: async () => {
+      vi.useFakeTimers()
       try {
         const sockets: FakeWebSocket[] = []
         const cfg = config()
         const server = new HostServerConnection(
-          // Host reconnect config here is initial 100ms / max 400ms; every
-          // close now draws from the full [0, maxDelayMs] window, so the same
-          // 0.9 draw waits 360ms regardless of the close reason.
+          // First retry uses the configured initial window for every retryable close.
           { ...cfg, forceRelay: false, reconnect: { ...cfg.reconnect, enabled: true, initialDelayMs: 100, maxDelayMs: 400, jitter: 0 } },
           { schemaVersion: 1, deviceId: 'host-shutdown', name: 'Host', fingerprint: 'HOST', ...generateKeyPair() },
           { trustedPeer: vi.fn() } as unknown as IdentityStore,
@@ -1228,20 +1843,23 @@ describe('HostServerConnection', () => {
         random.mockReturnValue(0.9)
         try {
           server.start()
-          await flush()
-          sockets[0]!.open()
-          sockets[0]!.receive(createControlFrame('hello.ack', helloAck('control-shutdown')))
-          await vi.waitFor(() => expect(server.isOnline()).toBe(true))
-          sockets[0]!.close(row.code, row.reason)
-          // The close handler runs on a later turn; wait for the backoff draw,
-          // then assert no socket was created ahead of its timer.
-          await vi.waitFor(() => expect(random).toHaveBeenCalled())
-          expect(sockets).toHaveLength(1)
-          await new Promise(resolve => setTimeout(resolve, 200))
-          // 0.9 x 400ms = 360ms: still waiting at 200ms, connected by ~400ms.
-          expect(sockets).toHaveLength(1)
-          await vi.waitFor(() => expect(sockets).toHaveLength(2), { timeout: 2_000 })
-          expect(server.isOnline()).toBe(false)
+          await vi.advanceTimersByTimeAsync(0)
+          for (let round = 0; round < 3; round++) {
+            sockets[round]!.open()
+            sockets[round]!.receive(createControlFrame('hello.ack', helloAck('control-shutdown')))
+            await vi.advanceTimersByTimeAsync(0)
+            expect(server.isOnline()).toBe(true)
+            // A short flap keeps the growing window; a stable connection resets it.
+            if (round === 2) await vi.advanceTimersByTimeAsync(5_000)
+            sockets[round]!.close(row.code, row.reason)
+            await vi.advanceTimersByTimeAsync(0)
+            const delay = round === 1 ? 190 : 95
+            await vi.advanceTimersByTimeAsync(delay - 1)
+            expect(sockets).toHaveLength(round + 1)
+            await vi.advanceTimersByTimeAsync(1)
+            expect(sockets).toHaveLength(round + 2)
+            expect(server.isOnline()).toBe(false)
+          }
         } finally { await server.stop() }
       } finally {
         vi.useRealTimers()
@@ -1281,7 +1899,7 @@ describe('HostServerConnection', () => {
       internals.tunnels.set('connection-rtc', { connectionId: 'connection-rtc', transport: 'p2p', rtc, channel, lease })
       sockets[0]!.close(1012, 'Server restart')
       // Exercise the maximum jitter delay without racing a wall-clock timeout.
-      await vi.advanceTimersByTimeAsync(cfg.reconnect.maxDelayMs - 1)
+      await vi.advanceTimersByTimeAsync(cfg.reconnect.initialDelayMs - 1)
       expect(sockets).toHaveLength(1)
       await vi.advanceTimersByTimeAsync(1)
       expect(sockets).toHaveLength(2)
@@ -1543,6 +2161,7 @@ function config(): ResolvedConfig {
     modelShare: { enabled: true },
     terminal: { enabled: false },
     httpServerAllowlist: [],
+    remoteRpcAllowlist: [],
     sidebar: { entry: 'standard' },
     loopback: { ports: [] },
     enabled: true,
@@ -1623,37 +2242,50 @@ describe('pinned peer identity rotation', () => {
       () => ['harness.api.v1'],
       '0.1.0-rc.8',
     )
-    server.start()
-    await flush()
-    socket.open()
-    await flush()
-    socket.receive(createControlFrame('hello.ack', {
-      protocol: 1,
-      serverVersion: '0.1.0',
-      connectionSessionId: 'control-1',
-      heartbeatIntervalMs: 25_000,
-      maxControlFrameBytes: 65_536,
-      maxRelayFrameBytes: 1_048_576,
-      capabilities: ['transport.relay'],
-    }))
-    await flush()
-    socket.receive(createControlFrame('connect.incoming', {
-      connectionId: 'connection-rotation',
-      clientDeviceId: 'client-1',
-      clientIdentityKey: NEW_KEY,
-      authorization: 'account',
-      preferredTransports: ['relay'],
-    }))
-    await flush()
-    const types = socket.sent.map(frame => (JSON.parse(frame) as { type?: string }).type)
-    return { trustPeer, types }
+    try {
+      server.start()
+      await flush()
+      socket.open()
+      await flush()
+      socket.receive(createControlFrame('hello.ack', {
+        protocol: 1,
+        serverVersion: '0.1.0',
+        connectionSessionId: 'control-1',
+        heartbeatIntervalMs: 25_000,
+        maxControlFrameBytes: 65_536,
+        maxRelayFrameBytes: 1_048_576,
+        capabilities: ['transport.relay'],
+      }))
+      await flush()
+      socket.receive(createControlFrame('connect.incoming', {
+        connectionId: 'connection-rotation',
+        clientDeviceId: 'client-1',
+        clientIdentityKey: NEW_KEY,
+        authorization: 'account',
+        preferredTransports: ['relay'],
+      }))
+      await flush()
+      const types = socket.sent.map(frame => (JSON.parse(frame) as { type?: string }).type)
+      return { trustPeer, types }
+    } finally {
+      await server.stop()
+    }
   }
 
-  it('rejects a stale pinned peer key by default', async () => {
-    const { trustPeer, types } = await rotationHarness({ rotate: false })
-    expect(types).toContain('connect.rejected')
-    expect(types).not.toContain('connect.accepted')
-    expect(trustPeer).not.toHaveBeenCalled()
+  it('rejects stale pins without opt-in or with a different membership', async () => {
+    const cases = [
+      { name: 'rotation disabled', rotate: false },
+      { name: 'cross-membership', rotate: true, descriptorMembershipId: 'membership-OTHER' },
+    ]
+    await runScenarios(cases.map(({ name, ...options }) => ({
+      name,
+      async run() {
+        const { trustPeer, types } = await rotationHarness(options)
+        expect(types).toContain('connect.rejected')
+        expect(types).not.toContain('connect.accepted')
+        expect(trustPeer).not.toHaveBeenCalled()
+      },
+    })))
   })
 
   it('rotates the stale pin for the same membership when opted in', async () => {
@@ -1665,13 +2297,6 @@ describe('pinned peer identity rotation', () => {
       publicKey: NEW_KEY,
       membershipId: 'membership-1',
     }))
-  })
-
-  it('still rejects cross-membership rotation attempts', async () => {
-    const { trustPeer, types } = await rotationHarness({ rotate: true, descriptorMembershipId: 'membership-OTHER' })
-    expect(types).toContain('connect.rejected')
-    expect(types).not.toContain('connect.accepted')
-    expect(trustPeer).not.toHaveBeenCalled()
   })
 })
 
@@ -2260,13 +2885,14 @@ it('retires the old Relay data socket after WebRTC upgrade drain so idle close c
       return pc as unknown as ReturnType<RtcPeerConnectionFactory['create']>
     },
   }
+  const log = logger()
   const server = new HostServerConnection(
     { ...config(), forceRelay: false },
     identity,
     { trustedPeer: () => peer } as unknown as IdentityStore,
     api,
     connections,
-    logger(),
+    log,
     createWebSocket,
     async () => rtcFactory,
   )
@@ -2354,11 +2980,325 @@ it('retires the old Relay data socket after WebRTC upgrade drain so idle close c
     expect(oldDataSocket.onclose).toBeNull()
     expect(oldDataSocket.onerror).toBeNull()
     expect(closeConnection).not.toHaveBeenCalled()
+    expect(log.warn).not.toHaveBeenCalledWith('relay data connection failed; disconnecting peer', expect.anything())
     expect((server as unknown as { tunnels: Map<string, unknown> }).tunnels.has('conn-retire-ds')).toBe(true)
 
     await upgrader.closeAll()
   } finally {
     clientNoise.destroy()
+    await server.stop()
+  }
+})
+
+it('gates in-band transport upgrade on negotiated server and tunnel WebRTC capabilities', async () => {
+  const rtcFactory: RtcPeerConnectionFactory = {
+    create() {
+      throw new Error('RTC factory should not be called during handshake gating test')
+    },
+  }
+  const cases = [
+    {
+      name: 'relay-only server capabilities block upgrade and skip RTC warmup',
+      capabilities: ['transport.relay'],
+      webrtcEnabled: false,
+      preferredTransports: ['relay'] as ('lan' | 'p2p' | 'turn' | 'relay')[],
+      expectUpgrade: false,
+      expectWarmup: false,
+    },
+    {
+      name: 'hello.ack webrtcEnabled=false blocks upgrade and skips RTC warmup',
+      capabilities: ['transport.lan', 'transport.p2p', 'transport.relay'],
+      webrtcEnabled: false,
+      preferredTransports: ['lan', 'p2p', 'relay'] as ('lan' | 'p2p' | 'turn' | 'relay')[],
+      expectUpgrade: false,
+      expectWarmup: false,
+    },
+    {
+      name: 'relay-only tunnel on WebRTC server blocks upgrade',
+      capabilities: ['transport.lan', 'transport.p2p', 'transport.relay'],
+      webrtcEnabled: true,
+      preferredTransports: ['relay'] as ('lan' | 'p2p' | 'turn' | 'relay')[],
+      expectUpgrade: false,
+      expectWarmup: true,
+    },
+    {
+      name: 'WebRTC-negotiated tunnel falling back to Relay preserves in-band upgrade',
+      capabilities: ['transport.lan', 'transport.p2p', 'transport.relay'],
+      webrtcEnabled: true,
+      preferredTransports: ['lan', 'p2p', 'relay'] as ('lan' | 'p2p' | 'turn' | 'relay')[],
+      expectUpgrade: true,
+      expectWarmup: true,
+    },
+  ]
+  await runScenarios(cases.map((entry, index) => ({
+    name: entry.name,
+    run: async () => {
+      const hostKeys = generateKeyPair(new Uint8Array(32).fill(90 + index * 2))
+      const clientKeys = generateKeyPair(new Uint8Array(32).fill(91 + index * 2))
+      const identity: HostIdentity = {
+        schemaVersion: 1,
+        deviceId: `host-upgrade-gate-${index}`,
+        name: 'Host',
+        fingerprint: 'HOST',
+        ...hostKeys,
+      }
+      const peer: TrustedPeer = {
+        deviceId: `client-upgrade-gate-${index}`,
+        name: 'Phone',
+        platform: 'android',
+        publicKey: clientKeys.publicKey,
+        fingerprint: 'CLIENT',
+        trustedAt: 1,
+        membershipId: `membership-upgrade-gate-${index}`,
+      }
+      const control = new FakeWebSocket()
+      let accepted: AuthenticatedPeerChannel | undefined
+      const connections = {
+        accept: vi.fn(async (channel: AuthenticatedPeerChannel) => { accepted = channel }),
+        close: vi.fn(async () => undefined),
+        closeConnection: vi.fn(async () => true),
+      } as unknown as ConnectionController
+      const api = {
+        baseUrl: 'https://dsh.r2049.cn',
+        forgetHostGateway: async () => {},
+        discoverHostGateway: async () => undefined,
+        authenticate: vi.fn(async () => ({ accessToken: 'access-token-value' })),
+        deviceFor: vi.fn(async () => ({
+          deviceId: peer.deviceId,
+          name: peer.name,
+          role: 'client' as const,
+          platform: peer.platform,
+          clientVersion: '1.0.0',
+          identityKey: peer.publicKey,
+          online: true,
+          membershipId: peer.membershipId!,
+        })),
+        turnCredentials: vi.fn(async () => []),
+      } as unknown as HostServerApi
+      const loadRtcFactory = vi.fn(async () => rtcFactory)
+      const server = new HostServerConnection(
+        { ...config(), forceRelay: false },
+        identity,
+        { trustedPeer: () => peer } as unknown as IdentityStore,
+        api,
+        connections,
+        logger(),
+        () => control,
+        loadRtcFactory,
+      )
+      const connectionId = `conn-upgrade-gate-${index}`
+      const clientNoise = new NoiseIkSession({
+        role: 'initiator',
+        localPrivateKey: clientKeys.privateKey,
+        localPublicKey: clientKeys.publicKey,
+        remotePublicKey: hostKeys.publicKey,
+        prologue: createNoisePrologue(connectionId, identity.deviceId, peer.deviceId),
+      })
+      try {
+        server.start()
+        await flush()
+        control.open()
+        control.receive(createControlFrame('hello.ack', {
+          ...helloAck(`control-upgrade-gate-${index}`),
+          capabilities: entry.capabilities,
+          webrtcEnabled: entry.webrtcEnabled,
+        }))
+        await flush()
+        expect(loadRtcFactory).toHaveBeenCalledTimes(entry.expectWarmup ? 1 : 0)
+        control.receive(createControlFrame('connect.incoming', {
+          connectionId,
+          clientDeviceId: peer.deviceId,
+          clientIdentityKey: peer.publicKey,
+          authorization: 'account',
+          preferredTransports: entry.preferredTransports,
+        }))
+        await flush()
+        control.receive(createControlFrame('transport.selected', {
+          connectionId,
+          targetDeviceId: identity.deviceId,
+          transport: 'relay',
+        }))
+        await flush()
+        control.receive(createControlFrame('secure.handshake', {
+          connectionId,
+          targetDeviceId: identity.deviceId,
+          step: 1,
+          data: toBase64Url(clientNoise.writeHandshake()),
+        }))
+        await flush()
+        expect(accepted?.mode).toBe('Relay')
+        if (entry.expectUpgrade) {
+          expect(accepted?.createTransportUpgradeHost).toBeTypeOf('function')
+          const upgrader = accepted!.createTransportUpgradeHost!(async () => undefined)
+          expect(upgrader).toBeDefined()
+          await upgrader?.closeAll()
+        } else {
+          expect(accepted?.createTransportUpgradeHost).toBeUndefined()
+        }
+      } finally {
+        clientNoise.destroy()
+        await server.stop()
+      }
+    },
+  })))
+})
+
+it('isolates WebRTC signaling and selection on a single tunnel when hello.ack disables WebRTC', async () => {
+  const hostKeys = generateKeyPair(new Uint8Array(32).fill(98))
+  const activeKeys = generateKeyPair(new Uint8Array(32).fill(99))
+  const rogueKeys = generateKeyPair(new Uint8Array(32).fill(100))
+  const identity: HostIdentity = {
+    schemaVersion: 1,
+    deviceId: 'host-webrtc-disabled-isolation',
+    name: 'Host',
+    fingerprint: 'HOST',
+    ...hostKeys,
+  }
+  const activePeer: TrustedPeer = {
+    deviceId: 'client-active',
+    name: 'Active Phone',
+    platform: 'android',
+    publicKey: activeKeys.publicKey,
+    fingerprint: 'ACTIVE',
+    trustedAt: 1,
+    membershipId: 'membership-active',
+  }
+  const roguePeer: TrustedPeer = {
+    deviceId: 'client-rogue',
+    name: 'Rogue Phone',
+    platform: 'harmony',
+    publicKey: rogueKeys.publicKey,
+    fingerprint: 'ROGUE',
+    trustedAt: 1,
+    membershipId: 'membership-rogue',
+  }
+  const control = new FakeWebSocket()
+  const accepted: AuthenticatedPeerChannel[] = []
+  const connections = {
+    accept: vi.fn(async (channel: AuthenticatedPeerChannel) => { accepted.push(channel) }),
+    close: vi.fn(async () => undefined),
+    closeConnection: vi.fn(async () => true),
+  } as unknown as ConnectionController
+  const peers = new Map([[activePeer.deviceId, activePeer], [roguePeer.deviceId, roguePeer]])
+  const api = {
+    baseUrl: 'https://dsh.r2049.cn',
+    forgetHostGateway: async () => {},
+    discoverHostGateway: async () => undefined,
+    authenticate: vi.fn(async () => ({ accessToken: 'access-token-value' })),
+    deviceFor: vi.fn(async (deviceId: string) => {
+      const target = peers.get(deviceId)!
+      return {
+        deviceId: target.deviceId,
+        name: target.name,
+        role: 'client' as const,
+        platform: target.platform,
+        clientVersion: '1.0.0',
+        identityKey: target.publicKey,
+        online: true,
+        membershipId: target.membershipId!,
+      }
+    }),
+    turnCredentials: vi.fn(async () => []),
+  } as unknown as HostServerApi
+  const server = new HostServerConnection(
+    { ...config(), forceRelay: false },
+    identity,
+    { trustedPeer: (deviceId: string) => peers.get(deviceId) } as unknown as IdentityStore,
+    api,
+    connections,
+    logger(),
+    () => control,
+    async () => ({ create() { throw new Error('RTC factory must not be used when server disables WebRTC') } }),
+  )
+  const activeNoise = new NoiseIkSession({
+    role: 'initiator',
+    localPrivateKey: activeKeys.privateKey,
+    localPublicKey: activeKeys.publicKey,
+    remotePublicKey: hostKeys.publicKey,
+    prologue: createNoisePrologue('conn-active', identity.deviceId, activePeer.deviceId),
+  })
+  try {
+    server.start()
+    await flush()
+    control.open()
+    control.receive(createControlFrame('hello.ack', {
+      ...helloAck('control-webrtc-disabled-isolation'),
+      capabilities: ['transport.lan', 'transport.p2p', 'transport.relay'],
+      webrtcEnabled: false,
+    }))
+    await flush()
+
+    // Establish an active Relay tunnel for Client A.
+    control.receive(createControlFrame('connect.incoming', {
+      connectionId: 'conn-active',
+      clientDeviceId: activePeer.deviceId,
+      clientIdentityKey: activePeer.publicKey,
+      authorization: 'account',
+      preferredTransports: ['lan', 'p2p', 'relay'],
+    }))
+    await flush()
+    control.receive(createControlFrame('transport.selected', {
+      connectionId: 'conn-active',
+      targetDeviceId: identity.deviceId,
+      transport: 'relay',
+    }))
+    await flush()
+    control.receive(createControlFrame('secure.handshake', {
+      connectionId: 'conn-active',
+      targetDeviceId: identity.deviceId,
+      step: 1,
+      data: toBase64Url(activeNoise.writeHandshake()),
+    }))
+    await flush()
+    expect(accepted).toHaveLength(1)
+    expect(accepted[0]?.mode).toBe('Relay')
+
+    // Client B sends signaling and non-relay selection while webrtcEnabled=false.
+    control.receive(createControlFrame('connect.incoming', {
+      connectionId: 'conn-rogue',
+      clientDeviceId: roguePeer.deviceId,
+      clientIdentityKey: roguePeer.publicKey,
+      authorization: 'account',
+      preferredTransports: ['lan', 'p2p', 'relay'],
+    }))
+    await flush()
+    control.receive(createControlFrame('signal.offer', {
+      connectionId: 'conn-rogue',
+      targetDeviceId: identity.deviceId,
+      sdp: 'v=0 offer',
+    }))
+    control.receive(createControlFrame('signal.ice', {
+      connectionId: 'conn-rogue',
+      targetDeviceId: identity.deviceId,
+      candidate: { candidate: 'candidate:0 1 udp 2122260223 192.168.1.5 5000 typ host' },
+    }))
+    control.receive(createControlFrame('signal.ice', {
+      connectionId: 'conn-unknown',
+      targetDeviceId: identity.deviceId,
+      candidate: { candidate: 'candidate:0 1 udp 2122260223 192.168.1.6 5001 typ host' },
+    }))
+    await flush()
+    expect(control.readyState).toBe(1)
+    expect(control.sent.map(frame => JSON.parse(frame).type)).not.toContain('signal.answer')
+
+    control.receive(createControlFrame('transport.selected', {
+      connectionId: 'conn-rogue',
+      targetDeviceId: identity.deviceId,
+      transport: 'lan',
+    }))
+    await flush()
+
+    expect(control.readyState).toBe(1)
+    expect(connections.close).not.toHaveBeenCalled()
+    const sentErrors = control.sent.map(frame => JSON.parse(frame)).filter(frame => frame.type === 'error')
+    expect(sentErrors.map(frame => frame.payload)).toContainEqual(expect.objectContaining({
+      code: 'CAPABILITY_NOT_SUPPORTED',
+      connectionId: 'conn-rogue',
+      retryable: false,
+    }))
+    expect(connections.closeConnection).not.toHaveBeenCalledWith('conn-active', expect.anything(), expect.anything())
+  } finally {
+    activeNoise.destroy()
     await server.stop()
   }
 })
@@ -3376,6 +4316,13 @@ exports.RTCPeerConnection = FakeNativePeerConnection
 }, 25_000)
 
 it('prioritizes interactive responses over queued large responses and reports secure channel closure instead of Control lease expired', async () => {
+  await runScenarios((['Relay', 'P2P'] as const).map(mode => ({
+    name: mode,
+    run: () => verifyResponsePriority(mode),
+  })))
+})
+
+async function verifyResponsePriority(mode: 'Relay' | 'P2P') {
   const hostKeys = generateKeyPair(new Uint8Array(32).fill(87))
   const clientKeys = generateKeyPair(new Uint8Array(32).fill(88))
   const initiator = new NoiseIkSession({
@@ -3416,9 +4363,9 @@ it('prioritizes interactive responses over queued large responses and reports se
         trustedAt: 1,
         membershipId: 'mem-prio',
       },
-      preferredTransports: ['relay'],
+      preferredTransports: [mode === 'Relay' ? 'relay' : 'p2p'],
       noise: responder,
-      transport: 'relay',
+      transport: mode === 'Relay' ? 'relay' : 'p2p',
       lease,
     } as never,
     async ciphertext => {
@@ -3443,7 +4390,7 @@ it('prioritizes interactive responses over queued large responses and reports se
     async () => {
       lease.stop()
     },
-    'Relay',
+    mode,
   )
 
   try {
@@ -3483,7 +4430,7 @@ it('prioritizes interactive responses over queued large responses and reports se
     initiator.destroy()
     await channel.close().catch(() => undefined)
   }
-})
+}
 
 it('paces bursts of 4 concurrent large session/list responses over HostServerConnection Relay without leaking timers', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] })
@@ -3587,7 +4534,14 @@ it('paces bursts of 4 concurrent large session/list responses over HostServerCon
     await vi.advanceTimersByTimeAsync(0)
     const initialBytes = data.sent.slice(1).reduce((sum, raw) => sum + Buffer.byteLength(raw, 'utf8'), 0)
     expect(initialBytes).toBeGreaterThan(0)
-    expect(initialBytes).toBeLessThanOrEqual(384 * 1024)
+    expect(initialBytes).toBeLessThanOrEqual(256 * 1024)
+
+    // Tokens refill while the socket is slow. The next full frame still has to fit.
+    const socket = Object.assign(data, { bufferedAmount: 240 * 1024 })
+    const before = data.sent.length
+    await vi.advanceTimersByTimeAsync(250)
+    expect(data.sent).toHaveLength(before)
+    socket.bufferedAmount = 0
 
     await vi.advanceTimersByTimeAsync(5_000)
     await Promise.all(sends)
@@ -3609,4 +4563,645 @@ it('paces bursts of 4 concurrent large session/list responses over HostServerCon
       vi.useRealTimers()
     }
   }
+})
+
+describe('HostServerConnection close and failure observability', () => {
+  const obsSessionDigest = createHash('sha256').update('sess-obs-1').digest('hex').slice(0, 12)
+
+  it('logs sanitized close code, allowlisted reason, session digest, uptime, and reconnect schedule when an online control connection closes', async () => {
+    await runScenarios([
+      {
+        name: '1006 close with ECONNRESET socket error logs ECONNRESET and retainOnClose',
+        code: 1006,
+        rawReason: '',
+        socketError: { error: Object.assign(new Error('read ECONNRESET 10.1.2.3:443'), { code: 'ECONNRESET' }) },
+        expectScheduled: true,
+        expected: {
+          code: 'CONNECTION_FAILED',
+          closeCode: 1006,
+          reason: 'ECONNRESET',
+          connectionSessionId: obsSessionDigest,
+          uptimeMs: 42_000,
+          retainOnClose: true,
+        },
+      },
+      {
+        name: '1006 close with untrusted wire text redacts reason to abnormal_closure',
+        code: 1006,
+        rawReason: 'Bearer secret-token-xyz from https://internal.corp/admin',
+        expectScheduled: true,
+        expected: {
+          code: 'CONNECTION_FAILED',
+          closeCode: 1006,
+          reason: 'abnormal_closure',
+          connectionSessionId: obsSessionDigest,
+          uptimeMs: 42_000,
+          retainOnClose: true,
+        },
+      },
+      {
+        name: 'Object.prototype property names and non-allowlisted error frame codes never leak into close logs',
+        code: 1006,
+        rawReason: 'constructor',
+        controlErrorCode: 'CUSTOM_SECRET_PATH_LEAK',
+        expectScheduled: true,
+        expected: {
+          code: 'CONNECTION_FAILED',
+          closeCode: 1006,
+          reason: 'abnormal_closure',
+          connectionSessionId: obsSessionDigest,
+          uptimeMs: 42_000,
+          retainOnClose: true,
+        },
+      },
+      {
+        name: '1013 rediscover gateway logs rediscover_gateway and reroute flag',
+        code: 1013,
+        rawReason: 'rediscover gateway',
+        expectScheduled: true,
+        expected: {
+          code: 'CONNECTION_FAILED',
+          closeCode: 1013,
+          reason: 'rediscover_gateway',
+          connectionSessionId: obsSessionDigest,
+          uptimeMs: 42_000,
+          retainOnClose: true,
+          reroute: true,
+        },
+      },
+      {
+        name: '4001 server shutdown logs server_shutdown and retainOnClose',
+        code: 4001,
+        rawReason: 'server shutdown',
+        expectScheduled: true,
+        expected: {
+          code: 'CONNECTION_FAILED',
+          closeCode: 4001,
+          reason: 'server_shutdown',
+          connectionSessionId: obsSessionDigest,
+          uptimeMs: 42_000,
+          retainOnClose: true,
+        },
+      },
+      {
+        name: '4002 close after successful credential refresh logs closed event with authRefreshed before immediate retry',
+        code: 4002,
+        rawReason: 'TOKEN_EXPIRED',
+        expectScheduled: false,
+        expected: {
+          code: 'AUTH_INVALID',
+          closeCode: 4002,
+          reason: 'token_expired',
+          connectionSessionId: obsSessionDigest,
+          uptimeMs: 42_000,
+          retainOnClose: false,
+          authRefreshed: true,
+        },
+      },
+    ].map(scenario => ({
+      name: scenario.name,
+      run: async () => {
+        vi.useFakeTimers()
+        try {
+          const sockets: FakeWebSocket[] = []
+          const logs = logger()
+          const api = {
+            baseUrl: 'https://server.example',
+            discoverHostGateway: vi.fn(async () => undefined),
+            forgetHostGateway: vi.fn(async () => undefined),
+            authenticate: vi.fn(async () => ({ accessToken: 'token-1' })),
+            refreshCredentials: vi.fn(async () => ({ accessToken: 'token-2' })),
+          }
+          const server = new HostServerConnection(
+            { ...config(), reconnect: { enabled: true, initialDelayMs: 100, maxDelayMs: 500, jitter: 0 } },
+            { deviceId: 'host-obs', name: 'Host', ...generateKeyPair() } as HostIdentity,
+            {} as IdentityStore,
+            api as unknown as HostServerApi,
+            { close: async () => {} } as unknown as ConnectionController,
+            logs,
+            () => {
+              const socket = new FakeWebSocket()
+              sockets.push(socket)
+              return socket
+            },
+          )
+          try {
+            server.start()
+            await vi.advanceTimersByTimeAsync(0)
+            sockets[0]!.open()
+            sockets[0]!.receive(createControlFrame('hello.ack', helloAck('sess-obs-1')))
+            await vi.advanceTimersByTimeAsync(42_000)
+
+            if (scenario.controlErrorCode !== undefined) {
+              sockets[0]!.receive(createControlFrame('error', {
+                code: scenario.controlErrorCode,
+                message: 'untrusted upstream message',
+                retryable: true,
+              }))
+              await vi.advanceTimersByTimeAsync(0)
+            }
+            if (scenario.socketError !== undefined) {
+              sockets[0]!.onerror?.(scenario.socketError)
+            }
+            sockets[0]!.close(scenario.code, scenario.rawReason)
+            await vi.advanceTimersByTimeAsync(0)
+
+            expect(logs.info).toHaveBeenCalledWith('server control connection closed', scenario.expected)
+            if (scenario.expectScheduled) {
+              expect(logs.debug).toHaveBeenCalledWith('server control reconnect scheduled', { delayMs: expect.any(Number) })
+            } else {
+              expect(api.refreshCredentials).toHaveBeenCalledTimes(1)
+              expect(sockets).toHaveLength(2)
+            }
+            const serialized = JSON.stringify((logs.info as ReturnType<typeof vi.fn>).mock.calls)
+            expect(serialized).not.toContain('sess-obs-1')
+            expect(serialized).not.toContain('secret-token-xyz')
+            expect(serialized).not.toContain('internal.corp')
+            expect(serialized).not.toContain('10.1.2.3')
+            expect(serialized).not.toContain('CUSTOM_SECRET_PATH_LEAK')
+            expect(serialized).not.toContain('constructor')
+          } finally {
+            await server.stop()
+          }
+        } finally {
+          vi.useRealTimers()
+        }
+      },
+    })))
+  })
+
+  it('logs phase, closeCode, and sanitized reason for pre-online WebSocket upgrade and hello failures', async () => {
+    await runScenarios([
+      {
+        name: 'ws_upgrade socket error extracts safe errno without leaking host details',
+        trigger: async (socket: FakeWebSocket) => {
+          socket.onerror?.({ error: Object.assign(new Error('connect ETIMEDOUT 203.0.113.10:443'), { code: 'ETIMEDOUT' }) })
+        },
+        expected: { code: 'CONNECTION_FAILED', retryable: true, phase: 'ws_upgrade', reason: 'ETIMEDOUT' },
+      },
+      {
+        name: 'ws_upgrade unexpected HTTP status extracts http_502',
+        trigger: async (socket: FakeWebSocket) => {
+          socket.onerror?.({ error: new Error('Unexpected server response: 502') })
+        },
+        expected: { code: 'CONNECTION_FAILED', retryable: true, phase: 'ws_upgrade', reason: 'http_502' },
+      },
+      {
+        name: 'ws_upgrade untrusted error message falls back to socket_error',
+        trigger: async (socket: FakeWebSocket) => {
+          socket.onerror?.({ error: new Error('Proxy auth failed for Bearer secret-xyz at https://corp.internal') })
+        },
+        expected: { code: 'CONNECTION_FAILED', retryable: true, phase: 'ws_upgrade', reason: 'socket_error' },
+      },
+      {
+        name: 'ws_upgrade 30s timeout logs upgrade_timeout and closeCode 4001',
+        trigger: async () => {
+          await vi.advanceTimersByTimeAsync(30_000)
+        },
+        expected: { code: 'CONNECTION_FAILED', retryable: true, phase: 'ws_upgrade', closeCode: 4001, reason: 'upgrade_timeout' },
+      },
+      {
+        name: 'ws_hello 10s timeout logs hello_timeout and closeCode 4001',
+        trigger: async (socket: FakeWebSocket) => {
+          socket.open()
+          await vi.advanceTimersByTimeAsync(10_000)
+        },
+        expected: { code: 'CONNECTION_FAILED', retryable: true, phase: 'ws_hello', closeCode: 4001, reason: 'hello_timeout' },
+      },
+      {
+        name: 'ws_hello early 1006 close redacts untrusted reason to abnormal_closure',
+        trigger: async (socket: FakeWebSocket) => {
+          socket.open()
+          socket.close(1006, 'raw secret-hello-text')
+        },
+        expected: { code: 'CONNECTION_FAILED', retryable: true, phase: 'ws_hello', closeCode: 1006, reason: 'abnormal_closure' },
+      },
+    ].map(scenario => ({
+      name: scenario.name,
+      run: async () => {
+        vi.useFakeTimers()
+        try {
+          const sockets: FakeWebSocket[] = []
+          const logs = logger()
+          const api = {
+            baseUrl: 'https://server.example',
+            discoverHostGateway: vi.fn(async () => undefined),
+            forgetHostGateway: vi.fn(async () => undefined),
+            authenticate: vi.fn(async () => ({ accessToken: 'token-1' })),
+            refreshCredentials: vi.fn(async () => ({ accessToken: 'token-2' })),
+          }
+          const server = new HostServerConnection(
+            { ...config(), reconnect: { enabled: false, initialDelayMs: 10, maxDelayMs: 10, jitter: 0 } },
+            { deviceId: 'host-obs', name: 'Host', ...generateKeyPair() } as HostIdentity,
+            {} as IdentityStore,
+            api as unknown as HostServerApi,
+            { close: async () => {} } as unknown as ConnectionController,
+            logs,
+            () => {
+              const socket = new FakeWebSocket()
+              sockets.push(socket)
+              return socket
+            },
+          )
+          try {
+            server.start()
+            await vi.advanceTimersByTimeAsync(0)
+            await scenario.trigger(sockets[0]!)
+            await vi.advanceTimersByTimeAsync(50)
+
+            expect(logs.warn).toHaveBeenCalledWith('server control connection failed', scenario.expected)
+            const serialized = JSON.stringify((logs.warn as ReturnType<typeof vi.fn>).mock.calls)
+            expect(serialized).not.toContain('203.0.113.10')
+            expect(serialized).not.toContain('secret-xyz')
+            expect(serialized).not.toContain('corp.internal')
+            expect(serialized).not.toContain('secret-hello-text')
+          } finally {
+            await server.stop()
+          }
+        } finally {
+          vi.useRealTimers()
+        }
+      },
+    })))
+  })
+
+  it('emits digested session IDs and allowlisted remote error codes through real SafeLogger info and warn outputs', async () => {
+    await runScenarios([
+      {
+        name: 'digests short path-like connectionSessionId in online/closed info logs and preserves authRefreshed without redaction',
+        run: async () => {
+          vi.useFakeTimers()
+          try {
+            const pathSessionId = '/tmp/sec.key'
+            const expectedDigest = createHash('sha256').update(pathSessionId).digest('hex').slice(0, 12)
+            const infoLines: string[] = []
+            const warnLines: string[] = []
+            const safeLogs = new SafeLogger({
+              debug: () => {},
+              info: line => infoLines.push(line),
+              warn: line => warnLines.push(line),
+              error: () => {},
+            }, 'debug')
+            const sockets: FakeWebSocket[] = []
+            const api = {
+              baseUrl: 'https://server.example',
+              discoverHostGateway: vi.fn(async () => undefined),
+              forgetHostGateway: vi.fn(async () => undefined),
+              authenticate: vi.fn(async () => ({ accessToken: 'token-1' })),
+              refreshCredentials: vi.fn(async () => ({ accessToken: 'token-2' })),
+            }
+            const server = new HostServerConnection(
+              { ...config(), reconnect: { enabled: true, initialDelayMs: 100, maxDelayMs: 500, jitter: 0 } },
+              { deviceId: 'host-obs', name: 'Host', ...generateKeyPair() } as HostIdentity,
+              {} as IdentityStore,
+              api as unknown as HostServerApi,
+              { close: async () => {} } as unknown as ConnectionController,
+              safeLogs,
+              () => {
+                const socket = new FakeWebSocket()
+                sockets.push(socket)
+                return socket
+              },
+            )
+            try {
+              server.start()
+              await vi.advanceTimersByTimeAsync(0)
+              sockets[0]!.open()
+              sockets[0]!.receive(createControlFrame('hello.ack', helloAck(pathSessionId)))
+              await vi.advanceTimersByTimeAsync(15_000)
+
+              sockets[0]!.close(4002, 'TOKEN_EXPIRED')
+              await vi.advanceTimersByTimeAsync(0)
+
+              const onlineLine = infoLines.find(line => line.includes('server control connection online'))
+              const closedLine = infoLines.find(line => line.includes('server control connection closed'))
+              expect(onlineLine).toBeDefined()
+              expect(closedLine).toBeDefined()
+              expect(onlineLine).toContain(`"connectionSessionId":"${expectedDigest}"`)
+              expect(closedLine).toContain(`"connectionSessionId":"${expectedDigest}"`)
+              expect(closedLine).toContain('"authRefreshed":true')
+              expect(closedLine).toContain('"retainOnClose":false')
+              expect(closedLine).toContain('"closeCode":4002')
+              expect(closedLine).toContain('"reason":"token_expired"')
+              for (const line of [...infoLines, ...warnLines]) {
+                expect(line).not.toContain(pathSessionId)
+                expect(line).not.toContain('sec.key')
+                expect(line).not.toContain('[REDACTED]')
+              }
+            } finally {
+              await server.stop()
+            }
+          } finally {
+            vi.useRealTimers()
+          }
+        },
+      },
+      {
+        name: 'filters non-allowlisted remote error codes in real SafeLogger warn and downstream ConnectionController info logs',
+        run: async () => {
+          vi.useFakeTimers()
+          try {
+            const infoLines: string[] = []
+            const warnLines: string[] = []
+            const safeLogs = new SafeLogger({
+              debug: () => {},
+              info: line => infoLines.push(line),
+              warn: line => warnLines.push(line),
+              error: () => {},
+            }, 'debug')
+            const sockets: FakeWebSocket[] = []
+            const hostKeys = generateKeyPair(new Uint8Array(32).fill(81))
+            const clientKeys = generateKeyPair(new Uint8Array(32).fill(82))
+            const hostId = { deviceId: 'host-obs', name: 'Host', ...hostKeys } as HostIdentity
+            const peer = {
+              deviceId: 'client-obs',
+              name: 'Client',
+              platform: 'android',
+              publicKey: clientKeys.publicKey,
+              fingerprint: 'CLIENT-OBS',
+              membershipId: 'member-obs',
+              trustedAt: 1,
+            } satisfies TrustedPeer
+            const identityStore = {
+              isTrusted: (deviceId: string, publicKey: string) => deviceId === peer.deviceId && publicKey === peer.publicKey,
+              trustedPeer: (deviceId: string) => deviceId === peer.deviceId ? peer : undefined,
+            } as unknown as IdentityStore
+            const realConnections = new ConnectionController(
+              identityStore,
+              () => ({ handle: vi.fn(), closePeerStreams: vi.fn(async () => undefined) } as unknown as RpcRouter),
+              safeLogs,
+            )
+            const api = {
+              baseUrl: 'https://server.example',
+              discoverHostGateway: vi.fn(async () => undefined),
+              forgetHostGateway: vi.fn(async () => undefined),
+              authenticate: vi.fn(async () => ({ accessToken: 'token-1' })),
+              refreshCredentials: vi.fn(async () => ({ accessToken: 'token-2' })),
+              deviceFor: vi.fn(async () => ({
+                deviceId: peer.deviceId,
+                name: peer.name,
+                role: 'client' as const,
+                platform: peer.platform,
+                identityKey: peer.publicKey,
+                membershipId: peer.membershipId,
+              })),
+            }
+            const server = new HostServerConnection(
+              { ...config(), reconnect: { enabled: true, initialDelayMs: 10, maxDelayMs: 10, jitter: 0 } },
+              hostId,
+              identityStore,
+              api as unknown as HostServerApi,
+              realConnections,
+              safeLogs,
+              () => {
+                const socket = new FakeWebSocket()
+                sockets.push(socket)
+                return socket
+              },
+            )
+            const clientNoise = new NoiseIkSession({
+              role: 'initiator',
+              localPrivateKey: clientKeys.privateKey,
+              localPublicKey: clientKeys.publicKey,
+              remotePublicKey: hostKeys.publicKey,
+              prologue: createNoisePrologue('conn-warn-1', hostId.deviceId, peer.deviceId),
+            })
+            try {
+              server.start()
+              await vi.advanceTimersByTimeAsync(0)
+              // 1) Pre-online remote error frame with an uppercase non-allowlisted code
+              sockets[0]!.open()
+              sockets[0]!.receive(createControlFrame('error', {
+                code: 'CUSTOM_SECRET_HOST_CODE',
+                message: 'secret upstream failure',
+                retryable: true,
+              }))
+              await vi.advanceTimersByTimeAsync(100)
+
+              // 2) Next attempt comes online, establishes a real authenticated tunnel
+              //    registered in ConnectionController, then receives a non-retryable
+              //    remote tunnel close with a path-like remote error code.
+              sockets[1]!.open()
+              sockets[1]!.receive(createControlFrame('hello.ack', helloAck('C:\\priv\\s1')))
+              await vi.advanceTimersByTimeAsync(0)
+              sockets[1]!.receive(createControlFrame('connect.incoming', {
+                connectionId: 'conn-warn-1',
+                clientDeviceId: peer.deviceId,
+                clientIdentityKey: peer.publicKey,
+                authorization: 'account',
+                preferredTransports: ['relay'],
+              }))
+              await vi.advanceTimersByTimeAsync(0)
+              sockets[1]!.receive(createControlFrame('secure.handshake', {
+                connectionId: 'conn-warn-1',
+                targetDeviceId: hostId.deviceId,
+                step: 1,
+                data: toBase64Url(clientNoise.writeHandshake()),
+              }))
+              await vi.advanceTimersByTimeAsync(0)
+              expect(realConnections.connectedPeers()).toHaveLength(1)
+
+              sockets[1]!.receive(createControlFrame('error', {
+                code: '/Users/alice/private.key',
+                message: 'tunnel failed',
+                retryable: false,
+                connectionId: 'conn-warn-1',
+              }))
+              await vi.advanceTimersByTimeAsync(0)
+              expect(realConnections.connectedPeers()).toHaveLength(0)
+
+              const controlErrorWarn = warnLines.find(line => line.includes('server returned a control error'))
+              const failedWarn = warnLines.find(line => line.includes('server control connection failed'))
+              const remoteClosedWarn = warnLines.find(line => line.includes('server closed a remote connection'))
+              const peerDisconnectedInfo = infoLines.find(line => line.includes('peer connection disconnected'))
+              expect(controlErrorWarn).toBe('[ds-harness-remote] server returned a control error {"code":"CONNECTION_FAILED","retryable":true}')
+              expect(failedWarn).toBe('[ds-harness-remote] server control connection failed {"code":"CONNECTION_FAILED","retryable":true,"phase":"ws_hello","closeCode":4001,"reason":"closed"}')
+              expect(remoteClosedWarn).toBe('[ds-harness-remote] server closed a remote connection {"code":"CONNECTION_FAILED","connectionId":"conn-warn-1","retryable":false}')
+              expect(peerDisconnectedInfo).toBe('[ds-harness-remote] peer connection disconnected {"peerDeviceId":"client-obs","connectionId":"conn-warn-1","code":"CONNECTION_FAILED","closedBy":"server","retryable":false}')
+              for (const line of [...infoLines, ...warnLines]) {
+                expect(line).not.toContain('CUSTOM_SECRET_HOST_CODE')
+                expect(line).not.toContain('/Users/alice/private.key')
+                expect(line).not.toContain('alice')
+                expect(line).not.toContain('C:\\priv\\s1')
+                expect(line).not.toContain('[REDACTED]')
+              }
+            } finally {
+              clientNoise.destroy()
+              await server.stop()
+            }
+          } finally {
+            vi.useRealTimers()
+          }
+        },
+      },
+    ])
+  })
+
+  it('supports cancellable cold-start connection delay across unattended boot, manual reconnect, resume, stop, and duplicate start', async () => {
+    const setup = () => {
+      const keys = generateKeyPair(new Uint8Array(32).fill(41))
+      const sockets: FakeWebSocket[] = []
+      const discoverHostGateway = vi.fn(async () => undefined)
+      const authenticate = vi.fn(async () => ({ accessToken: 'host-access-token' }))
+      const createWebSocket = vi.fn(() => {
+        const socket = new FakeWebSocket()
+        sockets.push(socket)
+        return socket
+      })
+      const api = {
+        baseUrl: 'https://dsh.r2049.cn',
+        forgetHostGateway: async () => undefined,
+        discoverHostGateway,
+        authenticate,
+        clearAuthorization: vi.fn(async () => true),
+      } as unknown as HostServerApi
+      const server = new HostServerConnection(
+        { ...config(), reconnect: { ...config().reconnect, enabled: true } },
+        { schemaVersion: 1, deviceId: 'host-startup-delay', name: 'Host', fingerprint: 'HOST', ...keys },
+        { trustedPeer: vi.fn() } as unknown as IdentityStore,
+        api,
+        { close: vi.fn(async () => undefined) } as unknown as ConnectionController,
+        logger(),
+        createWebSocket,
+      )
+      return { server, sockets, discoverHostGateway, authenticate, createWebSocket }
+    }
+
+    await runScenarios([
+      {
+        name: 'unattended startup waits for delayMs then connects and comes online automatically',
+        async run() {
+          vi.useFakeTimers()
+          const { server, sockets, discoverHostGateway, authenticate, createWebSocket } = setup()
+          try {
+            server.start({ delayMs: 3_000 })
+            await vi.advanceTimersByTimeAsync(2_999)
+            expect(discoverHostGateway).not.toHaveBeenCalled()
+            expect(authenticate).not.toHaveBeenCalled()
+            expect(createWebSocket).not.toHaveBeenCalled()
+            expect(server.isOnline()).toBe(false)
+            expect(server.isReconnecting()).toBe(true)
+
+            await vi.advanceTimersByTimeAsync(1)
+            expect(discoverHostGateway).toHaveBeenCalledTimes(1)
+            expect(authenticate).toHaveBeenCalledTimes(1)
+            expect(createWebSocket).toHaveBeenCalledTimes(1)
+            sockets[0]!.open()
+            sockets[0]!.receive(createControlFrame('hello.ack', helloAck('startup-session-1')))
+            await vi.advanceTimersByTimeAsync(0)
+            expect(server.isOnline()).toBe(true)
+          } finally {
+            await server.stop()
+            vi.useRealTimers()
+          }
+        },
+      },
+      {
+        name: 'manual reconnect skips startup delay immediately without duplicate connects',
+        async run() {
+          vi.useFakeTimers()
+          const { server, sockets, discoverHostGateway, authenticate, createWebSocket } = setup()
+          try {
+            server.start({ delayMs: 10_000 })
+            await vi.advanceTimersByTimeAsync(500)
+            expect(createWebSocket).not.toHaveBeenCalled()
+
+            server.reconnect()
+            server.reconnect()
+            await vi.advanceTimersByTimeAsync(0)
+            expect(discoverHostGateway).toHaveBeenCalledTimes(1)
+            expect(authenticate).toHaveBeenCalledTimes(1)
+            expect(createWebSocket).toHaveBeenCalledTimes(1)
+            sockets[0]!.open()
+            sockets[0]!.receive(createControlFrame('hello.ack', helloAck('manual-session-1')))
+            await vi.advanceTimersByTimeAsync(0)
+            expect(server.isOnline()).toBe(true)
+
+            // Advancing past the original delay must not trigger a second connection.
+            await vi.advanceTimersByTimeAsync(15_000)
+            expect(createWebSocket).toHaveBeenCalledTimes(1)
+          } finally {
+            await server.stop()
+            vi.useRealTimers()
+          }
+        },
+      },
+      {
+        name: 'consecutive resume calls skip startup delay immediately without queuing an extra restart',
+        async run() {
+          vi.useFakeTimers()
+          const { server, sockets, authenticate, createWebSocket } = setup()
+          try {
+            server.start({ delayMs: 10_000 })
+            await vi.advanceTimersByTimeAsync(200)
+            expect(createWebSocket).not.toHaveBeenCalled()
+
+            // Two synchronous resume() calls before run() resumes must both
+            // take the startup-delay wake path without arming resumeQueued.
+            server.resume()
+            server.resume()
+            await vi.advanceTimersByTimeAsync(0)
+            expect(authenticate).toHaveBeenCalledTimes(1)
+            expect(createWebSocket).toHaveBeenCalledTimes(1)
+            sockets[0]!.open()
+            sockets[0]!.receive(createControlFrame('hello.ack', helloAck('resume-session-1')))
+            await vi.advanceTimersByTimeAsync(0)
+            expect(server.isOnline()).toBe(true)
+
+            // A terminal close must end the loop without a queued extra start.
+            sockets[0]!.close(4004, 'device revoked')
+            await vi.advanceTimersByTimeAsync(15_000)
+            expect(server.lastError()).toBe('DEVICE_REVOKED')
+            expect(authenticate).toHaveBeenCalledTimes(1)
+            expect(createWebSocket).toHaveBeenCalledTimes(1)
+          } finally {
+            await server.stop()
+            vi.useRealTimers()
+          }
+        },
+      },
+      {
+        name: 'stop during startup delay cancels timer and never triggers a late connection',
+        async run() {
+          vi.useFakeTimers()
+          const { server, discoverHostGateway, authenticate, createWebSocket } = setup()
+          try {
+            server.start({ delayMs: 3_000 })
+            await vi.advanceTimersByTimeAsync(500)
+            await server.stop()
+            await vi.advanceTimersByTimeAsync(10_000)
+            expect(discoverHostGateway).not.toHaveBeenCalled()
+            expect(authenticate).not.toHaveBeenCalled()
+            expect(createWebSocket).not.toHaveBeenCalled()
+            expect(server.isOnline()).toBe(false)
+            expect(server.isReconnecting()).toBe(false)
+          } finally {
+            vi.useRealTimers()
+          }
+        },
+      },
+      {
+        name: 'repeated start calls do not create multiple timers or duplicate connections',
+        async run() {
+          vi.useFakeTimers()
+          const { server, createWebSocket } = setup()
+          try {
+            server.start({ delayMs: 3_000 })
+            server.start({ delayMs: 3_000 })
+            server.start({ delayMs: 100 })
+            expect(vi.getTimerCount()).toBe(1)
+
+            await vi.advanceTimersByTimeAsync(2_999)
+            expect(createWebSocket).not.toHaveBeenCalled()
+
+            await vi.advanceTimersByTimeAsync(1)
+            expect(createWebSocket).toHaveBeenCalledTimes(1)
+          } finally {
+            await server.stop()
+            vi.useRealTimers()
+          }
+        },
+      },
+    ])
+  })
 })

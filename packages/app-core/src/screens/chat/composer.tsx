@@ -1,11 +1,12 @@
 import { BusySendActions, type BusyActions } from './busy-send-actions'
 import { ArrowUp, CircleStop, Plus, Zap } from 'lucide-react-native'
-import { useMemo, useState, type ReactNode, type RefObject } from 'react'
+import { useCallback, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { ActivityIndicator, Pressable, Text, TextInput, View } from 'react-native'
 import { useInputFocus } from '../../ui/themed-text-input'
 import { strings } from '../../locales/i18n'
 import type { RemoteSession } from '../../types'
 import { useComposerDraftMirror } from './composer-input-mirror'
+import { useComposerTextOffset } from './composer-text-offset'
 import { ComposerQuoteList } from './composer-quote-list'
 import { MentionPopover, splitDraftSegments, type MentionGroup } from '../../ui/mention-popover'
 import { useTheme } from '../../ui/theme-context'
@@ -13,6 +14,7 @@ import { useThemedStyles } from '../../ui/use-themed-styles'
 import { ExpandCornerIcon } from '../../ui/composer-expand-icons'
 import { triggerLightHaptic } from '../../ui/haptics'
 import { shouldShowExpandCorner } from './composer-gate'
+import { resolveHardwareEnterAction, useHardwareEnterSend } from './hardware-enter'
 import { createStyles } from './styles'
 
 type BackendChatTextKeys = Record<
@@ -88,6 +90,7 @@ export function ChatComposer({ backend, draft, quotes, onRemoveQuote, headerSlot
   const focus = useInputFocus({ cursorColor: colors.accent })
   const styles = useThemedStyles(createStyles)
   const { composerInputRef, mentionType, mentionGroups, selection, closeMention, onChangeText, onSelectionChange } = input
+  const firstMentionItem = mentionGroups.find(group => group.items.length > 0)?.items[0]
   // Display mirror: the store round-trip can commit a frame late, and on
   // Android a late commit flashes the pre-edit text back into the field.
   const { localDraft, localDraftRef, report } = useComposerDraftMirror(draft, onChangeText)
@@ -99,7 +102,7 @@ export function ChatComposer({ backend, draft, quotes, onRemoveQuote, headerSlot
   const inputChildren = useMemo(
     () => (hasTokens
       ? (
-        <Text style={{ fontSize: 16, lineHeight: 22 }}>
+        <Text>
           {draftSegments.map((segment, index) => (
             <Text key={index} style={segment.token ? styles.draftReference : styles.draftText}>{segment.text}</Text>
           ))}
@@ -116,7 +119,60 @@ export function ChatComposer({ backend, draft, quotes, onRemoveQuote, headerSlot
   const hasQuotes = quotes !== undefined && quotes.length > 0
   const effectiveContentHeight = localDraft.length === 0 ? 0 : contentHeight
   const dual = busyActions && hasComposerContent && !sending
+  const localInputRef = useRef<TextInput | null>(null)
+  const assignInputRef = useCallback((node: TextInput | null) => {
+    localInputRef.current = node
+    if (composerInputRef) composerInputRef.current = node
+  }, [composerInputRef])
+  const hardwareEnterActionRef = useRef({
+    editable,
+    sendDisabled,
+    sending,
+    stopping,
+    dual: Boolean(dual),
+    busyActions,
+    mentionOpen: mentionType !== null && firstMentionItem !== undefined,
+    onMentionEnter: () => firstMentionItem?.onPress(),
+    onSubmit,
+  })
+  hardwareEnterActionRef.current = {
+    editable,
+    sendDisabled,
+    sending,
+    stopping,
+    dual: Boolean(dual),
+    busyActions,
+    mentionOpen: mentionType !== null && firstMentionItem !== undefined,
+    onMentionEnter: () => firstMentionItem?.onPress(),
+    onSubmit,
+  }
+  const hardwareEnter = useHardwareEnterSend({
+    inputRef: localInputRef,
+    enabled: editable,
+    onTrigger: () => {
+      const state = hardwareEnterActionRef.current
+      const action = resolveHardwareEnterAction({
+        editable: state.editable,
+        sendDisabled: state.sendDisabled,
+        sending: state.sending,
+        stopping: state.stopping,
+        busyActionsActive: state.dual,
+        mentionOpen: state.mentionOpen,
+      })
+      if (action === 'ignore') return
+      if (action === 'mention') {
+        state.onMentionEnter()
+        return
+      }
+      if (action === 'busy-preferred' && state.busyActions) {
+        void state.busyActions.submit(state.busyActions.preferred)
+        return
+      }
+      state.onSubmit()
+    },
+  })
   const isStacked = dual || hasQuotes || localDraft.includes('\n') || (localDraft.length > 0 && wrapsInline)
+  const textOffset = useComposerTextOffset(localInputRef, isStacked ? '' : localDraft || resolvedPlaceholder, contentHeight)
   const showExpand = isStacked && onOpenExpand !== undefined && shouldShowExpandCorner({
     draft: localDraft,
     contentHeight: effectiveContentHeight,
@@ -166,13 +222,13 @@ export function ChatComposer({ backend, draft, quotes, onRemoveQuote, headerSlot
             ]}
           >
             <TextInput
-              ref={composerInputRef}
+              ref={assignInputRef}
               textBreakStrategy="simple"
               accessibilityLabel={resolvedLabel}
               style={[
                 styles.composerInput,
                 isStacked && styles.composerInputStacked,
-                localDraft.length === 0 && styles.composerInputEmpty,
+                textOffset !== 0 && { transform: [{ translateY: textOffset }] },
                 compactComposer && { maxHeight: composerInputMaxHeight },
               ]}
               value={!hasTokens ? localDraft : undefined}
@@ -190,6 +246,14 @@ export function ChatComposer({ backend, draft, quotes, onRemoveQuote, headerSlot
               multiline
               editable={editable}
               {...focus.inputProps}
+              onFocus={event => {
+                focus.inputProps.onFocus?.(event)
+                hardwareEnter.onFocus()
+              }}
+              onBlur={event => {
+                focus.inputProps.onBlur?.(event)
+                hardwareEnter.onBlur()
+              }}
               children={inputChildren}
             />
           </View>

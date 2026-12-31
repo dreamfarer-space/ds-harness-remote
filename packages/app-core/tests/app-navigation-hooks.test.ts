@@ -2,134 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { runScenarios } from '../../../scripts/test-scenarios.mjs'
 import type { AppRoute } from '../src/lib/navigation'
 import { strings as zhCN } from '../src/locales/i18n'
-import type { RemoteDevice, RemoteSession } from '../src/types'
+import { useSettingsReadsForStack } from '../src/screens/settings/settings-reads'
+import type { DeviceIdentity, RemoteDevice, RemoteSession } from '../src/types'
+import { createDeferred } from './deferred'
 
-interface Deferred<T> {
-  promise: Promise<T>
-  resolve: (value: T) => void
-  reject: (error: unknown) => void
-}
-
-function createDeferred<T>(): Deferred<T> {
-  let resolve!: (value: T) => void
-  let reject!: (error: unknown) => void
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res
-    reject = rej
-  })
-  return { promise, resolve, reject }
-}
-
-const hookHarness = vi.hoisted(() => {
-  let cursor = 0
-  let refSlots: Array<{ current: unknown } | undefined> = []
-  let stateSlots: Array<{ value: unknown; setter: (next: unknown) => void } | undefined> = []
-  let memoSlots: Array<{ deps?: readonly unknown[]; value: unknown } | undefined> = []
-  let effectSlots: Array<{ deps?: readonly unknown[]; cleanup?: () => void } | undefined> = []
-  let pendingEffects: Array<{
-    idx: number
-    deps?: readonly unknown[]
-    effect: () => void | (() => void)
-    prevCleanup?: () => void
-  }> = []
-  let dirty = false
-
-  const depsChanged = (prev?: readonly unknown[], next?: readonly unknown[]) =>
-    prev === undefined
-    || next === undefined
-    || prev.length !== next.length
-    || prev.some((dep, i) => !Object.is(dep, next[i]))
-
-  const reset = () => {
-    for (const slot of effectSlots) slot?.cleanup?.()
-    cursor = 0
-    refSlots = []
-    stateSlots = []
-    memoSlots = []
-    effectSlots = []
-    pendingEffects = []
-    dirty = false
-  }
-
-  const runRender = <T,>(render: () => T): T => {
-    cursor = 0
-    dirty = false
-    const result = render()
-    const effects = pendingEffects.splice(0)
-    for (const item of effects) {
-      item.prevCleanup?.()
-      const existing = effectSlots[item.idx]
-      if (existing !== undefined) existing.cleanup = undefined
-    }
-    for (const item of effects) {
-      const cleanup = item.effect()
-      effectSlots[item.idx] = {
-        deps: item.deps,
-        cleanup: typeof cleanup === 'function' ? cleanup : undefined,
-      }
-    }
-    return result
-  }
-
-  const flush = <T,>(render: () => T, maxPasses = 8): T => {
-    let result = runRender(render)
-    for (let pass = 0; pass < maxPasses && dirty; pass += 1) {
-      result = runRender(render)
-    }
-    return result
-  }
-
-  return {
-    reset,
-    runRender,
-    flush,
-    useRef<T>(initial: T): { current: T } {
-      const idx = cursor++
-      if (refSlots[idx] === undefined) refSlots[idx] = { current: initial }
-      return refSlots[idx] as { current: T }
-    },
-    useState<T>(initial: T | (() => T)): [T, (next: T | ((prev: T) => T)) => void] {
-      const idx = cursor++
-      if (stateSlots[idx] === undefined) {
-        const value = typeof initial === 'function' ? (initial as () => T)() : initial
-        const slot = {
-          value,
-          setter: (next: unknown) => {
-            const resolved = typeof next === 'function'
-              ? (next as (prev: T) => T)(slot.value as T)
-              : (next as T)
-            if (!Object.is(slot.value, resolved)) {
-              slot.value = resolved
-              dirty = true
-            }
-          },
-        }
-        stateSlots[idx] = slot
-      }
-      const slot = stateSlots[idx]!
-      return [slot.value as T, slot.setter as (next: T | ((prev: T) => T)) => void]
-    },
-    useMemo<T>(factory: () => T, deps?: readonly unknown[]): T {
-      const idx = cursor++
-      const prev = memoSlots[idx]
-      if (prev === undefined || depsChanged(prev.deps, deps)) {
-        const value = factory()
-        memoSlots[idx] = { deps, value }
-        return value
-      }
-      return prev.value as T
-    },
-    useCallback<T extends (...args: never[]) => unknown>(fn: T, deps?: readonly unknown[]): T {
-      return hookHarness.useMemo(() => fn, deps)
-    },
-    useEffect(effect: () => void | (() => void), deps?: readonly unknown[]): void {
-      const idx = cursor++
-      const prev = effectSlots[idx]
-      if (prev === undefined || depsChanged(prev.deps, deps)) {
-        pendingEffects.push({ idx, deps, effect, prevCleanup: prev?.cleanup })
-      }
-    },
-  }
+const hookHarness = await vi.hoisted(async () => {
+  const { createHookHarness } = await import('./hook-harness')
+  return createHookHarness()
 })
 
 const mocks = vi.hoisted(() => {
@@ -214,11 +93,11 @@ vi.mock('react', async importOriginal => {
   const actual = await importOriginal<typeof import('react')>()
   return {
     ...actual,
-    useRef: <T,>(initial: T) => hookHarness.useRef(initial),
-    useState: <T,>(initial: T | (() => T)) => hookHarness.useState(initial),
-    useMemo: <T,>(factory: () => T, deps?: readonly unknown[]) => hookHarness.useMemo(factory, deps),
-    useCallback: <T extends (...args: never[]) => unknown>(fn: T, deps?: readonly unknown[]) => hookHarness.useCallback(fn, deps),
-    useEffect: (effect: () => void | (() => void), deps?: readonly unknown[]) => hookHarness.useEffect(effect, deps),
+    useRef: hookHarness.useRef,
+    useState: hookHarness.useState,
+    useMemo: hookHarness.useMemo,
+    useCallback: hookHarness.useCallback,
+    useEffect: hookHarness.useEffect,
   }
 })
 
@@ -399,6 +278,198 @@ describe('useNavigationStack', () => {
     nav.backFromRemoteHosts()
     nav = hookHarness.flush(() => useNavigationStack())
     expect(nav.route).toEqual({ name: 'chat' })
+
+    // Nested multi-level settings routes push/pop sequentially (including 4-level DS Bot group -> tab).
+    nav.push({ name: 'settings', page: 'root' })
+    nav = hookHarness.flush(() => useNavigationStack())
+    nav.push({ name: 'settings', page: 'bots' })
+    nav = hookHarness.flush(() => useNavigationStack())
+    nav.push({ name: 'settings', page: 'bots', botGroup: 'basics' })
+    nav = hookHarness.flush(() => useNavigationStack())
+    nav.push({ name: 'settings', page: 'bots', botGroup: 'basics', botTab: 'models' })
+    nav = hookHarness.flush(() => useNavigationStack())
+    expect(nav.routes).toEqual([
+      { name: 'chat' },
+      { name: 'settings', page: 'root' },
+      { name: 'settings', page: 'bots' },
+      { name: 'settings', page: 'bots', botGroup: 'basics' },
+      { name: 'settings', page: 'bots', botGroup: 'basics', botTab: 'models' },
+    ])
+    nav.pop()
+    nav = hookHarness.flush(() => useNavigationStack())
+    expect(nav.route).toEqual({ name: 'settings', page: 'bots', botGroup: 'basics' })
+    nav.pop()
+    nav = hookHarness.flush(() => useNavigationStack())
+    expect(nav.route).toEqual({ name: 'settings', page: 'bots' })
+
+    // replaceSettingsSection replaces trailing settings entries cleanly for wide splitNav sidebar switches.
+    nav.replaceSettingsSection('connection')
+    nav = hookHarness.flush(() => useNavigationStack())
+    expect(nav.routes).toEqual([
+      { name: 'chat' },
+      { name: 'settings', page: 'root' },
+      { name: 'settings', page: 'connection' },
+    ])
+    nav.push({ name: 'settings', page: 'diagnostics' })
+    nav = hookHarness.flush(() => useNavigationStack())
+
+    // exitSettings pops all trailing settings entries back to chat.
+    nav.exitSettings()
+    nav = hookHarness.flush(() => useNavigationStack())
+    expect(nav.routes).toEqual([{ name: 'chat' }])
+
+    // exitSettingsImmediate ignores mismatched top ids and exits without exitingLayer on match.
+    nav.push({ name: 'settings', page: 'root' })
+    nav = hookHarness.flush(() => useNavigationStack())
+    nav.push({ name: 'settings', page: 'connection' })
+    nav = hookHarness.flush(() => useNavigationStack())
+    const connectionEntryId = nav.stack[nav.stack.length - 1]!.id
+    nav.exitSettingsImmediate(connectionEntryId + 99)
+    nav = hookHarness.flush(() => useNavigationStack())
+    expect(nav.routes.length).toBe(3)
+    nav.exitSettingsImmediate(connectionEntryId)
+    nav = hookHarness.flush(() => useNavigationStack())
+    expect(nav.routes).toEqual([{ name: 'chat' }])
+    expect(nav.exitingLayer).toBeUndefined()
+
+    // reset clears settings stack back to server on sign-out.
+    nav.push({ name: 'settings', page: 'chat' })
+    nav = hookHarness.flush(() => useNavigationStack())
+    nav.push({ name: 'settings', page: 'picker:permission' })
+    nav = hookHarness.flush(() => useNavigationStack())
+    nav.reset({ name: 'server' })
+    nav = hookHarness.flush(() => useNavigationStack())
+    expect(nav.routes).toEqual([{ name: 'server' }])
+  })
+
+  it('shares pending and resolved membership across wide sections only for the same settings session and identity', async () => {
+    const render = () => hookHarness.flush(() => {
+      const nav = useNavigationStack()
+      return { nav, reads: useSettingsReadsForStack(nav.stack) }
+    })
+    const { nav } = render()
+    nav.push({ name: 'settings' })
+    const identity = {} as DeviceIdentity
+    const query = () => render().reads.membership(identity, 'https://a.example', 'a')
+    const first = query()
+    const pending = createDeferred<{ status: 'active' }>()
+    const request = vi.fn(() => pending.promise)
+    const result = first.load(request)
+    nav.replaceSettingsSection('storage')
+    render()
+    nav.replaceSettingsSection('account')
+    await query().load(request)
+    pending.resolve({ status: 'active' })
+    await result
+    await query().load(request)
+    expect(request).toHaveBeenCalledTimes(1)
+    expect(query().getState().value?.status).toBe('active')
+    const { membership } = render().reads
+    expect(membership({ ...identity }, 'https://a.example', 'a').getState().value).toBeUndefined()
+    expect(membership(identity, 'https://a.example', 'b').getState().value).toBeUndefined()
+    expect(membership(identity, 'https://b.example', 'b').getState().value).toBeUndefined()
+    const previous = query()
+    nav.exitSettings()
+    render()
+    nav.push({ name: 'settings' })
+    expect(query()).not.toBe(previous)
+    await query().load(async () => { throw new Error('offline') })
+    expect(query().getState().value).toBeNull()
+    await query().load(request)
+    expect(query().getState().value?.status).toBe('active')
+  })
+
+  it('reuses DS Bot reads across group and tab layers, and isolates new connections and visits', async () => {
+    const call = vi.fn(async (endpoint: string) => ({ endpoint }))
+    const client = { call }
+    const render = () => hookHarness.flush(() => {
+      const nav = useNavigationStack()
+      return { nav, reads: useSettingsReadsForStack(nav.stack) }
+    })
+    const { nav } = render()
+    nav.push({ name: 'settings' })
+    nav.push({ name: 'settings', page: 'bots' })
+    const root = render().reads.bots(client)
+    root.load(null, null)
+    expect(call.mock.calls.map(([op]) => op)).toEqual(['usage'])
+    nav.push({ name: 'settings', page: 'bots', botGroup: 'basics' })
+    render().reads.bots(client).load('basics', null)
+    nav.push({ name: 'settings', page: 'bots', botGroup: 'basics', botTab: 'models' })
+    render().reads.bots(client).load('basics', 'models')
+    await vi.waitFor(() => expect(root.providers.getState().value).toEqual([]))
+    nav.pop()
+    render().reads.bots(client).load('basics', null)
+    nav.pop()
+    render().reads.bots(client).load(null, null)
+    expect(call.mock.calls.map(([op]) => op)).toEqual(['usage', 'providers', 'local-agents'])
+    expect(render().reads.bots({ call }).providers.getState().value).toBeUndefined()
+    root.load('basics', 'models', true)
+    expect(call).toHaveBeenCalledTimes(4)
+    nav.pop()
+    render()
+    nav.push({ name: 'settings', page: 'bots' })
+    expect(render().reads.bots(client)).not.toBe(root)
+  })
+
+  it('deduplicates consecutive identical pushes across same-frame double-taps and flushes', () => {
+    let nav = hookHarness.flush(() => useNavigationStack())
+    nav.reset({ name: 'chat' })
+    nav = hookHarness.flush(() => useNavigationStack())
+
+    // Same-frame rapid double-tap before React flushes state.
+    nav.push({ name: 'settings' })
+    nav.push({ name: 'settings' })
+    nav = hookHarness.flush(() => useNavigationStack())
+    expect(nav.routes).toEqual([{ name: 'chat' }, { name: 'settings' }])
+
+    // Duplicate push after flush (including implicit undefined vs explicit 'root').
+    nav.push({ name: 'settings' })
+    nav.push({ name: 'settings', page: 'root' })
+    nav = hookHarness.flush(() => useNavigationStack())
+    expect(nav.routes).toEqual([{ name: 'chat' }, { name: 'settings' }])
+
+    // Pushing a distinct nested settings page still appends normally, then deduplicates.
+    nav.push({ name: 'settings', page: 'bots' })
+    nav.push({ name: 'settings', page: 'bots' })
+    nav = hookHarness.flush(() => useNavigationStack())
+    expect(nav.routes).toEqual([
+      { name: 'chat' },
+      { name: 'settings' },
+      { name: 'settings', page: 'bots' },
+    ])
+
+    nav.push({ name: 'settings', page: 'bots', botGroup: 'basics' })
+    nav.push({ name: 'settings', page: 'bots', botGroup: 'basics' })
+    nav = hookHarness.flush(() => useNavigationStack())
+    expect(nav.routes).toEqual([
+      { name: 'chat' },
+      { name: 'settings' },
+      { name: 'settings', page: 'bots' },
+      { name: 'settings', page: 'bots', botGroup: 'basics' },
+    ])
+
+    nav.push({ name: 'settings', page: 'bots', botGroup: 'basics', botTab: 'models' })
+    nav.push({ name: 'settings', page: 'bots', botGroup: 'basics', botTab: 'models' })
+    nav = hookHarness.flush(() => useNavigationStack())
+    expect(nav.routes).toEqual([
+      { name: 'chat' },
+      { name: 'settings' },
+      { name: 'settings', page: 'bots' },
+      { name: 'settings', page: 'bots', botGroup: 'basics' },
+      { name: 'settings', page: 'bots', botGroup: 'basics', botTab: 'models' },
+    ])
+
+    nav.push({ name: 'settings', page: 'picker:permission' })
+    nav.push({ name: 'settings', page: 'picker:permission' })
+    nav = hookHarness.flush(() => useNavigationStack())
+    expect(nav.routes).toEqual([
+      { name: 'chat' },
+      { name: 'settings' },
+      { name: 'settings', page: 'bots' },
+      { name: 'settings', page: 'bots', botGroup: 'basics' },
+      { name: 'settings', page: 'bots', botGroup: 'basics', botTab: 'models' },
+      { name: 'settings', page: 'picker:permission' },
+    ])
   })
 })
 

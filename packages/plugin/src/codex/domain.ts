@@ -32,10 +32,13 @@ import { setBoundedLru } from '../attention-tracker/helpers.js'
 import { codexBinaryCandidates, codexBinaryCandidatesAsync } from './binary-discovery.js'
 import { CodexFrameBuffer, MAX_BUFFERED_CODEX_FRAMES } from './frame-buffer.js'
 import { CodexHistoryReader } from './history-reader.js'
+import { CodexDrafts } from './visible-drafts.js'
+import { desktopActivity, desktopCandidate, type DesktopActivity } from './desktop-activity.js'
+import { goCodexThreadHistory, goTextItem, type GoCodexHistory } from '../hive/history.js'
 import { codexThreadGoal, parseCodexCall, threadIdFromParams } from './method-policy.js'
 import { CodexPeerBridge, type PublishCodexFrame } from './peer-bridge.js'
 import { codexPermissionPresetFromResponse } from './permissions.js'
-import { dispatchCodexRpcCall, type CodexRpcContext } from './rpc-handlers.js'
+import { dispatchCodexRpcCall, type CodexCallHooks, type CodexRpcContext } from './rpc-handlers.js'
 import {
   accountCanRun, buildAttentionSessionInfo, canTryNextBinary, codexThreadMeta, errorCode,
   extractThreadId, extractTurnId, goalRetainsThread, isActiveGoal, isRecord, isResponseTooLargeError,
@@ -43,6 +46,7 @@ import {
   sanitizeCodexInboundParams, type CodexThreadMeta,
 } from './sanitizers.js'
 import { CodexThreadLifecycle } from './thread-lifecycle.js'
+import { CodexAutoTitles } from './auto-title.js'
 import { CodexWorkspaceAuthorityService } from './workspace-authority.js'
 
 export { codexBinaryCandidates, codexBinaryCandidatesAsync, MAX_BUFFERED_CODEX_FRAMES }
@@ -66,13 +70,14 @@ export class CodexRemoteDomain {
   private readonly threadGoals = new Map<string, { active: boolean; goalActive?: boolean }>()
   private readonly peerDeviceIds = new Map<string, string>()
   private readonly permissionPresets = new Map<string, CodexPermissionPreset>()
-  // A released thread has no live policy. Keep a bounded display hint only.
+  // A released thread has no live policy. Only the Host may restore its bounded record.
   private readonly lastConfirmedPresets = new Map<string, CodexPermissionPreset>()
   private readonly threadMeta = new Map<string, CodexThreadMeta>()
   private readonly pendingTaskNames = new Map<string, symbol>()
   private readonly inboundChains = new Map<string, Promise<void>>()
   private readonly pendingRequestThreads = new Map<string | number, { id: string | number; threadId: string }>()
   private readonly workspaceAuthority: CodexWorkspaceAuthorityService
+  private readonly drafts = new CodexDrafts()
   private readonly historyReader: CodexHistoryReader
   private readonly frameBuffer: CodexFrameBuffer
   private readonly approvalsAndTurns: CodexApprovalTurnCoordinator
@@ -104,8 +109,13 @@ export class CodexRemoteDomain {
   ) {
     const callUpstream = (method: string, params: unknown, timeoutMs?: number) => this.callUpstream(method, params, timeoutMs)
     this.workspaceAuthority = new CodexWorkspaceAuthorityService(callUpstream)
+    // Only chat RPCs can opt in. File, terminal and upload lookups continue to
+    // use the original project authority and its own in-flight checks.
+    const chatAuthority = process.env.DSH_REMOTE_CODEX_INCLUDE_PROJECTLESS === '1'
+      ? new CodexWorkspaceAuthorityService(callUpstream, true)
+      : this.workspaceAuthority
     this.historyReader = new CodexHistoryReader(
-      threadId => this.workspaceAuthority.readKnownThread(threadId),
+      threadId => chatAuthority.readHistoryThread(threadId),
       callUpstream,
       this.logger,
     )
@@ -146,7 +156,7 @@ export class CodexRemoteDomain {
       getPeerDeviceId: connectionId => this.peerDeviceIds.get(connectionId) ?? connectionId,
       hasSubscriber: threadId => this.hasSubscriber(threadId),
       callUpstream,
-      workspaceAuthority: this.workspaceAuthority,
+      workspaceAuthority: chatAuthority,
       historyReader: this.historyReader,
       frameBuffer: this.frameBuffer,
       approvalsAndTurns: this.approvalsAndTurns,
@@ -229,6 +239,12 @@ export class CodexRemoteDomain {
     return this.isAvailable() && this.peers.has(connectionId)
   }
 
+  async hiveWorkspaceRoots(connectionId: string): Promise<string[]> {
+    if (!this.hasWorkspacePeer(connectionId)) return []
+    const { roots } = await this.workspaceAuthority.readWorkspaceAuthority()
+    return this.hasWorkspacePeer(connectionId) ? roots : []
+  }
+
   /** Host-level workspace lookup (independent of a specific peer connection) for turn-diff capture. */
   async resolveThreadWorkspaceForHost(threadId: string): Promise<string | undefined> {
     if (this.closed) return undefined
@@ -249,11 +265,11 @@ export class CodexRemoteDomain {
     return bridge
   }
 
-  async call(connectionId: string, input: unknown): Promise<unknown> {
+  async call(connectionId: string, input: unknown, hooks?: CodexCallHooks): Promise<unknown> {
     const envelope = parseCallEnvelope(input)
     const call = parseCodexCall(envelope.method, envelope.params)
     const assertCurrent = this.captureCallScope(connectionId)
-    const diagnosticScope = { authorized: false }
+    const diagnosticScope = { ...hooks, authorized: false }
     const threadId = threadIdFromParams(call.params)
     const action = async () => {
       try {
@@ -276,6 +292,105 @@ export class CodexRemoteDomain {
       }
     }
     return threadId === undefined ? action() : this.threadLifecycle.use(threadId, action)
+  }
+
+  async resumeHiveThread(connectionId: string, peer: CodexPeerBridge, threadId: string) {
+    if (this.peers.get(connectionId) !== peer) throw new RpcError('CODEX_CONNECTION_CLOSED', 'The Codex connection is closed.')
+    const appServer = this.requireAppServer()
+    let resumed = false
+    const release = async () => {
+      if (!resumed) return
+      resumed = false
+      // Detaching a peer releases its threads. Never unsubscribe a replacement
+      // server or remove any reader's streams via the public unsubscribe RPC.
+      if (this.appServer !== appServer || this.peers.get(connectionId) !== peer ||
+        !this.peerThreads.get(connectionId)?.has(threadId)) return
+      await this.releaseThread(threadId)
+    }
+    try {
+      const result = await this.call(connectionId, { method: 'thread/resume', params: { threadId } }, {
+        onThreadResumed: () => { resumed = true },
+      })
+      return { result, release }
+    } catch (error) {
+      await release().catch(() => undefined)
+      throw error
+    }
+  }
+
+  async hiveRevision(connectionId: string, peer: CodexPeerBridge, threadId: string) {
+    if (this.peers.get(connectionId) !== peer) throw new RpcError('CODEX_CONNECTION_CLOSED', 'The Codex connection is closed.')
+    parseCodexCall('dsh/sessionHistory', { threadId })
+    const check = this.captureCallScope(connectionId)
+    const revision = await this.historyReader.revision(threadId)
+    check()
+    return revision
+  }
+
+  // Private to the authenticated Go reader. This is not a client RPC.
+  async probeHiveDesktop(connectionId: string, peer: CodexPeerBridge, threadId: string, cwd: string, cursor: DesktopActivity) {
+    if (process.env.DSH_GO_OWNER_WATCH !== '1' || this.peers.get(connectionId) !== peer) return
+    parseCodexCall('dsh/sessionHistory', { threadId })
+    const check = this.captureCallScope(connectionId)
+    const result = await this.historyReader.probeDesktop(threadId, cwd, cursor, check)
+    check()
+    return result
+  }
+
+  /** Internal Go reader. Do not apply native tool/image pagination to a text-only feed. */
+  async readHiveHistory(
+    connectionId: string, peer: CodexPeerBridge, threadId: string, cwd?: string, limit?: number, prepareResume = false,
+    check?: () => void,
+  ): Promise<GoCodexHistory> {
+    if (this.peers.get(connectionId) !== peer) {
+      throw new RpcError('CODEX_CONNECTION_CLOSED', 'The Codex connection is closed.')
+    }
+    parseCodexCall('dsh/sessionHistory', { threadId })
+    const assertPeer = this.captureCallScope(connectionId)
+    const assertCurrent = () => {
+      assertPeer()
+      check?.()
+    }
+    const history = await this.useThread(threadId, async () => {
+      assertCurrent()
+      const watermark = prepareResume ? this.frameBuffer.currentSeq() : undefined
+      const thread = await this.historyReader.readThreadForHistory(connectionId, threadId, assertCurrent, goTextItem)
+      assertCurrent()
+      if (thread.archived === true && (prepareResume || process.env.DSH_REMOTE_CODEX_ARCHIVED_PREVIEWS !== '1')) {
+        throw new RpcError('CODEX_THREAD_NOT_ALLOWED', 'Archived threads are available for preview only.')
+      }
+      const candidate = process.env.DSH_GO_OWNER_WATCH === '1' && limit === undefined &&
+        (!cwd || thread.cwd === cwd) ? desktopCandidate(thread) : undefined
+      const activity = candidate ? await desktopActivity(
+        (method, params, timeout) => this.callUpstream(method, params, timeout), assertCurrent, threadId, candidate,
+      ).catch(() => undefined) : undefined
+      assertCurrent()
+      const turns = thread.turns
+      const projected = activity && Array.isArray(turns)
+        ? { ...thread, turns: [...turns.slice(0, -1), { ...turns.at(-1), status: 'inProgress' }] } : thread
+      const result = goCodexThreadHistory(projected, threadId, cwd, limit, true)
+      if (activity && result.historyOnly) return goCodexThreadHistory(thread, threadId, cwd, limit, true)
+      if (activity) result.desktopActivity = activity
+      if (process.env.DSH_GO_OWNER_WATCH === '1' && !prepareResume && limit === undefined &&
+        !result.historyOnly && !activity && result.activeTurnId && thread.archived !== true &&
+        isRecord(thread.status) && thread.status.type === 'active') {
+        result.draft = this.drafts.source(threadId, result.activeTurnId, assertPeer)
+      }
+      if (watermark !== undefined && !result.historyOnly) {
+        // Only a writer preparing its own stream may retire already persisted
+        // frames. An observer must not consume another connection's replay.
+        const status = isRecord(thread.status) ? thread.status.type : undefined
+        if (status === 'notLoaded') this.rememberPermission(threadId, undefined)
+        const owner = this.approvalsAndTurns.getTurnOwner(threadId)
+        const unpersisted = (status === 'active' || owner) && !result.activeTurnId
+        if (!unpersisted) this.frameBuffer.pruneAgainstHistory(threadId, thread, watermark)
+      }
+      return result
+    })
+    assertCurrent()
+    // An accepted turn can precede its first persisted item in the App Server.
+    history.activeTurnId ??= this.approvalsAndTurns.getTurnOwner(threadId)?.turnId
+    return history
   }
 
   useThread<T>(threadId: string, action: () => Promise<T>): Promise<T> {
@@ -338,6 +453,7 @@ export class CodexRemoteDomain {
     this.peerThreads.delete(connectionId)
     if (this.peers.has(connectionId)) this.peers.delete(connectionId)
     this.peerDeviceIds.delete(connectionId)
+    await this.rpcContext.titles?.detach(connectionId)
     await this.approvalsAndTurns.detachPeer(connectionId, threadIds)
     await Promise.allSettled([...threadIds].map(threadId => this.releaseThread(threadId)))
   }
@@ -478,6 +594,12 @@ export class CodexRemoteDomain {
         await appServer.close().catch(() => undefined)
         return
       }
+      // A successful spawn invalidates a missing-binary entry. Finish the write
+      // before exposing readiness so an immediate restart sees the same state.
+      if (this.probeCache) {
+        await this.probeCache.clear('codex')
+        if (this.closed || generation !== this.lifecycleGeneration || this.appServer !== appServer) return
+      }
       const account = await appServer.call('account/read', { refreshToken: false }, 15_000)
       if (!accountCanRun(account)) {
         throw new RpcError('CODEX_AUTH_REQUIRED', 'Codex is not signed in on this Host.')
@@ -488,10 +610,15 @@ export class CodexRemoteDomain {
         return
       }
       this.available = true
+      this.rpcContext.titles = new CodexAutoTitles(
+        appServer,
+        () => this.createAppServer(binary, this.logger),
+        threadId => this.rpcContext.workspaceAuthority.readKnownThread(threadId),
+        () => this.isAvailable() && this.appServer === appServer && generation === this.lifecycleGeneration,
+      )
       this.state = 'ready'
       this.restartAttempt = 0
       this.unavailableCode = undefined
-      void this.probeCache?.clear('codex')
       this.logger.info('Codex Remote domain ready')
     } catch (error) {
       await this.disposeAppServer(appServer)
@@ -517,6 +644,7 @@ export class CodexRemoteDomain {
   }
 
   private resetLifecycleMaps(): void {
+    void this.rpcContext.titles?.close()
     this.threadMeta.clear()
     this.pendingTaskNames.clear()
     this.threadLifecycle.reset()
@@ -528,7 +656,9 @@ export class CodexRemoteDomain {
     this.permissionPresets.clear()
     this.lastConfirmedPresets.clear()
     this.frameBuffer.clear()
+    this.drafts.clear()
     this.workspaceAuthority.reset()
+    if (this.rpcContext.workspaceAuthority !== this.workspaceAuthority) this.rpcContext.workspaceAuthority.reset()
     return this.approvalsAndTurns.resetAndCollectPending()
   }
 
@@ -594,6 +724,10 @@ export class CodexRemoteDomain {
 
   private async disposeAppServer(appServer: CodexAppServerLike | undefined): Promise<void> {
     if (appServer === undefined || this.appServer !== appServer) return
+    const titles = this.rpcContext.titles
+    await titles?.close()
+    if (this.appServer !== appServer) return
+    if (this.rpcContext.titles === titles) this.rpcContext.titles = undefined
     this.unsubscribeInbound?.()
     this.unsubscribeInbound = undefined
     this.unsubscribeUnavailable?.()
@@ -728,6 +862,9 @@ export class CodexRemoteDomain {
       return
     }
     const threadId = extractThreadId(message.params)
+    if (threadId !== undefined && ['thread/name/updated', 'thread/archived', 'thread/closed'].includes(message.method)) {
+      void this.rpcContext.titles?.cancel(threadId)
+    }
     if (threadId !== undefined && (message.method === 'thread/goal/updated' || message.method === 'thread/goal/cleared')) {
       await this.handleGoalNotification(threadId, message.method, message.params, receivedAt)
       return
@@ -823,6 +960,7 @@ export class CodexRemoteDomain {
       method: rawFrame.method,
       params: sanitizeCodexInboundParams(rawFrame.method, rawFrame.params),
     }
+    if (process.env.DSH_GO_OWNER_WATCH === '1') this.drafts.accept(threadId, frame.method, frame.params)
     const subscribers = [...this.peers.values()].filter(peer => peer.hasThreadSubscription(threadId))
     if (subscribers.length === 0) {
       this.frameBuffer.bufferFrame(threadId, frame, receivedAt)
@@ -847,8 +985,11 @@ export class CodexRemoteDomain {
 
   private rememberPermission(threadId: string, value: unknown): void {
     const preset = codexPermissionPresetFromResponse(value)
-    if (preset === undefined) this.permissionPresets.delete(threadId)
-    else {
+    if (preset === undefined) {
+      this.permissionPresets.delete(threadId)
+      // An unrepresentable policy supersedes any previously confirmed grant.
+      if (value !== undefined) this.lastConfirmedPresets.delete(threadId)
+    } else {
       this.permissionPresets.set(threadId, preset)
       setBoundedLru(this.lastConfirmedPresets, threadId, preset, MAX_THREAD_META_ENTRIES)
     }

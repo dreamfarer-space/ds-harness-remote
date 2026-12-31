@@ -9,7 +9,7 @@ from pathlib import Path
 from haru_android import DISPOSABLE, DeviceError, android_target
 
 CHECKS = {
-    "BUILD": ["build_failed", "host_offline", "server_start_failed"],
+    "BUILD": ["build_failed", "host_offline", "server_start_failed", "dsh_version_mismatch"],
     "DEVICE": ["adb_offline", "fresh_user_creation_failed", "app_unavailable"],
     "PERMISSION": ["health_timeout", "unexpected_health_response", "address_save_failed",
                    "permission_toggle_failed", "permission_recovery_failed"],
@@ -29,7 +29,16 @@ OPTIONS = {
 }
 SCHEMA = {"type": "object", "additionalProperties": False, "required": list(CHECKS),
           "properties": {s: {"type": "string", "enum": values} for s, values in OPTIONS.items()}}
-PROMPT = """Use the installed $dsh-e2e skill on haru, testing the exact checked-out HARU_TARGET_SHA.
+PROMPT = """Use the installed $dsh-e2e skill on this runner, testing the exact checked-out HARU_TARGET_SHA.
+The workflow owns the two-version matrix; run only this job's assigned DSH version.
+This job tests exactly @deepseek-ai/dsh@{dsh_version}. Install that exact version in
+an isolated runtime and DSH_HOME; do not reuse or upgrade the runner's existing DSH.
+Use the same checked-out Remote plugin for both DSH versions. This is a DSH runtime
+compatibility check, not a comparison of two Remote plugin versions.
+Verify the running Host's DSH package version and executable location before BUILD passes;
+if it differs, report BUILD=failed:dsh_version_mismatch. Never substitute another version
+or use DSH_REMOTE_HARNESS_VERSION to make a different runtime claim the selected version.
+Run every stage for this version even if another matrix job already passed it.
 Before building, read AGENTS.md and docs/CONTRIBUTING.zh.md. Select Node satisfying the
 checked-out packages/tui/package.json engines and pnpm from root packageManager;
 put both on PATH for every build and runtime command, not only the initial shell.
@@ -45,12 +54,31 @@ Test saving the server URL, disabling and restoring application network access. 
 the app actually loses access and recovers against the same healthy LAN endpoint.
 Verify actual LAN and forced Relay, session creation/rename/readback by ID, and automatic
 recovery of the original foreground app after a Server restart with the same session ID.
+Expand the app's network details to verify the active connection, not the probe
+order. Require LAN and a matching local WebRTC candidate pair for the LAN check.
+P2P, TURN and Relay do not count as LAN. Verify actual Server relay after switching.
+Keep addresses, identifiers, UI dumps and credentials out of reports and logs.
 Clean up all run resources and verify closed ports. {device_cleanup}
 Before each stage send a standalone progress message containing exactly the stage key
 from the schema. On observing a failure immediately emit STAGE=failed:reason as a
 standalone message using the enum for that stage, before moving to cleanup.
 In the final object mark unobserved checks unverified. Use cause_undetermined only
 when the cause could not be established.
+
+Work efficiently:
+- Do not re-check a stage that already passed. Emit the next stage key and continue.
+- Keep an ambiguous check bounded: retry at most twice. If it is still unclear, record the
+  matching failed or unverified value and finish cleanup rather than looping.
+- For PERMISSION, a request already in flight before networking was disabled can still finish
+  after it is restored. That does not prove access survived. After toggling, check a newly
+  started request with a bounded wait (up to 60 seconds). If the observation is ambiguous,
+  retry once with a fresh attempt rather than looping indefinitely.
+- Use the live Network details panel for LAN evidence: its Connection method must show
+  Direct LAN and its Candidate path must be a matching local pair (for example private →
+  private). The Settings diagnostics transport field or an older Connection log entry is not
+  authoritative when the live Network details panel is unambiguous. Pass LAN and continue.
+- Let a bounded wait finish inside one command (yield_time_ms up to 60000) instead of starting
+  repeated short sleeps or polling the same state every few seconds.
 """
 INSTALLED = """Create a fresh Android user and use the device-installed APK. Never replace it.
 Only change the temporary user's app settings. After install-existing
@@ -84,7 +112,8 @@ Restore package networking to true and the chain to false even on failure.
 
 def run(target):
     disposable = target == DISPOSABLE
-    prompt = PROMPT.format(device_setup=FRESH_AVD if disposable else INSTALLED,
+    prompt = PROMPT.format(dsh_version=os.environ["HARU_DSH_VERSION"],
+                           device_setup=FRESH_AVD if disposable else INSTALLED,
                            device_cleanup="Leave AVD teardown to the runner." if disposable else RESTORE_USER)
     client = "checkout APK" if disposable else "device-installed APK"
     artifact = Path(os.environ["HARU_REPORT"])
@@ -100,6 +129,7 @@ def run(target):
 
     def publish(outcome):
         lines = ["## Haru Android E2E", "", f"- Host and Server commit: `{os.environ['HARU_TARGET_SHA']}`",
+                 f"- DSH version: `{os.environ['HARU_DSH_VERSION']}`",
                  f"- Android client: {target} ({client})", f"- Last reported stage: {stage}",
                  f"- Run outcome: {outcome}", ""]
         lines.extend(f"- {name}: {value.replace(':', ' — ').replace('_', ' ')}"

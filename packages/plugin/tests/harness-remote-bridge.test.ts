@@ -1,9 +1,12 @@
+import { createManualStream } from './manual-stream.js'
 import { runScenarios, scenarioName } from '../../../scripts/test-scenarios.mjs'
 import { describe, expect, it, vi } from 'vitest'
 import { mkdir, mkdtemp, open, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join, parse } from 'node:path'
+import { legacyDesktopTarget } from '../src/harness-carrier-compat.js'
 import { HarnessRemoteBridge } from '../src/harness-remote-bridge.js'
+import { PeerTransferStore } from '../src/virtual-peer-transfer.js'
 import { HostSessionListCache } from '../src/session-list-cache.js'
 import { CodexWorkspaceBridge, type RemoteTerminalProcess, type RemoteTerminalSpawner } from '../src/codex-workspace-bridge.js'
 import { TerminalPolicy } from '../src/terminal-policy.js'
@@ -15,6 +18,80 @@ import { createRpcRequest, decodeMessage, encodeMessage, HARNESS_API_TRANSFER_CH
 import { createWorkspaceFixture } from './workspace-fixture.js'
 
 describe('HarnessRemoteBridge', () => {
+  it('selects one native search contract and requires the terminal frame before returning legacy results', async () => {
+    const request = { query: 'needle' }
+    const call = { endpoint: 'session/search', payload: { args: { request } } }
+    const items = [{ sessionId: 'a', snippet: 'one' }, { sessionId: 'b', snippet: 'two' }]
+    const result = { ok: true as const, value: { items, hasMore: true } }
+    await runScenarios(['0.3.0-rc.5', '0.4.0-alpha.1', 'dsh-v0.4.0-alpha.2', 'dsh-v0.4.0-rc.1', '0.4.0', 'dsh-v0.4.1-alpha.1'].map(version => ({
+      name: version,
+      run: async () => {
+        const dispatch = vi.fn(async () => result)
+        const open = vi.fn(async () => (async function* () {
+          for (const item of items) yield { type: 'matches', items: [{ ...item, highlights: [], field: 'prompt' }] }
+          yield { type: 'done', hasMore: true, available: true, complete: true }
+        })())
+        const bridge = new HarnessRemoteBridge(gateway({ dispatch, open }), vi.fn(), undefined, version)
+        await expect(bridge.call(call)).resolves.toEqual(result)
+        if (version === '0.3.0-rc.5' || version === '0.4.0-alpha.1') {
+          expect(dispatch).toHaveBeenCalledWith(call.endpoint, call.payload, expect.any(AbortSignal))
+          expect(open).not.toHaveBeenCalled()
+        } else {
+          expect(open).toHaveBeenCalledWith('session/searchStream', { args: { request: { ...request, archived: 'include' } } }, expect.any(AbortSignal))
+          expect(dispatch).not.toHaveBeenCalled()
+        }
+      },
+    })))
+    const dispatch = vi.fn(async () => result)
+    const open = async () => (async function* () { yield { type: 'matches', items } })()
+    const bridge = new HarnessRemoteBridge(gateway({ dispatch, open }), vi.fn(), undefined, '0.4.0-alpha.2')
+    await expect(bridge.call(call)).rejects.toThrow('Incomplete session search stream')
+    await expect(bridge.call({ ...call, endpoint: 'session/searchStream' })).rejects.toMatchObject({ code: 'METHOD_NOT_ALLOWED' })
+    expect(dispatch).not.toHaveBeenCalled()
+  })
+
+  it('adapts legacy search rows to Desktop streams with archive and seen filters and closes the baseline', async () => {
+    const items = ['archived', 'seen', 'active'].map(sessionId => ({ sessionId, snippet: sessionId }))
+    const dispatch = vi.fn(async () => ({ ok: true as const, value: { items, hasMore: false } }))
+    const closed = vi.fn()
+    const open = vi.fn(async () => (async function* () {
+      try { yield { type: 'baseline', value: { archivedSessionIds: ['archived'] } } } finally { closed() }
+    })())
+    const target = legacyDesktopTarget(gateway({ dispatch, open }))
+    await runScenarios(['exclude', 'only', 'include'].map(archived => ({
+      name: archived,
+      run: async () => {
+        const request = { query: 'one', seen: ['seen'], archived }
+        const source = await target.open('session/searchStream', { args: { request } }, new AbortController().signal)
+        const frames = []
+        for await (const frame of source) frames.push(frame)
+        const ids = archived === 'only' ? ['archived'] : archived === 'exclude' ? ['active'] : ['archived', 'active']
+        expect(frames).toMatchObject([{ type: 'matches', items: ids.map(sessionId => ({ sessionId })) }, { type: 'done', available: true }])
+        expect(dispatch).toHaveBeenLastCalledWith('session/search', { args: { request: { query: 'one' } } }, expect.any(AbortSignal))
+      },
+    })))
+    expect(closed).toHaveBeenCalledTimes(2)
+  })
+
+  it('converts only verified local WorkspaceLocations and keeps Office on absolute path arguments', async () => {
+    const root = await createWorkspaceFixture('.dsh-located-files-')
+    const path = join(root, 'note.txt')
+    await writeFile(path, 'hello')
+    const dispatch = vi.fn(async () => ({ ok: true as const, value: {} }))
+    const bridge = new HarnessRemoteBridge(gateway({ dispatch }), vi.fn(), undefined, '0.4.0-alpha.2',
+      undefined, undefined, async () => root)
+    const scope = { workspaceFileScopeId: 's1' }
+    const endpoint = 'workspaceFiles/stat'
+    const call = (args: unknown) => bridge.call({ endpoint, payload: { args } })
+    await expect(call({ ...scope, location: { path, hostId: 'other' } })).rejects.toThrow()
+    await expect(call({ ...scope, location: { path }, path: 'note.txt' })).rejects.toThrow()
+    expect(dispatch).not.toHaveBeenCalled()
+    await call({ ...scope, location: { path } })
+    expect(dispatch).toHaveBeenLastCalledWith(endpoint, { args: { ...scope, location: { path } } }, expect.any(AbortSignal))
+    await bridge.call({ endpoint: 'officeKit/render', payload: { args: { ...scope, path: 'note.txt' } } })
+    expect(dispatch).toHaveBeenLastCalledWith('officeKit/render', { args: { ...scope, path } }, expect.any(AbortSignal))
+  })
+
   it('uses the logged official proposal and returns Core receipts without a second mutation', async () => {
     const name = '@deepseek-ai/dsh-cua-bundle'
     const card = { cardId: 'msg', action: 'enable_official_plugin', details: { name } }
@@ -400,6 +477,72 @@ describe('HarnessRemoteBridge', () => {
       }
       expect(dispatch).not.toHaveBeenCalled()
     } }))))
+  })
+
+  it('keeps blocking deadline and read-only Computer Use endpoints on their declared carriers', async () => {
+    const dispatch = vi.fn(async () => ({ ok: true as const, value: true }))
+    const open = vi.fn(async () => (async function* () { yield { held: true } })())
+    const bridge = new HarnessRemoteBridge(gateway({ dispatch, open }), vi.fn(async () => undefined))
+    const deadline = { agentId: 'a', id: 't' }
+    const cases = [
+      ['userQuestions/watchTimeout', deadline, 'stream'],
+      ['userQuestions/holdTimeout', deadline, 'call'],
+      ['cuaAccess/sessionApps', { sessionId: 'a' }, 'stream'],
+      ['cuaAccess/sessionAppIcon', { sessionId: 'a', id: 'app' }, 'call'],
+      ['cuaAccess/previewAvailable', {}, 'call'],
+      ['cuaAccess/animationsAvailable', {}, 'call'],
+      ['cuaAccess/requestPermission', {}, 'deny'],
+      ['cuaAccess/setSystemInputBlocked', { blocked: false }, 'deny'],
+      ['cuaAccess/enablePersistentPtc', {}, 'deny'],
+      ['appCast/open', {}, 'deny'],
+    ] as const
+    await runScenarios(cases.map(([endpoint, args, mode]) => ({ name: endpoint, run: async () => {
+      dispatch.mockClear()
+      open.mockClear()
+      const payload = { args }
+      const call = bridge.call({ endpoint, payload })
+      if (mode === 'call') {
+        await expect(call).resolves.toMatchObject({ ok: true })
+        expect(dispatch).toHaveBeenCalledWith(endpoint, payload, expect.any(AbortSignal))
+      } else {
+        await expect(call).rejects.toMatchObject({ code: 'METHOD_NOT_ALLOWED' })
+        expect(dispatch).not.toHaveBeenCalled()
+      }
+      const stream = bridge.openStream({ streamId: endpoint, endpoint, payload })
+      if (mode === 'stream') {
+        await expect(stream).resolves.toMatchObject({ opened: true })
+        expect(open).toHaveBeenCalledWith(endpoint, payload, expect.any(AbortSignal))
+      } else {
+        await expect(stream).rejects.toMatchObject({ code: 'METHOD_NOT_ALLOWED' })
+        expect(open).not.toHaveBeenCalled()
+      }
+    } })))
+    await bridge.closeAll()
+  })
+
+  it('delegates session-wide CUA grants to local owners and still forwards the timed introduction', async () => {
+    const dispatch = vi.fn(async () => ({ ok: true as const }))
+    const open = async () => (async function* () {
+      yield { type: 'ready', clientId: 'owner' }
+      for (const id of ['cua-app-access', 'cua-system-input', 'cua-first-use']) {
+        yield { type: 'waterfall', event: 'user-questions/request', eventId: id, agentId: 's',
+          request: { questions: [{ id }], timeout: { id: 'deadline' } } }
+      }
+    })()
+    const publish = vi.fn(async () => undefined)
+    const bridge = new HarnessRemoteBridge(gateway({ dispatch, open }), publish)
+    await bridge.openStream({ streamId: 'events', endpoint: '$events', payload: { args: {} } })
+    await vi.waitFor(() => expect(publish).toHaveBeenCalledWith('harness.remote.stream.closed', { streamId: 'events', reason: 'completed' }))
+    expect(dispatch).toHaveBeenCalledTimes(2)
+    for (const eventId of ['cua-app-access', 'cua-system-input']) {
+      expect(dispatch).toHaveBeenCalledWith('$events/result', {
+        args: { clientId: 'owner', eventId, outcome: { kind: 'next' } },
+      }, expect.any(AbortSignal))
+    }
+    expect(publish).toHaveBeenCalledTimes(3)
+    expect(publish).toHaveBeenNthCalledWith(2, 'harness.remote.frame', expect.objectContaining({
+      value: expect.objectContaining({ eventId: 'cua-first-use' }),
+    }))
   })
 
   it('forwards the DSH 0.3 device and subagent endpoints with strict call-vs-stream separation', async () => {
@@ -1481,6 +1624,36 @@ describe('HarnessRemoteBridge', () => {
     const businessBridge = new HarnessRemoteBridge(withFailureCode(businessDispatch), vi.fn(async () => undefined))
     await expect(businessBridge.call({ endpoint: 'models/catalog', payload: { args: {} } })).resolves.toBe(business)
     expect(businessDispatch).toHaveBeenCalledTimes(1)
+  })
+
+  it('preserves history cuts across the removal of session/page and never retries queue mutations', async () => {
+    const payload = { args: { request: { address: { kind: 'session', sessionId: 's' }, throughSeq: 90, beforeSeq: 50, maxMessages: 10 } } }
+    const page = { ok: true as const, value: { cursor: 90, records: [], hasMore: true } }
+    const missing = { ok: false as const, error: { code: 'gateway/invocation-unavailable', message: 'missing', details: {} } }
+    const denied = { ok: false as const, error: { ...missing.error, code: 'gateway/forbidden' } }
+    await runScenarios([
+      { version: '0.3.0-rc.4', calls: ['session/page'], result: page },
+      { version: 'dsh-v0.4.0-alpha.1', calls: ['session/events'], result: page },
+      { version: '0.4.0', calls: ['session/events'], result: denied },
+      { version: undefined, calls: ['session/page', 'session/events'], result: page },
+      { version: undefined, calls: ['session/page'], result: denied },
+    ].map(({ version, calls, result }) => ({
+      name: `${version} ${calls.join(',')}`,
+      run: async () => {
+        const dispatch = vi.fn<LocalTypertGateway['dispatch']>(async endpoint =>
+          calls.length === 2 && endpoint === 'session/page' ? missing : result)
+        const bridge = new HarnessRemoteBridge(gateway({ dispatch }), vi.fn(), undefined, version)
+        await expect(bridge.call({ endpoint: 'session/page', payload })).resolves.toEqual(result)
+        expect(dispatch.mock.calls).toEqual(calls.map(endpoint => [endpoint, payload, expect.any(AbortSignal)]))
+      },
+    })))
+    const dispatch = vi.fn(async () => missing)
+    const bridge = new HarnessRemoteBridge(gateway({ dispatch }), vi.fn(), undefined, '0.4.0-alpha.1')
+    const resume = { endpoint: 'session/resumeQueue', payload: { args: { request: { sessionId: 's' } } } }
+    await expect(bridge.call(resume)).resolves.toEqual(missing)
+    await expect(bridge.openStream({ ...resume, streamId: 'queue' })).rejects.toMatchObject({ code: 'METHOD_NOT_ALLOWED' })
+    expect(dispatch).toHaveBeenCalledTimes(1)
+    expect(dispatch).toHaveBeenCalledWith(resume.endpoint, resume.payload, expect.any(AbortSignal))
   })
 
   it('sends default-model initialization once to the native endpoint for the Host version', async () => {
@@ -2732,6 +2905,18 @@ describe('HarnessRemoteBridge 0.2.2 attachment reference recovery', () => {
     expect(dispatch.mock.calls.some(([method]) => method === 'session/events')).toBe(true)
   })
 
+  it('recovers an older attachment from 0.4 events using the earliest record as the exclusive boundary', async () => {
+    const dispatch = vi.fn<LocalTypertGateway['dispatch']>()
+      .mockResolvedValueOnce({ ok: true, value: { cursor: 30, records: [{ event: { seq: 12 } }], hasMore: true } })
+      .mockResolvedValueOnce({ ok: true, value: { records: [{ event: { seq: 3, data: { content: [{ type: 'image', attachment: reference }] } } }] } })
+      .mockResolvedValueOnce({ ok: true })
+    const bridge = new HarnessRemoteBridge(gateway({ dispatch }), vi.fn(), undefined, '0.4.0-alpha.1')
+    await bridge.call({ endpoint: 'session/attachment', payload: { args: { request: { sessionId: 's1', attachmentId: 'a1' } } } })
+    expect(dispatch.mock.calls.map(([endpoint]) => endpoint)).toEqual(['session/events', 'session/events', 'session/attachment'])
+    expect(dispatch.mock.calls[1]?.[1]).toMatchObject({ args: { request: { beforeSeq: 12 } } })
+    expect(dispatch.mock.calls[2]?.[1]).toMatchObject({ args: { request: { attachment: reference } } })
+  })
+
   it('keeps the id-only request unchanged when no persisted reference is found', async () => {
     const dispatch = vi.fn(async (_method: string, _payload: unknown) => ({ ok: true as const, value: { attachment: reference, data: '' } }))
     const bridge = new HarnessRemoteBridge(gateway({ dispatch }), vi.fn(), undefined, '0.2.2')
@@ -3012,10 +3197,10 @@ describe('HarnessRemoteBridge HostSessionListCache integration', () => {
     )
 
     try {
-      // First default session/list -> miss + info log without sensitive values
+      // First default session/list -> miss + debug log without sensitive values
       await bridge.call({ endpoint: 'session/list', payload: { args: { _request: {} } } })
       expect(listCalls).toBe(1)
-      expect(info).toHaveBeenCalledWith('harness session/list completed', expect.objectContaining({
+      expect(debug).toHaveBeenCalledWith('harness session/list completed', expect.objectContaining({
         cache: 'miss',
         scannedCount: 1,
         returnedCount: 1,
@@ -3026,8 +3211,8 @@ describe('HarnessRemoteBridge HostSessionListCache integration', () => {
       const serializedLogs = JSON.stringify([...info.mock.calls, ...debug.mock.calls])
       expect(serializedLogs).not.toMatch(/Secret Session Title|secret-workspace|secret-session-id|Secret prompt/)
 
-      // Second default session/list -> hit + debug log (no duplicate info log)
-      info.mockClear()
+      // Second default session/list -> hit + debug log (no info log)
+      expect(info).not.toHaveBeenCalled()
       await bridge.call({ endpoint: 'session/list', payload: { args: { _request: {} } } })
       expect(listCalls).toBe(1)
       expect(info).not.toHaveBeenCalled()
@@ -3157,7 +3342,8 @@ describe('HarnessRemoteBridge HostSessionListCache integration', () => {
 
   it('defaults omitted archivedFilter to all across Relay and LAN for legacy compatibility while enforcing explicit archivedFilter, stripping archived projections, rejecting archivedFilter on non-list endpoints, and leaving session/search unfiltered', async () => {
     const info = vi.fn()
-    const logger = { debug: vi.fn(), info, warn: vi.fn(), error: vi.fn() } as never
+    const debug = vi.fn()
+    const logger = { debug, info, warn: vi.fn(), error: vi.fn() } as never
     const dispatch = vi.fn(async () => ({
       ok: true as const,
       value: {
@@ -3233,7 +3419,7 @@ describe('HarnessRemoteBridge HostSessionListCache integration', () => {
         },
       })
       expect(dispatch).toHaveBeenCalledWith('session/list', { args: { _request: {} } }, expect.any(AbortSignal))
-      expect(info).toHaveBeenCalledWith('harness session/list completed', expect.objectContaining({
+      expect(debug).toHaveBeenCalledWith('harness session/list completed', expect.objectContaining({
         scannedCount: 2,
         returnedCount: 2,
         cache: 'miss',
@@ -3364,6 +3550,106 @@ describe('HarnessRemoteBridge HostSessionListCache integration', () => {
       await cache.close()
     }
   })
+
+  it('rejects outside-root workspaceFiles/read without rescanning session/list after TTL expiry or prompt/status invalidations, and evicts roots on removal/workspace delete (#1287)', async () => {
+    const workspaceDir = await createWorkspaceFixture('dsh-bridge-outside-root-')
+    const outsideFile = join(parse(workspaceDir).root, 'outside-secret.txt')
+    let now = 1_000
+    let listCalls = 0
+    let includeSession = true
+    const eventsStream = createManualStream([{ type: 'ready', clientId: 'c1', host: { home: '/tmp' } }])
+    const dispatch = vi.fn(async (endpoint: string) => {
+      if (endpoint === 'session/list') {
+        listCalls += 1
+        return {
+          ok: true as const,
+          value: {
+            items: includeSession ? [{ sessionId: 's-1287', cwd: workspaceDir, updatedAt: listCalls }] : [],
+          },
+        }
+      }
+      return { ok: true as const, value: { ok: true } }
+    })
+    const open = vi.fn(async (_endpoint: string, _payload: unknown, signal?: AbortSignal) => eventsStream.open(signal))
+    const publish = vi.fn(async () => undefined)
+    const rootGateway = gateway({ dispatch, open })
+    const cache = new HostSessionListCache(rootGateway, { ttlMs: 30_000, now: () => now })
+    const bridge = new HarnessRemoteBridge(
+      rootGateway,
+      publish,
+      undefined,
+      '0.4.0-rc.1',
+      undefined,
+      undefined,
+      (sessionId, signal) => cache.resolveWorkspaceRoot(sessionId, signal),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      cache,
+    )
+
+    try {
+      // Initial session/list warms the durable workspace root.
+      await bridge.call({ endpoint: 'session/list', payload: { args: { _request: {} } } })
+      expect(listCalls).toBe(1)
+
+      // Expire the 30s session/list TTL and trigger prompt + $events status invalidations.
+      now += 90_000
+      await bridge.call({ endpoint: 'session/prompt', payload: { args: { sessionId: 's-1287', content: [] } } })
+      await bridge.openStream({ streamId: 'events-1287', endpoint: '$events', payload: { args: {} } })
+      await vi.waitFor(() => expect(eventsStream.isOpened()).toBe(true))
+      const countBeforeStatus = publish.mock.calls.length
+      eventsStream.push({ type: 'emit', event: 'api-session/status', args: ['s-1287', true] })
+      await vi.waitFor(() => expect(publish.mock.calls.length).toBeGreaterThan(countBeforeStatus))
+
+      // outside-root workspaceFiles/read must reject immediately without triggering any session/list scan.
+      await expect(bridge.call({
+        endpoint: 'workspaceFiles/read',
+        payload: { args: { workspaceFileScopeId: 's-1287', path: outsideFile } },
+      })).rejects.toMatchObject({ code: 'WORKSPACE_PATH_DENIED', details: { reason: 'outside-root' } })
+      expect(listCalls).toBe(1)
+
+      // api-session/added warms a brand-new session's workspace root with 0 session/list scans.
+      const countBeforeAdded = publish.mock.calls.length
+      eventsStream.push({ type: 'emit', event: 'api-session/added', args: [{ sessionId: 's-added', cwd: workspaceDir }] })
+      await vi.waitFor(() => expect(publish.mock.calls.length).toBeGreaterThan(countBeforeAdded))
+      await expect(bridge.call({
+        endpoint: 'workspaceFiles/read',
+        payload: { args: { workspaceFileScopeId: 's-added', path: outsideFile } },
+      })).rejects.toMatchObject({ code: 'WORKSPACE_PATH_DENIED', details: { reason: 'outside-root' } })
+      expect(listCalls).toBe(1)
+
+      // api-session/removed evicts the session root so subsequent access re-verifies with Host authority.
+      includeSession = false
+      const countBeforeRemoved = publish.mock.calls.length
+      eventsStream.push({ type: 'emit', event: 'api-session/removed', args: ['s-1287'] })
+      await vi.waitFor(() => expect(publish.mock.calls.length).toBeGreaterThan(countBeforeRemoved))
+      await expect(cache.resolveWorkspaceRoot('s-1287', new AbortController().signal)).resolves.toBeUndefined()
+      expect(listCalls).toBe(2)
+
+      // workspace/delete clears all cached workspace roots.
+      await bridge.call({ endpoint: 'workspace/delete', payload: { args: { request: { workspaceId: 'ws-1' } } } })
+      await expect(bridge.call({
+        endpoint: 'workspaceFiles/read',
+        payload: { args: { workspaceFileScopeId: 's-added', path: outsideFile } },
+      })).rejects.toMatchObject({ code: 'WORKSPACE_UNAVAILABLE', details: { reason: 'authority-unavailable' } })
+      expect(listCalls).toBe(3)
+
+      // Parameterized (non-cached) session/list responses must not repopulate deleted workspace roots.
+      includeSession = true
+      await bridge.call({ endpoint: 'session/list', payload: { args: { projectId: 'proj-stale' } } })
+      includeSession = false
+      await expect(bridge.call({
+        endpoint: 'workspaceFiles/read',
+        payload: { args: { workspaceFileScopeId: 's-1287', path: outsideFile } },
+      })).rejects.toMatchObject({ code: 'WORKSPACE_UNAVAILABLE', details: { reason: 'authority-unavailable' } })
+    } finally {
+      eventsStream.end()
+      await bridge.closeAll()
+      await cache.close()
+    }
+  })
 })
 
 describe('HarnessRemoteBridge strict Typert envelope validation', () => {
@@ -3384,6 +3670,7 @@ describe('HarnessRemoteBridge strict Typert envelope validation', () => {
       { name: 'missing ns', payload: { args: { patch: {} } }, code: 'INVALID_MESSAGE' },
       { name: 'empty ns', payload: { args: { ns: '', patch: {} } }, code: 'INVALID_MESSAGE' },
       { name: 'direct ds-harness-remote ns', payload: { args: { ns: 'ds-harness-remote', patch: {} } }, code: 'PERMISSION_DENIED' },
+      { name: 'direct ds-remote ns', payload: { args: { ns: 'ds-remote', ops: [] } }, code: 'PERMISSION_DENIED' },
       { name: 'direct dsh-remote ns', payload: { args: { ns: 'dsh-remote', ops: [] } }, code: 'PERMISSION_DENIED' },
     ]
     await runScenarios(endpoints.flatMap(endpoint => cases.map(({ name, payload, code }) => ({
@@ -3517,6 +3804,89 @@ describe('HarnessRemoteBridge strict Typert envelope validation', () => {
         await expect(transferBridge.commitTransfer({ transferId: opened.transferId })).rejects.toMatchObject({ code: 'WORKSPACE_TOO_LARGE' })
       },
     })))
+  })
+
+  it('enforces complete read limits for CodeX workspace reads and inline transfer responses', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-remote-codex-read-limit-'))
+    try {
+      const file = join(root, 'file.bin')
+      for (const limit of [1024 * 1024, 5 * 1024 * 1024]) {
+        await writeFile(file, Buffer.alloc(limit))
+        const codexWorkspace = new CodexWorkspaceBridge(async () => root, () => false)
+        const bridge = new HarnessRemoteBridge(
+          gateway({ dispatch: vi.fn() }),
+          vi.fn(async () => undefined),
+          undefined,
+          undefined,
+          undefined,
+          codexWorkspace,
+          undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+          { mode: () => 'Relay', member: () => false, maxUploadBytes: () => limit },
+        )
+        const payload = { args: { workspaceFileScopeId: 'codex:one', path: 'file.bin' } }
+        await expect(bridge.call({ endpoint: 'workspaceFiles/readBytes', payload }))
+          .resolves.toMatchObject({ ok: true, value: { bytes: limit } })
+        await writeFile(file, Buffer.alloc(limit + 1))
+        await expect(bridge.call({ endpoint: 'workspaceFiles/readBytes', payload }))
+          .rejects.toMatchObject({ code: 'WORKSPACE_TOO_LARGE' })
+        await expect(bridge.call({
+          endpoint: 'workspaceFiles/readBytes',
+          payload: { args: { workspaceFileScopeId: 'codex:one', path: 'file.bin', limit: 1024 } },
+        })).resolves.toMatchObject({ ok: true, value: { bytes: limit + 1, eof: false } })
+        await bridge.closeAll()
+      }
+
+      const store = new PeerTransferStore({
+        label: 'test', chunkBytes: 1024, maxBytes: 1024 * 1024, maxActiveTransfers: 4,
+      })
+      expect(() => store.encodeResponse('00000000-0000-4000-8000-000000000021', { ok: true }, () => {
+        throw new RpcError('WORKSPACE_TOO_LARGE', 'The requested workspace file is too large.')
+      })).toThrow(expect.objectContaining({ code: 'WORKSPACE_TOO_LARGE' }))
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('uses the actual gateway payload to decide complete read limits', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-remote-read-window-'))
+    try {
+      const totalBytes = 30 * 1024 * 1024
+      await writeFile(join(root, 'large.bin'), Buffer.alloc(0))
+      await open(join(root, 'large.bin'), 'r+').then(async file => {
+        try { await file.truncate(totalBytes) } finally { await file.close() }
+      })
+      const window = Buffer.alloc(4 * 1024 * 1024)
+      const dispatch = vi.fn(async () => ({
+        ok: true as const,
+        value: { absolutePath: join(root, 'large.bin'), version: 'v1', bytes: totalBytes, offset: 0,
+          data: window.toString('base64'), eof: false },
+      }))
+      const build = (harnessVersion: string) => new HarnessRemoteBridge(
+        gateway({ dispatch }),
+        vi.fn(async () => undefined),
+        undefined,
+        harnessVersion,
+        undefined, undefined, async () => root,
+        undefined, undefined, undefined, undefined, undefined, undefined,
+        { mode: () => 'Relay', member: () => false },
+      )
+      const payload = { args: { workspaceFileScopeId: 'session-1', path: 'large.bin' } }
+      const oldBridge = build('0.2.1')
+      await expect(oldBridge.call({ endpoint: 'workspaceFiles/readBytes', payload }))
+        .resolves.toMatchObject({ ok: true, value: { bytes: totalBytes, eof: false } })
+      expect(dispatch).toHaveBeenLastCalledWith(
+        'workspaceFiles/readBytes',
+        { args: { workspaceFileScopeId: 'session-1', path: 'large.bin', options: { range: { offset: 0, length: 4 * 1024 * 1024 } } } },
+        expect.any(AbortSignal),
+      )
+      const newBridge = build('0.2.2-rc.5')
+      await expect(newBridge.call({ endpoint: 'workspaceFiles/readBytes', payload }))
+        .rejects.toMatchObject({ code: 'WORKSPACE_TOO_LARGE' })
+      await oldBridge.closeAll()
+      await newBridge.closeAll()
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
   })
 
   it('routes message-file detection using top-level args.path and ignores shadowed journalSessionId', async () => {
@@ -3721,89 +4091,57 @@ describe('HarnessRemoteBridge strict Typert envelope validation', () => {
       await rm(root, { recursive: true, force: true })
     }
   })
-})
 
-function createManualStream(initialFrames: readonly unknown[] = []) {
-  const queue: unknown[] = [...initialFrames]
-  const waiters = new Set<(result: IteratorResult<unknown>) => void>()
-  let ended = false
-  let opened = false
-
-  const finishWaiters = () => {
-    for (const resolve of waiters) {
-      resolve({ done: true, value: undefined })
+  it('allows Host-configured additional third-party unary endpoints without widening streams or reserved namespaces', async () => {
+    const dispatch = vi.fn(async (method: string) => ({ ok: true as const, value: { method } }))
+    let additional: ReadonlySet<string> = new Set(['usageMonitor/getSettings'])
+    const bridge = new HarnessRemoteBridge(
+      gateway({ dispatch }),
+      vi.fn(async () => undefined),
+      undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+      undefined, undefined, undefined, undefined, undefined, undefined,
+      () => additional,
+      'custom-remote-profile',
+    )
+    await expect(bridge.call({ endpoint: 'usageMonitor/getSettings', payload: { args: { id: 1 } } }))
+      .resolves.toEqual({ ok: true, value: { method: 'usageMonitor/getSettings' } })
+    expect(dispatch).toHaveBeenCalledWith('usageMonitor/getSettings', { args: { id: 1 } }, expect.any(AbortSignal))
+    await expect(bridge.call({ endpoint: 'usageMonitor/other', payload: { args: {} } }))
+      .rejects.toMatchObject({ code: 'METHOD_NOT_ALLOWED' })
+    await expect(bridge.openStream({ streamId: 'additional', endpoint: 'usageMonitor/getSettings', payload: { args: {} } }))
+      .rejects.toMatchObject({ code: 'METHOD_NOT_ALLOWED' })
+    const transferId = '00000000-0000-4000-8000-0000000000e1'
+    const transferBytes = new TextEncoder().encode(JSON.stringify({
+      endpoint: 'usageMonitor/getSettings',
+      payload: { args: {} },
+    }))
+    bridge.openTransfer({ transferId, totalBytes: transferBytes.byteLength, totalChunks: 1 })
+    bridge.appendTransfer({ transferId, index: 0, data: Buffer.from(transferBytes).toString('base64') })
+    await expect(bridge.commitTransfer({ transferId })).rejects.toMatchObject({ code: 'METHOD_NOT_ALLOWED' })
+    expect(dispatch).toHaveBeenCalledTimes(1)
+    await expect(bridge.call({ endpoint: 'usageMonitor/getSettings', payload: { args: {}, peer: {} } }))
+      .rejects.toMatchObject({ code: 'INVALID_MESSAGE' })
+    // A hand-edited reserved endpoint stays rejected even if it reaches the getter.
+    additional = new Set(['settings/unknown', 'session/unknown', 'dynamicCordisRunner/getClientCode', 'account/login', 'pluginMarket/install'])
+    for (const endpoint of ['usageMonitor/getSettings', 'dynamicCordisRunner/getClientCode', 'account/login', 'pluginMarket/install']) {
+      await expect(bridge.call({ endpoint, payload: { args: {} } })).rejects.toMatchObject({ code: 'METHOD_NOT_ALLOWED' })
     }
-    waiters.clear()
-  }
-
-  return {
-    isOpened: () => opened,
-    push(frame: unknown) {
-      if (ended) return
-      const next = waiters.values().next()
-      if (!next.done) {
-        const resolve = next.value
-        waiters.delete(resolve)
-        resolve({ done: false, value: frame })
-        return
-      }
-      queue.push(frame)
-    },
-    end() {
-      if (ended) return
-      ended = true
-      finishWaiters()
-    },
-    open(signal?: AbortSignal): AsyncIterable<unknown> {
-      opened = true
-      return {
-        [Symbol.asyncIterator](): AsyncIterator<unknown> {
-          let iteratorClosed = false
-          let activeResolve: ((result: IteratorResult<unknown>) => void) | undefined
-          const closeIterator = () => {
-            if (iteratorClosed) return
-            iteratorClosed = true
-            signal?.removeEventListener('abort', closeIterator)
-            if (activeResolve !== undefined) {
-              const resolve = activeResolve
-              activeResolve = undefined
-              waiters.delete(resolve)
-              resolve({ done: true, value: undefined })
-            }
-          }
-          if (signal?.aborted) {
-            iteratorClosed = true
-          } else {
-            signal?.addEventListener('abort', closeIterator, { once: true })
-          }
-          return {
-            next() {
-              if (iteratorClosed || signal?.aborted) {
-                closeIterator()
-                return Promise.resolve({ done: true, value: undefined })
-              }
-              if (queue.length > 0) {
-                return Promise.resolve({ done: false, value: queue.shift() })
-              }
-              if (ended) {
-                closeIterator()
-                return Promise.resolve({ done: true, value: undefined })
-              }
-              return new Promise<IteratorResult<unknown>>(resolve => {
-                activeResolve = result => {
-                  if (activeResolve === resolve) activeResolve = undefined
-                  resolve(result)
-                }
-                waiters.add(activeResolve)
-              })
-            },
-            return() {
-              closeIterator()
-              return Promise.resolve({ done: true, value: undefined })
-            },
-          }
-        },
-      }
-    },
-  }
-}
+    for (const endpoint of ['settings/update', 'settings/replace', 'settings/mutate']) {
+      await expect(bridge.call({ endpoint, payload: { args: { ns: 'custom-remote-profile', patch: { remoteRpcAllowlist: ['other/run'] } } } }))
+        .rejects.toMatchObject({ code: 'PERMISSION_DENIED' })
+    }
+    expect(dispatch).toHaveBeenCalledTimes(1)
+    await expect(bridge.call({ endpoint: 'settings/unknown', payload: { args: { ns: 'other' } } }))
+      .rejects.toMatchObject({ code: 'METHOD_NOT_ALLOWED' })
+    await expect(bridge.call({ endpoint: 'session/unknown', payload: { args: {} } }))
+      .rejects.toMatchObject({ code: 'METHOD_NOT_ALLOWED' })
+    // Existing connections observe new Host-local entries without reconnecting.
+    additional = new Set(['usageMonitor/getSettings', 'usageMonitor/getUsage'])
+    await expect(bridge.call({ endpoint: 'usageMonitor/getUsage', payload: { args: {} } }))
+      .resolves.toEqual({ ok: true, value: { method: 'usageMonitor/getUsage' } })
+    // Without a Host-local allowlist the same third-party endpoint stays closed.
+    const closed = new HarnessRemoteBridge(gateway({ dispatch }), vi.fn())
+    await expect(closed.call({ endpoint: 'usageMonitor/getSettings', payload: { args: {} } }))
+      .rejects.toMatchObject({ code: 'METHOD_NOT_ALLOWED' })
+  })
+})

@@ -138,7 +138,7 @@ Switch across online Hosts, ACP backends, and DS-Bot rooms in one drawer; send t
 
 Mobile Settings includes a global **Compact conversations** switch, off by default and applied when a conversation is next opened.
 
-Supporting Hosts reduce historical tool details while preserving messages and tool status. Turn the setting off and reopen the conversation to load full history.
+When both ends support filtering, the Host omits successful routine tool calls from history. Messages, errors, file deliveries and live updates remain available. Older Hosts with compact mode only shorten tool details. Turn the setting off and reopen the conversation to load full history.
 
 ## How it works
 
@@ -295,6 +295,7 @@ DS Bot is a bot plugin for DeepSeek Harness (dsh) that turns dsh into a bot. You
 
 - Friendly link: [DSH Go](https://github.com/ccch1mneyyy/dsh-go) — DeepSeek Harness in your pocket: run it locally on your phone or control your computer remotely. Remote integration is available.
 - Friendly link: [dsh-TUI](https://github.com/ccch1mneyyy/dsh-TUI) — terminal-first Harness client; Remote Host integration uses the standalone `ds-harness-remote-tui` bundle.
+- Friendly link: [Agent Share](https://github.com/AkaraChen/agent-share) — Use Claude Code or Codex running on another computer with your local DSH workspace.
 - Friendly link: [akazwz/hostc](https://github.com/akazwz/hostc) — Expose a local dev server at a public HTTPS URL with one command. Supports WebSockets and hot reload. Free to use on Cloudflare Workers, with no account required.
 - Friendly link: [LINUX DO](https://linux.do/)
 - Friendly link: [Cyber Liu Kanshan](https://kanshan.r2049.cn/)

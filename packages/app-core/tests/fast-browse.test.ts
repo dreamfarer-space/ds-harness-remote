@@ -28,6 +28,7 @@ const { client, proxy } = vi.hoisted(() => ({
 vi.mock('expo-haptics', () => ({ impactAsync: vi.fn(), ImpactFeedbackStyle: { Light: 'light' } }))
 vi.mock('../src/services/storage', () => ({ saveRecentWorkspaces: vi.fn() }))
 vi.mock('../src/services/remote-runtime', () => ({ AndroidRemoteRuntime: class {
+  async checkHealth() { return false }
   async configureHistory(value: boolean) { await client.configureHistory(value) }
   requireCodex() { return client }
   requireProxy() { return proxy }
@@ -50,7 +51,7 @@ describe('Tracked /compact', () => {
     })
     try {
       await expect(state.sendMessage('/compact')).resolves.toBe('sent')
-      expect(proxy.compactSessionTracked).toHaveBeenCalledWith(target.sessionId)
+      expect(proxy.compactSessionTracked).toHaveBeenCalledWith(target.sessionId, { onStatus: expect.any(Function) })
       expect(state.error).toBeUndefined()
       expect(state.commandResult).toMatchObject({
         sessionId: target.sessionId,
@@ -200,6 +201,88 @@ describe('Codex permission inheritance', () => {
 })
 
 describe('fast browsing without changing writer ownership', () => {
+  it('keeps each Codex send before its reply across late echoes, steering and history recovery', async () => {
+    const scenarios = ['external completion', 'external steer', 'late echo', 'completion', 'steer', 'history only', 'image history', 'mid-turn history', 'paged history']
+    await runScenarios(scenarios.map(name => ({
+      name, run: async () => {
+        const target = session('a')
+        const turnId = 'turn-2'
+        const input = { id: 'u2', type: 'userMessage', content: [{ type: 'text', text: 'again' }] }
+        const reply = { id: 'a2', type: 'agentMessage', text: 'done' }
+        const tool = { id: 'tool', type: 'commandExecution', command: 'pwd', status: 'completed' }
+        const frame = (item: typeof input | typeof reply | typeof tool) => ({
+          method: 'item/completed', params: { threadId: 'a', turnId, item },
+        })
+        const record = (seq: number, type: string, data: unknown) => ({ type: 'event', event: { seq, time: 1000, type, data } })
+        const prior = [
+          record(0, 'turn/start', { turn: 1, nativeTurnId: 'turn-1' }),
+          record(1, 'user/message', { ...input, id: 'u1', source: { kind: 'user' } }),
+          record(2, 'assistant/message', { turn: 1, message: { id: 'a1', content: [{ type: 'text', text: 'first' }] } }),
+          record(3, 'turn/end', { turn: 1, reason: 'completed' }),
+        ]
+        const latest = [
+          record(4, 'turn/start', { turn: 2, nativeTurnId: turnId }),
+          record(5, 'user/message', { ...input, source: { kind: 'user' } }),
+          record(6, 'assistant/message', { turn: 2, codexTurnId: turnId, message: { id: reply.id, content: [{ type: 'text', text: reply.text }] } }),
+        ]
+        let refreshed = false
+        client.request.mockImplementation(async (method, args) => {
+          if (method === 'thread/read') return { thread: thread('a') }
+          if (method === 'turn/start') return { turn: { id: turnId } }
+          if (method !== 'dsh/sessionHistory') return {}
+          if (!refreshed) return { ...page('a'), records: prior }
+          if (name === 'mid-turn history') return { ...page('a', [], true), records: latest.slice(1) }
+          if (name === 'paged history') return args.beforeSeq === undefined
+            ? { ...page('a', [], true), records: latest.slice(2) }
+            : { ...page('a'), records: [...prior, ...latest.slice(0, 2)] }
+          return { ...page('a'), records: [...prior, ...latest] }
+        })
+        expect(await state.openSession(target)).toBe(true)
+        if (name.startsWith('external')) {
+          const first = { ...reply, id: 'before-steer' }
+          const prefix = name === 'external steer' ? [first] : []
+          state.handleCodexFrames([...prefix, tool, reply].map(frame))
+          const completed = { method: 'turn/completed', params: {
+            threadId: 'a', turn: { id: turnId, items: [...prefix, input, tool, reply] },
+          } }
+          state.handleCodexFrame(completed)
+          state.handleCodexFrame(completed)
+          expect(state.messages[target.sessionId]?.map(row => row.id))
+            .toEqual(['u1', 'a1', ...prefix.map(item => item.id), 'u2', 'tool', 'a2'])
+          return
+        }
+        if (name === 'steer') {
+          runtime.enqueueCodexFrame(runtime.sessionLoadGeneration, { method: 'turn/started', params: { turn: { id: turnId } } })
+          runtime.enqueueCodexFrame(runtime.sessionLoadGeneration, frame({ ...reply, id: 'before-steer' }))
+        }
+        const image = { uri: 'file:///prompt.png', mediaType: 'image/png' as const, data: 'YQ==', bytes: 1, width: 1, height: 1 }
+        expect(await state.sendMessage('again', name === 'image history' ? [image] : [])).toBe('sent')
+        const ids = () => state.messages[target.sessionId]?.map(row => row.id)
+        if (name.includes('history')) {
+          refreshed = true
+          expect(await state.openSession(target, { fillCompletedTurn: false })).toBe(true)
+          if (name === 'paged history') {
+            expect(ids()).toEqual([expect.stringMatching(/^local:/), 'a2'])
+            await state.loadOlderHistory()
+          }
+          if (name === 'image history') {
+            expect(state.messages[target.sessionId]?.find(row => row.id === 'u2')).toMatchObject({ images: [{ uri: image.uri }] })
+          }
+          expect(ids()).toEqual(name === 'mid-turn history' ? ['u2', 'a2'] : ['u1', 'a1', 'u2', 'a2'])
+        } else {
+          state.handleCodexFrames([frame(tool), frame(reply)])
+          state.handleCodexFrame(name === 'completion'
+            ? { method: 'turn/completed', params: { turn: { id: turnId, items: [input, tool, reply] } } }
+            : frame(input))
+          state.handleCodexFrame(frame(input))
+          expect(ids()).toEqual(['u1', 'a1', ...(name === 'steer' ? ['before-steer'] : []), 'u2', 'tool', 'a2'])
+        }
+        expect(client.request.mock.calls.map(([method]) => method).filter(method => method.startsWith('turn/')))
+          .toEqual([name === 'steer' ? 'turn/steer' : 'turn/start'])
+      },
+    })), prepareScenario)
+  })
+
   it('reconfigures global history mode before reads and invalidates pagination across mode changes', async () => {
     const target = session('a')
     state.compactHistory = false
@@ -236,7 +319,7 @@ describe('fast browsing without changing writer ownership', () => {
     expect(await state.sendMessage('do not dispatch')).toBe('rejected')
     expect(proxy.sessionPrompt).not.toHaveBeenCalled()
     await tick()
-    expect(client.request).toHaveBeenCalledWith('dsh/sessionHistory', { threadId: 'a', maxMessages: 16 }, expect.any(AbortSignal))
+    expect(client.request).toHaveBeenCalledWith('dsh/sessionHistory', { threadId: 'a', maxMessages: 64 }, expect.any(AbortSignal))
     fresh.resolve(page('a', [20, 21])); expect(await pending).toBe(true)
     expect(state.messages[a.sessionId]?.length).toBe(2)
     expect(client.request.mock.calls.map(c => c[0])).not.toContain('thread/resume')
@@ -331,6 +414,7 @@ describe('fast browsing without changing writer ownership', () => {
     expect(await state.openSession(target)).toBe(true)
     await vi.waitFor(() => expect(state.oldestLoadedSeq).toBe(20))
     expect(cursors).toEqual([undefined, 50, 40, 30])
+    expect(client.request).toHaveBeenCalledWith('dsh/sessionHistory', { threadId: 'long', beforeSeq: 50, maxMessages: 64 }, expect.any(AbortSignal))
     await state.loadOlderHistory()
     expect(state.oldestLoadedSeq).toBe(20)
     expect(state.historyHasMore).toBe(true)
@@ -453,8 +537,8 @@ describe('fast browsing without changing writer ownership', () => {
     const reconnect = deferred<boolean>(), timeout = Object.assign(new Error('RPC timed out'), { code: 'RPC_TIMEOUT' })
     client.request.mockRejectedValue(timeout)
     state.reconnect = vi.fn(() => reconnect.promise)
-    const old = state.openSession(session('a')); await tick()
-    expect(state.reconnect).toHaveBeenCalledOnce()
+    const old = state.openSession(session('a'))
+    await vi.waitFor(() => expect(state.reconnect).toHaveBeenCalledOnce())
     client.request.mockImplementation(async (method, args) => method === 'thread/read' ? { thread: thread(args.threadId) } : page(args.threadId))
     expect(await state.openSession(session('b'))).toBe(true)
     reconnect.resolve(true); expect(await old).toBe(false)

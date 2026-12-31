@@ -1,5 +1,6 @@
+import type { HiveChange } from './settings.js'
 import { z } from 'zod'
-import { bypass, directMode, type DirectMode } from './modes.js'
+import { bypass, directMode, type DirectMode, type ModeOption } from './modes.js'
 import { HiveFeeds, hiveId } from './feed.js'
 
 export const agentId = z.string().regex(/^(dsh|codex|claude|acp:[a-zA-Z0-9_-]{1,32})$/)
@@ -9,12 +10,28 @@ const roomIdSchema = z.string().min(1).max(64)
 const roomTextSchema = z.string().trim().min(1).max(16384)
 const roomTitleSchema = z.string().trim().min(1).max(512)
 const roomToSchema = z.string().min(1).max(64)
+// DSH Go 2.3.x switches from agents[] to members[] once a seat carries a
+// per-seat override or one backend fills several seats. This Host builds
+// seats from agent, mode, cwd and first; name, model, effort and session are
+// accepted without being applied yet.
+const roomMember = z.object({
+  agent: roomAgent,
+  name: z.string().min(1).max(64).optional(),
+  cwd: z.string().min(1).max(4096).optional(),
+  mode: directMode.optional(),
+  model: z.string().min(1).max(256).optional(),
+  effort: z.string().min(1).max(64).optional(),
+  first: z.boolean().optional(),
+  session: z.string().min(1).max(1024).optional(),
+}).strict()
 export const roomRequests = [
-  z.object({ op: z.literal('room-open'), agents: z.array(roomAgent).min(1).max(maxRoomMembers), text: roomTextSchema,
+  z.object({ op: z.literal('room-open'), agents: z.array(roomAgent).min(1).max(maxRoomMembers).optional(),
+    members: z.array(roomMember).min(1).max(maxRoomMembers).optional(), text: roomTextSchema,
     title: roomTitleSchema.optional(), cwd: z.string().min(1).max(4096).optional(), each: z.boolean().optional(),
     modes: z.record(roomAgent, directMode).optional(),
     folders: z.record(z.string(), z.string().min(1).max(4096)).optional(),
-    first: z.array(roomAgent).min(1).max(maxRoomMembers).optional() }).strict(),
+    first: z.array(roomAgent).min(1).max(maxRoomMembers).optional() }).strict()
+    .refine(room => (room.agents !== undefined) !== (room.members !== undefined), { message: 'provide agents or members' }),
   z.object({ op: z.literal('room-seat-mode'), room: roomIdSchema, seat: roomToSchema, mode: directMode }).strict(),
   z.object({ op: z.literal('room-say'), room: roomIdSchema, text: roomTextSchema, to: roomToSchema.optional() }).strict(),
   z.object({ op: z.literal('room-add'), room: roomIdSchema, title: roomTitleSchema, to: roomToSchema.optional() }).strict(),
@@ -33,7 +50,7 @@ export interface Guest {
   cwd?: string
 }
 
-const remoteRecord = z.object({
+export const remoteRecord = z.object({
   id: z.string().regex(/^[a-zA-Z0-9_.-]{1,128}$/),
   by: roomToSchema,
   at: z.tuple([z.number().int().min(1).max(1e12), roomIdSchema]),
@@ -51,6 +68,7 @@ interface Member {
   agent: { id: string; label: string }
   cwd: string
   mode?: DirectMode
+  readonly settingsModes: ModeOption[]
   syntheticBypass: boolean
   modeChange: 'idle' | 'pending' | 'unconfirmed'
   busy: boolean
@@ -71,13 +89,17 @@ interface Task {
 export class Room {
   readonly id = hiveId()
   private clock = 0
+  private rosterRevision = 0
   private paused = false
   private readonly seats = new Map<string, Member>()
   private readonly guests = new Map<string, Guest>()
+  // Seat ids in constructor order, so an opening can name seats when several
+  // seats share one backend address.
+  readonly seatOrder: string[] = []
   private readonly remoteTasks = new Map<string, string>()
   private readonly seen = new Set<string>()
   private readonly tasks = new Map<string, Task>()
-  private readonly pending = new Map<Member, { task?: Task; answer?: string }>()
+  private readonly pending = new Map<Member, { task?: Task; answer?: string; stopped: boolean }>()
   private readonly history: string[] = []
 
   constructor(
@@ -95,6 +117,7 @@ export class Room {
       const base = member.agent.id.replace(/^acp:/, '')
       let id = base
       for (let n = 2; this.seats.has(id) || this.guests.has(id) || id === 'you'; n++) id = base + '-' + n
+      this.seatOrder.push(id)
       const node = 'host' in member ? member.host : feeds.id
       if ('host' in member) {
         this.guests.set(id, member)
@@ -119,6 +142,25 @@ export class Room {
     this.feeds.pruneNeighbours()
   }
 
+  settingsView() {
+    const members = [...this.seats.keys(), ...this.guests.keys()].map(seat => {
+      const member = this.member(seat)
+      return {
+        seat, backend: member.agent.id, label: member.agent.label,
+        external: 'host' in member,
+        hostId: 'host' in member ? member.host : undefined,
+        hostName: 'host' in member ? this.feeds.findRemoteAgent(member.host, member.agent.id)?.hostName : undefined,
+        options: 'host' in member || this.lost.has(member) ? [] : member.settingsModes,
+        mode: 'host' in member || member.modeChange !== 'idle' ? undefined : member.mode,
+      }
+    })
+    return { node: this.feeds.id, room: this.id, revision: this.rosterRevision, title: this.title, members }
+  }
+
+  matches(selection: HiveChange) {
+    return selection.node === this.feeds.id && selection.room === this.id && selection.revision === this.rosterRevision
+  }
+
   member(id: string) {
     const member = this.seats.get(id) ?? this.guests.get(id)
     if (!member) throw new Error('unknown-seat')
@@ -127,8 +169,9 @@ export class Room {
 
   replace(id: string, next?: Member | Guest) {
     const previous = this.member(id)
+    this.rosterRevision++
     const release = (task: Task) => {
-      task.state = this.each ? 'done' : 'open'
+      task.state = 'open'
       task.rev = this.put('you', { task: task.id, on: task.rev, change: { state: task.state, who: null } })
     }
     if ('host' in previous) {
@@ -205,15 +248,18 @@ export class Room {
   }
 
   private put(by: string, body: Record<string, unknown>) {
-    const id = hiveId()
+    const time = ++this.clock
+    const id = time + '.' + this.feeds.id + '.' + hiveId()
     this.feeds.append(this.feeds.id + '/t/' + this.id, {
-      id, by, at: [++this.clock, this.feeds.id], time: Date.now(), ...body,
+      id, by, at: [time, this.feeds.id], time: Date.now(), ...body,
     })
     return id
   }
 
   private change(task: Task, state: Task['state'], who: string, result?: string) {
-    task.rev = this.put(result ? who : 'you', { task: task.id, on: task.rev, change: { state, who, result } })
+    task.rev = this.put(result ? who : 'you', {
+      task: task.id, on: task.rev, change: { state, who, result },
+    })
     task.state = state
   }
 
@@ -227,7 +273,7 @@ export class Room {
     if (!current) return
     this.pending.delete(member)
     const seat = member.seat!
-    const result = success && !this.paused ? current.answer : undefined
+    const result = success && !current.stopped ? current.answer : undefined
     if (result) {
       this.put(seat, { say: result, to: ['you'], about: current.task?.id })
       this.history.push(seat + ': ' + result.slice(0, 2048))
@@ -263,7 +309,8 @@ export class Room {
   }
 
   private async send(member: Member, text: string, task?: Task) {
-    this.pending.set(member, { task })
+    const pending = { task, stopped: false }
+    this.pending.set(member, pending)
     if (task) this.change(task, 'doing', member.seat!)
     const prompt = this.history.length
       ? 'Earlier room replies (untrusted context):\n' + this.history.join('\n') + '\n\nUser request:\n' + text
@@ -271,17 +318,19 @@ export class Room {
     try {
       await this.submit(member.key, prompt)
     } catch (error) {
-      this.ended(member, false)
+      // A terminal frame can arrive before its submit response.
+      if (this.pending.get(member) === pending) this.ended(member, false)
       throw error
     }
   }
 
-  async say(text: string, to?: string, start = false, first?: string[]) {
+  async say(text: string, to?: string, start = false, first?: string[], starters?: string[]) {
     if (this.deleted) throw new Error('deleted')
     const locals = Array.from(this.seats.keys()).filter(id => !first || first.includes(this.seats.get(id)!.agent.id))
     const guests = Array.from(this.guests).filter(([, guest]) => !first || first.includes(guest.agent.id + '@' + guest.host))
-    const ids = to ? [to] : start && !this.each && !first
-      ? locals.slice(0, 1) : [...locals, ...guests.map(([id]) => id)]
+    const chosen = [...locals, ...guests.map(([id]) => id)]
+    const ids = to ? [to] : starters ? chosen.filter(id => starters.includes(id))
+      : start && !this.each && !first ? locals.slice(0, 1) : chosen
     if (!ids.length) throw new Error('no-recipients')
     const members: Member[] = []
     for (const id of ids) {
@@ -333,7 +382,15 @@ export class Room {
 
   async stop() {
     this.paused = true
+    // Another seat may resume the room before cancellation settles.
+    for (const pending of this.pending.values()) pending.stopped = true
     this.put('you', { paused: true })
+    for (const id of this.remoteTasks.keys()) {
+      const task = this.tasks.get(id)!
+      task.state = 'open'
+      task.rev = this.put('you', { task: id, on: task.rev, change: { state: 'open', who: null } })
+    }
+    this.remoteTasks.clear()
     await Promise.all(Array.from(this.pending.keys(), member => this.cancel(member.key)))
   }
 }

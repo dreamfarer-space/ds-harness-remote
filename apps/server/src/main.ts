@@ -9,7 +9,7 @@ import {
 } from './server.js'
 import { parseLogLevel } from './logger.js'
 import { parseIceConfig } from './ice.js'
-import { parseWebrtcFallbackTimeoutMs } from './config.js'
+import { parseRefreshPolicy, parseMaxUploadBytes, parseWebrtcFallbackTimeoutMs } from './config.js'
 
 const port = Number(process.env.DSH_SERVER_PORT ?? '8080')
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid DSH_SERVER_PORT.')
@@ -22,6 +22,7 @@ const maxFramesPerSec = parseMaxFramesPerSec(process.env.DSH_SERVER_MAX_FRAMES_P
 const logLevel = parseLogLevel(process.env.DSH_SERVER_LOG_LEVEL)
 
 const app = createRemoteServer({
+  refreshPolicy: parseRefreshPolicy(process.env),
   account: process.env.DSH_SERVER_ACCOUNT ?? '',
   password: process.env.DSH_SERVER_PASSWORD ?? '',
   publicUrl: process.env.DSH_SERVER_PUBLIC_URL ?? `http://localhost:${port}`,
@@ -29,6 +30,8 @@ const app = createRemoteServer({
   trustedProxyIps: (process.env.DSH_SERVER_TRUSTED_PROXY_IPS ?? '').split(',').map(value => value.trim()).filter(Boolean),
   helloTimeoutMs,
   webrtcFallbackTimeoutMs: parseWebrtcFallbackTimeoutMs(process.env.DSH_SERVER_WEBRTC_FALLBACK_TIMEOUT_MS),
+  maxUploadBytes: parseMaxUploadBytes(process.env.DSH_SERVER_MAX_UPLOAD_BYTES),
+  webrtcEnabled: process.env.DSH_SERVER_WEBRTC_ENABLED !== '0',
   heartbeatIntervalMs,
   heartbeatDisconnectMs,
   forceTerminateGraceMs,
@@ -36,6 +39,7 @@ const app = createRemoteServer({
   logLevel,
   ice: parseIceConfig(process.env),
   p2p: { enabled: process.env.DSH_SERVER_P2P_ENABLED === '1' },
+  devicePairing: { enabled: process.env.DSH_SERVER_DEVICE_PAIRING_ENABLED !== '0' },
   attentionWebhookUrl: process.env.DSH_SERVER_ATTENTION_WEBHOOK_URL,
 })
 app.server.listen(port, process.env.DSH_SERVER_HOST ?? '127.0.0.1', () => console.info(`Remote Server listening on port ${port}`))
