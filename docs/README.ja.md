@@ -136,7 +136,7 @@ DSH 0.2.2 以降では、npm からインストールしたプラグインのバ
 
 モバイルの設定には、全体に適用される **Compact conversations**（会話のコンパクト表示）スイッチがあります。デフォルトは無効で、次に会話を開くときに反映されます。
 
-対応する Host は、メッセージとツールの状態を保持したまま、履歴のツール詳細を短縮します。設定を無効にして会話を開き直すと、完全な履歴を読み込めます。
+双方が対応している場合、Host は履歴から成功した通常のツール呼び出しを省きます。本文、エラー、ファイルの受け渡し、リアルタイムの更新は残ります。旧版の簡略化機能はツールの詳細のみを短縮します。設定を無効にして会話を開き直すと、完全な履歴を読み込めます。
 
 ## 仕組み
 
@@ -293,6 +293,7 @@ DS Bot は DeepSeek Harness（dsh）を bot として利用できるようにす
 
 - 関連プロジェクト: [DSH Go](https://github.com/ccch1mneyyy/dsh-go) — DeepSeek Harness をポケットに。スマートフォン上で直接実行でき、パソコンのリモート操作も可能です。Remote 連携に対応しています。
 - 関連プロジェクト: [dsh-TUI](https://github.com/ccch1mneyyy/dsh-TUI) — ターミナル優先の Harness クライアントです。Remote Host 連携には独立した `ds-harness-remote-tui` バンドルを使用します。
+- 関連プロジェクト: [Agent Share](https://github.com/AkaraChen/agent-share) — 別のパソコンで動作する Claude Code や Codex をローカルの DSH ワークスペースで利用できます。
 - 関連プロジェクト: [akazwz/hostc](https://github.com/akazwz/hostc) — コマンドひとつでローカルの開発サーバーを HTTPS で公開できます。WebSocket とホットリロードに対応し、Cloudflare Workers 上で動作します。アカウント登録は不要で、無料で利用できます。
 - 相互リンク: [LINUX DO](https://linux.do/)
 - 相互リンク: [Cyber Liu Kanshan](https://kanshan.r2049.cn/)

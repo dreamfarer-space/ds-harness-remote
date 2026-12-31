@@ -13,6 +13,7 @@ import {
   WORKSPACE_DOWNLOAD_CAPABILITY,
   WORKSPACE_OFFICE_DOWNLOAD_CAPABILITY,
   WORKSPACE_DOWNLOAD_LARGE_CHUNK_CAPABILITY,
+  WORKSPACE_DOWNLOAD_WINDOW_CAPABILITY,
   WORKSPACE_GIT_CAPABILITY,
   WORKSPACE_GIT_TURN_CAPABILITY,
   parseRemotePluginAccess,
@@ -37,6 +38,7 @@ const STRIPPED_HOST_CAPABILITIES = new Set<string>([
   WORKSPACE_DOWNLOAD_CAPABILITY,
   WORKSPACE_OFFICE_DOWNLOAD_CAPABILITY,
   WORKSPACE_DOWNLOAD_LARGE_CHUNK_CAPABILITY,
+  WORKSPACE_DOWNLOAD_WINDOW_CAPABILITY,
   LARGE_SECURE_MESSAGES_CAPABILITY,
 ])
 
@@ -55,11 +57,11 @@ function collectGatewayCapabilities(
   hostCapabilities: readonly string[],
 ): string[] {
   const remoteAvailable = hostCapabilities.includes('harness.remote.v1') || hostCapabilities.includes('harness.remote.v3')
-  const extras: string[] = ['remote.history.compact.v1']
+  const extras: string[] = ['remote.history.compact.v1', 'remote.history.filter-tools.v1']
   if (deps.enableLargeSecureMessages) extras.push(LARGE_SECURE_MESSAGES_CAPABILITY)
   if (deps.harnessRemote !== undefined && remoteAvailable) extras.push('harness.remote.stream.transfer.v1', 'harness.remote.core03.v1')
   if (remoteAvailable && deps.harnessRemote?.supportsBinaryWorkspaceRead()) {
-    extras.push(BINARY_WORKSPACE_READ_CAPABILITY, WORKSPACE_DOWNLOAD_CAPABILITY, WORKSPACE_DOWNLOAD_LARGE_CHUNK_CAPABILITY, WORKSPACE_OFFICE_DOWNLOAD_CAPABILITY)
+    extras.push(BINARY_WORKSPACE_READ_CAPABILITY, WORKSPACE_DOWNLOAD_CAPABILITY, WORKSPACE_DOWNLOAD_LARGE_CHUNK_CAPABILITY, WORKSPACE_DOWNLOAD_WINDOW_CAPABILITY, WORKSPACE_OFFICE_DOWNLOAD_CAPABILITY)
   }
   if (deps.compaction !== undefined) extras.push(REMOTE_COMPACTION_CAPABILITY)
   extras.push(...collectUploadCapabilities(deps, hostCapabilities))
@@ -80,6 +82,7 @@ function collectPeerFeatureCapabilities(deps: NormalizedRpcRouterDeps): string[]
   if (deps.dshWeb?.supportsServices()) extras.push(DSH_WEB_SERVICE_CAPABILITY)
   if (deps.transportUpgrade !== undefined) extras.push(TRANSPORT_UPGRADE_CAPABILITY)
   if (deps.attention !== undefined) extras.push(ATTENTION_INBOX_CAPABILITY)
+  if (deps.pluginStream) extras.push('plugin.stream.v1')
   // Clients gate the whole feature on this flag. Only advertise lending when this Host can serve it.
   if (deps.modelShare !== undefined) extras.push(MODEL_SHARE_CAPABILITY)
   if (deps.grindRoute !== undefined) extras.push(PLUGIN_GRIND_CAPABILITY)
@@ -132,7 +135,7 @@ export async function describeTransport(deps: NormalizedRpcRouterDeps, params: u
   const workspaceTypes = resolveWorkspaceTypes(deps.workspaceTypes)
   const pluginAccess = await resolvePluginAccess(deps.pluginAccess)
   const sameLinkIpv6Endpoints = await probeSameLinkIpv6Endpoints(deps, sameLinkIpv6Pair)
-  const dshWebLanReady = capabilities.includes(DSH_WEB_LAN_CAPABILITY) ? await deps.lanWeb?.onLan() === true : undefined
+  const dshWebLanReady = capabilities.includes(DSH_WEB_LAN_CAPABILITY) ? await deps.lanWeb?.onLan(sameLinkIpv6Pair) === true : undefined
 
   return {
     capabilities,

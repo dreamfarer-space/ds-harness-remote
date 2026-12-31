@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { normalizeServerUrl, resolveConfig } from '../src/config.js'
+import {
+  DEFAULT_STARTUP_CONNECT_DELAY_MS,
+  MAX_STARTUP_CONNECT_DELAY_MS,
+  entryConfigSchema,
+  normalizeServerUrl,
+  resolveConfig,
+} from '../src/config.js'
 
 describe('plugin config', () => {
   it('applies safe defaults', () => {
@@ -141,7 +147,66 @@ describe('plugin config', () => {
     expect(normalizeServerUrl('https://REMOTE.example.com/')).toBe('https://remote.example.com')
   })
 
+  it('disables the complete extension when a stored allowlist is stale, preserving the other profile settings', () => {
+    for (const invalid of [
+      ['usageMonitor/getUsage', 'dynamicCordisRunner/getClientCode'],
+      ['usageMonitor/getUsage', 'settings/update'],
+      ['usageMonitor/*'],
+      ['usageMonitor/getUsage', 12],
+      'usageMonitor/getUsage',
+      Array.from({ length: 65 }, () => 'usageMonitor/getUsage'),
+    ]) {
+      const config = entryConfigSchema({ remoteRpcAllowlist: invalid, terminal: { enabled: false } } as never)
+      expect(resolveConfig(config, {})).toMatchObject({ remoteRpcAllowlist: [], terminal: { enabled: false } })
+    }
+    expect(entryConfigSchema({ remoteRpcAllowlist: ['usageMonitor/getUsage'] }).remoteRpcAllowlist).toEqual(['usageMonitor/getUsage'])
+  })
+
+  it('defaults Agent Share on while preserving explicit opt-out and additional grants', () => {
+    expect(resolveConfig(entryConfigSchema({}), {}).agentShareEnabled).toBe(true)
+    const config = resolveConfig(entryConfigSchema({
+      agentShareEnabled: false,
+      remoteRpcPluginGrants: [{ packageName: 'dsh-agent-share', endpoints: [
+        'stream dsh-agent-share/sshDevice', 'stream dsh-agent-share/other',
+      ] }],
+    }), {})
+    expect(config.agentShareEnabled).toBe(false)
+    expect(config.remoteRpcPluginGrants).toEqual([{ packageName: 'dsh-agent-share', endpoints: ['stream dsh-agent-share/other'] }])
+  })
+
+  it('keeps fixed DS Bot access separate from the additional endpoint budget across profile upgrades', () => {
+    expect(resolveConfig(entryConfigSchema({}), {}).dsBotEnabled).toBe(true)
+    const manual = Array.from({ length: 63 }, (_, i) => 'notes/m' + i)
+    const config = resolveConfig(entryConfigSchema({
+      dsBotEnabled: false,
+      remoteRpcAllowlist: manual,
+      remoteRpcPluginGrants: [{ packageName: 'ds-bot', endpoints: ['fetch POST /api/bot', 'notes/read'] }],
+    }), {})
+    expect(config.dsBotEnabled).toBe(false)
+    expect(config.remoteRpcAllowlist).toEqual(manual)
+    expect(config.remoteRpcPluginGrants).toEqual([{ packageName: 'ds-bot', endpoints: ['notes/read'] }])
+  })
+
+  it('normalizes Host-local additional RPC endpoints and rejects reserved namespaces', () => {
+    expect(resolveConfig({}, {}).remoteRpcAllowlist).toEqual([])
+    expect(resolveConfig({
+      remoteRpcAllowlist: [' usageMonitor/getSettings ', 'usageMonitor/getSettings', 'dshmarket/usage'],
+    }, {}).remoteRpcAllowlist).toEqual(['usageMonitor/getSettings', 'dshmarket/usage'])
+    expect(() => resolveConfig({ remoteRpcAllowlist: ['settings/update'] })).toThrow(/invalid or reserved/)
+    expect(() => resolveConfig({ remoteRpcAllowlist: ['usageMonitor/*'] })).toThrow(/invalid or reserved/)
+  })
+
   it('rejects an inverted reconnect range', () => {
     expect(() => resolveConfig({ reconnect: { initialDelayMs: 5_000, maxDelayMs: 1_000 } })).toThrow(/maxDelayMs/)
+  })
+
+  it('defaults and clamps startupConnectDelayMs across schema and config resolution', () => {
+    expect(resolveConfig({}, {}).startupConnectDelayMs).toBe(DEFAULT_STARTUP_CONNECT_DELAY_MS)
+    expect(resolveConfig({ startupConnectDelayMs: 0 }, {}).startupConnectDelayMs).toBe(0)
+    expect(resolveConfig({ startupConnectDelayMs: -100 }, {}).startupConnectDelayMs).toBe(0)
+    expect(resolveConfig({ startupConnectDelayMs: 4_500.9 }, {}).startupConnectDelayMs).toBe(4_500)
+    expect(resolveConfig({ startupConnectDelayMs: MAX_STARTUP_CONNECT_DELAY_MS + 5_000 }, {}).startupConnectDelayMs)
+      .toBe(MAX_STARTUP_CONNECT_DELAY_MS)
+    expect(resolveConfig(entryConfigSchema({ startupConnectDelayMs: 2_500 }), {}).startupConnectDelayMs).toBe(2_500)
   })
 })

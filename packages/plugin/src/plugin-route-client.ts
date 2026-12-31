@@ -1,3 +1,4 @@
+import { BOT_ENDPOINT, isLocalOnlyBypassPath, validHttpEndpoint } from './plugin-http-policy.js'
 import { CONTROL_RPC_PREFIX } from './control-route.js'
 
 type Fetch = typeof globalThis.fetch
@@ -54,9 +55,18 @@ export interface PluginRouteClientOptions {
   isLanWeb?(signal: AbortSignal): Promise<boolean>
 }
 
+const MAX_KNOWN_ROUTES = 512
+
+function isBuiltInResolution(value: unknown): boolean {
+  return isRecord(value) && value.kind === 'builtin'
+}
+
 /** Route authority is read before each plugin request, including the first page load. */
 export function createPluginRouteFetch(original: Fetch, baseUrl: string, options: PluginRouteClientOptions = {}): Fetch {
   const routeUrl = new URL('api/bot', baseUrl)
+  const root = new URL('.', baseUrl)
+  const knownRoutes = new Set<string>()
+  let knownRoutesSaturated = false
   let nextRpcId = 0
 
   const control = async (method: string, payload: unknown, signal?: AbortSignal): Promise<unknown> => {
@@ -113,32 +123,60 @@ export function createPluginRouteFetch(original: Fetch, baseUrl: string, options
   return async (input, init) => {
     const requestUrl = new URL(input instanceof Request ? input.url : String(input), baseUrl)
     const method = init?.method ?? (input instanceof Request ? input.method : 'GET')
-    if (method.toUpperCase() !== 'POST' || requestUrl.href !== routeUrl.href) return original(input, init)
+    const verb = method.toUpperCase()
+    const bot = verb === 'POST' && requestUrl.href === routeUrl.href
+    // Compare protocol and host separately for Desktop's custom origin.
+    if (!bot && (requestUrl.protocol !== root.protocol || requestUrl.host !== root.host
+      || requestUrl.username || requestUrl.password || !requestUrl.pathname.startsWith(root.pathname))) {
+      return original(input, init)
+    }
+    const path = '/' + requestUrl.pathname.slice(root.pathname.length)
+    if (!bot && isLocalOnlyBypassPath(path, verb, CONTROL_RPC_PREFIX)) return original(input, init)
+    const kind = path.startsWith('/api/') ? 'fetch' : 'web'
+    const key = `${kind} ${verb} ${path}`
     const signal = init?.signal !== undefined ? init.signal ?? undefined : input instanceof Request ? input.signal : undefined
     const lifetime = signal ?? AbortSignal.timeout(45_000)
     try {
       lifetime.throwIfAborted()
       if (options.isLanWeb && await options.isLanWeb(lifetime)) return original(input, init)
-      // The 10s probe deadline is ours, not the caller's: while the outer
-      // lifetime is still live, a probe timeout means the local control
-      // channel is wedged, which needs a distinct reload-the-plugin signal.
+      let packageName: string | undefined
+      let forwardable = false
+      if (!bot) {
+        // Only forward paths also registered by this Client's own local plugin.
+        // A remote Host cannot nominate local URLs whose bodies it would like to receive.
+        const resolved = await control('plugin.route.resolve', { key }, lifetime)
+        if (isBuiltInResolution(resolved)) return original(input, init)
+        if (resolved === null) {
+          if (!knownRoutes.has(key) && !knownRoutesSaturated) return original(input, init)
+        } else if (typeof resolved === 'string') {
+          if (!knownRoutes.has(key)) {
+            if (knownRoutes.size < MAX_KNOWN_ROUTES) knownRoutes.add(key)
+            else knownRoutesSaturated = true
+          }
+          if (resolved.length > 0 && key !== BOT_ENDPOINT && validHttpEndpoint(key)) {
+            packageName = resolved
+            forwardable = true
+          }
+        }
+      }
+      // Distinguish the probe deadline from cancellation by the caller.
       let status: unknown
       const probeTimeout = AbortSignal.timeout(10_000)
       const probeSignal = AbortSignal.any([lifetime, probeTimeout])
       try {
-        status = await control('status', {}, probeSignal)
+        status = await control('status', { view: 'plugin-route' }, probeSignal)
       } catch (error) {
         if (error instanceof PluginRouteFailure) throw error
         lifetime.throwIfAborted()
         if (probeTimeout.aborted) {
-          throw new PluginRouteFailure('remote-plugin/control-timeout', 'The local Remote control probe timed out. Reload the Remote plugin.', {
+          throw new PluginRouteFailure('remote-plugin/control-timeout', 'The local Remote control probe timed out. Check the Remote connection and try again.', {
             stage: 'status',
             timeoutMs: 10_000,
             errorName: sanitizeErrorName(error),
           })
         }
         if (isTimeoutError(error)) {
-          throw new PluginRouteFailure('remote-plugin/control-timeout', 'The local Remote control request timed out. Reload the Remote plugin.', {
+          throw new PluginRouteFailure('remote-plugin/control-timeout', 'The local Remote control request timed out. Check the Remote connection and try again.', {
             stage: 'transport',
             method: 'status',
             errorName: sanitizeErrorName(error),
@@ -152,13 +190,17 @@ export function createPluginRouteFetch(original: Fetch, baseUrl: string, options
       // Once Remote owns the page, never read the local plugin's roster on a
       // disconnect, missing capability, or virtual CodeX/ACP Session catalog.
       if (status.mode !== 'remote') throw new PluginRouteFailure('remote-plugin/authority-unavailable', 'The Remote plugin route authority is unavailable.')
+      if (!bot && !forwardable) return new Response(null, { status: 403 })
       if (status.connected !== true) throw new PluginRouteFailure('remote-plugin/disconnected', 'The Remote Host is disconnected. Reconnect to load DS Bot.')
       if (!isRecord(status.remoteFeatures) || status.remoteFeatures.pluginRoute !== true) throw new PluginRouteFailure('remote-plugin/host-unsupported', 'The selected Host does not support plugin route forwarding. Update and reload Remote on the Host, then reconnect.')
       if (status.backend !== undefined && status.backend !== 'harness') throw new PluginRouteFailure('remote-plugin/backend-unsupported', 'DS Bot requires the Remote Harness catalog. Select a Harness workspace on this Host.')
+      if (!bot && (requestUrl.search || requestUrl.hash || typeof status.connectedTargetDeviceId !== 'string')) {
+        return new Response(null, { status: 400 })
+      }
       const request = input instanceof Request
         ? new Request(input, init)
         : new Request(requestUrl, init)
-      const body: unknown = await request.clone().json().catch((error: unknown) => {
+      const body: unknown = verb === 'GET' ? {} : await request.clone().json().catch((error: unknown) => {
         throw new PluginRouteFailure('remote-plugin/route-request-invalid', 'The plugin route body must be a JSON object.', {
           stage: 'request-body',
           errorName: sanitizeErrorName(error),
@@ -167,12 +209,21 @@ export function createPluginRouteFetch(original: Fetch, baseUrl: string, options
       if (!isRecord(body)) {
         throw new PluginRouteFailure('remote-plugin/route-request-invalid', 'The plugin route body must be a JSON object.', { stage: 'request-body' })
       }
-      const result = await control('plugin.route', { route: 'api/bot', body }, lifetime)
+      const result = await control('plugin.route', bot ? { route: 'api/bot', body } : {
+        route: 'plugin.http',
+        targetDeviceId: status.connectedTargetDeviceId,
+        body: { packageName, endpoint: key, ...(verb === 'POST' ? { payload: body } : {}) },
+      }, lifetime)
       if (!isRecord(result) || !Number.isInteger(result.status)
         || (result.status as number) < 200 || (result.status as number) > 599) {
         throw new PluginRouteFailure('remote-plugin/route-response-invalid', 'The plugin route response is invalid.', { stage: 'response-structure' })
       }
       const statusCode = result.status as number
+      if (!bot) {
+        return new Response([204, 205, 304].includes(statusCode) ? null : JSON.stringify(result.json ?? null), {
+          status: statusCode, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
+        })
+      }
       // DS Bot polls state even when it is absent on the selected Host.
       // Absence is an empty roster; mutations must still report the missing route.
       // Probe each time so enabling the plugin needs no reconnect or cache reset.
@@ -198,6 +249,7 @@ export function createPluginRouteFetch(original: Fetch, baseUrl: string, options
       })
     } catch (error) {
       lifetime.throwIfAborted()
+      if (!bot) return new Response(null, { status: 403 })
       // Unexpected failures collapse into one stable code: the original
       // message may carry private upstream data and must never be echoed.
       const failure = error instanceof PluginRouteFailure ? error

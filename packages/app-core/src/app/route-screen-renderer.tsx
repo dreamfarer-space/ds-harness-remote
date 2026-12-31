@@ -119,6 +119,7 @@ export function renderRouteScreen({
       if (entryDevice === undefined) return renderMissingRoute(() => nav.reset({ name: 'chat' }))
       return (
         <DeviceDetailScreen
+          active={active}
           device={entryDevice}
           onBack={nav.pop}
           onConnect={() => nav.replace({ name: 'connecting', deviceId: entryDevice.deviceId, manual: true })}
@@ -159,16 +160,25 @@ export function renderRouteScreen({
       return (
         <SettingsScreen
           active={active}
+          page={entry.page ?? 'root'}
+          botGroup={entry.botGroup}
+          botTab={entry.botTab}
+          onNavigate={(page, botTab, botGroup) => nav.push({ name: 'settings', page, botTab, botGroup })}
+          onSelectSection={nav.replaceSettingsSection}
+          onExitSettings={nav.exitSettings}
           onBack={nav.pop}
           onSigningOutChange={setSigningOut}
           onReset={() => nav.reset({ name: 'server' })}
-          onOpenAppearance={() => nav.push({ name: 'appearance' })}
-          onOpenDiagnostics={() => nav.push({ name: 'diagnostics' })}
-          onOpenAbout={() => nav.push({ name: 'about' })}
         />
       )
     case 'appearance':
-      return <ChatAppearanceScreen active={active} onBack={nav.pop} />
+      return (
+        <ChatAppearanceScreen
+          active={active}
+          onBack={nav.pop}
+          onOpenPicker={picker => nav.push({ name: 'settings', page: `picker:${picker}` })}
+        />
+      )
     case 'diagnostics':
       return <DiagnosticsScreen onBack={nav.pop} />
     case 'about':

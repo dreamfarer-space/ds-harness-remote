@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { connectionLog } from './src/services/connection-log'
 import { Platform, StyleSheet, Text, View } from 'react-native'
 import * as SplashScreen from 'expo-splash-screen'
 import { StatusBar } from 'expo-status-bar'
@@ -11,7 +12,8 @@ import { useDeepLinksAndShare } from './src/app/use-deep-links-and-share'
 import { useHardwareBack } from './src/app/use-hardware-back'
 import { useNavigationStack } from './src/app/use-navigation-stack'
 import { resolveDeviceForRoute as findDeviceForRoute, useSessionRouting } from './src/app/use-session-routing'
-import { isRouteActiveScreen, isSheetConnectionRoute, resolveErrorBannerOwner, shouldSuppressAutoSessionSelect, type AppRoute } from './src/lib/navigation'
+import { isRouteActiveScreen, isSettingsDetailSubpage, isSheetConnectionRoute, resolveErrorBannerOwner, shouldSuppressAutoSessionSelect, type AppRoute } from './src/lib/navigation'
+import { SettingsReadsContext, useSettingsReadsForStack } from './src/screens/settings/settings-reads'
 import { strings as zhCN } from './src/locales/i18n'
 import { pluginIdFromHostMode } from './src/plugins/types'
 import { browseScope, useBrowseMemory } from './src/services/browse-memory'
@@ -80,6 +82,7 @@ function AppNavigator() {
   const { splitNav } = useResponsiveLayout()
   const config = useAppStore(state => state.config)
   const devices = useAppStore(state => state.devices)
+  const startupPins = useAppStore(state => state.startupPins)
   const selectedDevice = useAppStore(state => state.selectedDevice)
   const connectionPhase = useAppStore(state => state.connection.phase)
   const connectionError = useAppStore(state => state.connection.error)
@@ -101,7 +104,16 @@ function AppNavigator() {
   const [serverEditorOpen, setServerEditorOpen] = useState(false)
 
   const nav = useNavigationStack()
-  const { pop } = nav
+  const settingsReads = useSettingsReadsForStack(nav.stack)
+  const { pop, exitSettings, routeRef } = nav
+  const hardwareBackPop = useCallback(() => {
+    const current = routeRef.current
+    if (splitNav && current.name === 'settings' && !isSettingsDetailSubpage(current.page, current.botTab, current.botGroup)) {
+      exitSettings()
+    } else {
+      pop()
+    }
+  }, [exitSettings, pop, routeRef, splitNav])
   const lifecycle = useAppLifecycle({
     routeName: nav.route.name, reset: nav.reset, hostSwitcherOpen, setHostSwitcherOpen, homeMenuOpen, setHomeMenuOpen,
     // Explicit on/off never needs the OS signal; only `system` waits for it.
@@ -113,7 +125,7 @@ function AppNavigator() {
   const deepLinks = useDeepLinksAndShare({
     bootPhase: lifecycle.bootPhase, bootstrapComplete: lifecycle.bootstrapComplete, browseReady: lifecycle.browseReady,
     didChooseInitialRoute: lifecycle.didChooseInitialRoute, reauthRequired, routeName: nav.route.name, routeRef: nav.routeRef,
-    devices, push: nav.push, reset: nav.reset, openKnownSession: routing.openKnownSession,
+    devices, startupPins, push: nav.push, reset: nav.reset, openKnownSession: routing.openKnownSession,
     openAttentionTarget: routing.openAttentionTarget, selectOfflineTrustedDevice: routing.selectOfflineTrustedDevice,
     setHostSwitcherOpen, setHomeMenuOpen,
   })
@@ -122,12 +134,25 @@ function AppNavigator() {
   useHardwareBack({
     signingOut, attentionInboxOpen, hostSwitcherOpen, homeMenuOpen: homeMenuVisible, route: nav.route,
     routesLength: nav.routes.length, cancelInboundShareDevicePick: deepLinks.cancelInboundShareDevicePick,
-    setHostSwitcherOpen, setHomeMenuOpen, pop,
+    setHostSwitcherOpen, setHomeMenuOpen, pop: hardwareBackPop,
   })
 
   const resolveDeviceForRoute = (target: AppRoute) => findDeviceForRoute(target, devices, selectedDevice)
+    ?? (isSheetConnectionRoute(target) && startupPins ? findDeviceForRoute(target, startupPins) : undefined)
   const deviceForRoute = resolveDeviceForRoute(nav.route)
   const startupConnection = isSheetConnectionRoute(nav.route)
+  const startupDial = useRef<'waiting' | 'dialing' | 'done'>('waiting')
+  useEffect(() => {
+    if (startupDial.current === 'waiting' && startupConnection && nav.route.name === 'connecting' && !nav.route.manual) {
+      startupDial.current = 'dialing'
+      connectionLog('startup', { autoConnectWaitMs: Date.now() - lifecycle.startupAt })
+    }
+    if (startupDial.current !== 'dialing') return
+    if (connectionPhase === 'connected') {
+      connectionLog('startup', { startupToReadyMs: Date.now() - lifecycle.startupAt })
+      startupDial.current = 'done'
+    } else if (!startupConnection || connectionPhase === 'offline') startupDial.current = 'done'
+  }, [startupConnection, nav.route, connectionPhase, lifecycle.startupAt])
 
   useEffect(() => {
     if (lifecycle.bootPhase === 'ready' && startupConnection && deviceForRoute === undefined) pop()
@@ -142,7 +167,9 @@ function AppNavigator() {
   const deviceErrorMatchesConnection = nav.route.name === 'device' && deviceForRoute !== undefined
     && selectedDevice?.deviceId === deviceForRoute.deviceId && connectionError !== undefined && error === connectionError
   const errorBannerOwner = resolveErrorBannerOwner({
-    routeName: nav.route.name, overlayVisible, hostSwitcherVisible, hostSwitcherConnecting,
+    routeName: nav.route.name,
+    settingsPage: nav.route.name === 'settings' ? nav.route.page : undefined,
+    overlayVisible, hostSwitcherVisible, hostSwitcherConnecting,
     splitNav, sessionsOpen: false, deviceErrorMatchesConnection,
   })
   const suppressAutoSelect = shouldSuppressAutoSessionSelect({
@@ -162,21 +189,32 @@ function AppNavigator() {
         const active = !layer.exiting && isRouteActiveScreen(nav.routes, layer.index, overlayVisible)
         const canEdgeBack = Platform.OS === 'ios' && layer.index > 0 && active && !signingOut
           && layer.route.name !== 'chat' && layer.route.name !== 'connecting'
+        const handleEdgeBack = canEdgeBack
+          ? () => {
+            if (splitNav && layer.route.name === 'settings' && !isSettingsDetailSubpage(layer.route.page, layer.route.botTab, layer.route.botGroup)) {
+              nav.exitSettingsImmediate(layer.id)
+            } else {
+              nav.popEntryImmediate(layer.id)
+            }
+          }
+          : undefined
         return (
           <RouteLayer
             key={layer.id}
             zIndex={layer.exiting ? Math.max(layer.index + 1, nav.stack.length + 1) : layer.index + 1}
             animateEnter={layer.index > 0 && !(splitNav && layer.route.name === 'settings')}
             active={active} exiting={layer.exiting} canEdgeBack={canEdgeBack}
-            onEdgeBack={canEdgeBack ? () => nav.popEntryImmediate(layer.id) : undefined}
+            onEdgeBack={handleEdgeBack}
             onExitComplete={layer.exiting ? () => nav.clearExitingLayer(layer.id) : undefined}
           >
-            {renderRouteScreen({
-              entry: layer.route, index: layer.index, active, exiting: layer.exiting, nav, routing, deepLinks,
-              serverEditorOpen, setServerEditorOpen, autoConnectHost, activePluginId, hostScope, selectedDevice,
-              suppressAutoSelect, resolveDeviceForRoute, renderMissingRoute: onBack => <MissingRoute onBack={onBack} />,
-              openHomeMenu: () => setHomeMenuOpen(true), setHostSwitcherOpen, setAttentionInboxOpen, setSigningOut,
-            })}
+            <SettingsReadsContext.Provider value={settingsReads}>
+              {renderRouteScreen({
+                entry: layer.route, index: layer.index, active, exiting: layer.exiting, nav, routing, deepLinks,
+                serverEditorOpen, setServerEditorOpen, autoConnectHost, activePluginId, hostScope, selectedDevice,
+                suppressAutoSelect, resolveDeviceForRoute, renderMissingRoute: onBack => <MissingRoute onBack={onBack} />,
+                openHomeMenu: () => setHomeMenuOpen(true), setHostSwitcherOpen, setAttentionInboxOpen, setSigningOut,
+              })}
+            </SettingsReadsContext.Provider>
           </RouteLayer>
         )
       })}

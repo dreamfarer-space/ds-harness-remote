@@ -1,3 +1,4 @@
+import { createManualStream } from './manual-stream.js'
 import { runScenarios, scenarioName } from '../../../scripts/test-scenarios.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
@@ -88,6 +89,190 @@ describe('HostPluginRuntime multi-Client routing', () => {
         }
       } })))
     } finally { start.mockRestore() }
+  })
+
+  it('delays cold-start connection for authorized Hosts, skips delay on reconnectHost, cancels on close, deduplicates start, and avoids network calls when unauthorized', async () => {
+    await runScenarios([
+      {
+        name: 'authorized Host delays initial connect, ignores duplicate start, and reconnectHost skips delay',
+        run: async () => {
+          const directory = await mkdtemp(join(tmpdir(), 'dsh-host-delay-auth-'))
+          const store = new IdentityStore({ directory, role: 'host' })
+          const host = await store.loadOrCreate('Host')
+          await new ServerCredentialStore(directory).save({
+            serverUrl: 'https://server.example',
+            deviceId: host.deviceId,
+            authorizationMethod: 'account',
+            account: 'owner@example.com',
+            accessToken: 'host-access-token',
+            refreshToken: 'host-refresh-token',
+            accessTokenExpiresAt: Date.now() + 600_000,
+            refreshTokenExpiresAt: Date.now() + 86_400_000,
+          })
+          const startSpy = vi.spyOn(HostServerConnection.prototype, 'start')
+          const fetcher = vi.fn(async () => new Response(JSON.stringify({ error: { code: 'NOT_FOUND', message: 'not found', retryable: false } }), {
+            status: 404,
+            headers: { 'content-type': 'application/json' },
+          }))
+          vi.stubGlobal('fetch', fetcher)
+          const runtime = new HostPluginRuntime(
+            { ...config(), serverUrl: 'https://server.example', startupConnectDelayMs: 60_000 },
+            store,
+            logger(),
+          )
+          try {
+            await Promise.all([runtime.start(), runtime.start()])
+            await runtime.start()
+            expect(startSpy).toHaveBeenCalledTimes(1)
+            expect(startSpy).toHaveBeenCalledWith({ delayMs: 60_000 })
+            expect(fetcher).not.toHaveBeenCalled()
+            expect(runtime.hostStatus()).toMatchObject({ authorized: true, online: false, reconnecting: true })
+
+            runtime.reconnectHost()
+            await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1))
+          } finally {
+            await runtime.close()
+            startSpy.mockRestore()
+            vi.unstubAllGlobals()
+            await rm(directory, { recursive: true, force: true })
+          }
+        },
+      },
+      {
+        name: 'closing an authorized Host during startup delay cancels timer even while attention.close() is blocked',
+        run: async () => {
+          const directory = await mkdtemp(join(tmpdir(), 'dsh-host-delay-close-'))
+          const store = new IdentityStore({ directory, role: 'host' })
+          const host = await store.loadOrCreate('Host')
+          await new ServerCredentialStore(directory).save({
+            serverUrl: 'https://server.example',
+            deviceId: host.deviceId,
+            authorizationMethod: 'account',
+            account: 'owner@example.com',
+            accessToken: 'host-access-token',
+            refreshToken: 'host-refresh-token',
+            accessTokenExpiresAt: Date.now() + 600_000,
+            refreshTokenExpiresAt: Date.now() + 86_400_000,
+          })
+          const fetcher = vi.fn(async () => new Response('{}', { status: 404 }))
+          vi.stubGlobal('fetch', fetcher)
+          const runtime = new HostPluginRuntime(
+            { ...config(), serverUrl: 'https://server.example', startupConnectDelayMs: 60 },
+            store,
+            logger(),
+          )
+          let releaseAttentionClose!: () => void
+          const attentionBlocked = new Promise<void>(resolve => { releaseAttentionClose = resolve })
+          const attention = runtime.attentionTracker()
+          const realAttentionClose = attention.close.bind(attention)
+          vi.spyOn(attention, 'close').mockImplementation(async () => {
+            await attentionBlocked
+            await realAttentionClose()
+          })
+          try {
+            await runtime.start()
+            expect(fetcher).not.toHaveBeenCalled()
+            const closing = runtime.close()
+            // Advance well past startupConnectDelayMs while attention.close() is still pending.
+            await new Promise(resolve => setTimeout(resolve, 140))
+            expect(fetcher).not.toHaveBeenCalled()
+            releaseAttentionClose()
+            await closing
+            await new Promise(resolve => setTimeout(resolve, 80))
+            expect(fetcher).not.toHaveBeenCalled()
+          } finally {
+            releaseAttentionClose()
+            await runtime.close()
+            vi.unstubAllGlobals()
+            await rm(directory, { recursive: true, force: true })
+          }
+        },
+      },
+      {
+        name: 'unattended authorized Host automatically connects once startupConnectDelayMs elapses',
+        run: async () => {
+          const directory = await mkdtemp(join(tmpdir(), 'dsh-host-delay-unattended-'))
+          const store = new IdentityStore({ directory, role: 'host' })
+          const host = await store.loadOrCreate('Host')
+          await new ServerCredentialStore(directory).save({
+            serverUrl: 'https://server.example',
+            deviceId: host.deviceId,
+            authorizationMethod: 'account',
+            account: 'owner@example.com',
+            accessToken: 'host-access-token-value',
+            refreshToken: 'host-refresh-token-value',
+            accessTokenExpiresAt: Date.now() + 600_000,
+            refreshTokenExpiresAt: Date.now() + 86_400_000,
+          })
+          const fetcher = vi.fn(async () => new Response(JSON.stringify({ error: { code: 'NOT_FOUND', message: 'not found', retryable: false } }), {
+            status: 404,
+            headers: { 'content-type': 'application/json' },
+          }))
+          vi.stubGlobal('fetch', fetcher)
+          const runtime = new HostPluginRuntime(
+            { ...config(), serverUrl: 'https://server.example', startupConnectDelayMs: 60 },
+            store,
+            logger(),
+          )
+          try {
+            await runtime.start()
+            expect(fetcher).not.toHaveBeenCalled()
+            await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1), { timeout: 1_000 })
+          } finally {
+            await runtime.close()
+            vi.unstubAllGlobals()
+            await rm(directory, { recursive: true, force: true })
+          }
+        },
+      },
+      {
+        name: 'unauthorized Host does not delay or issue invalid network requests on startup',
+        run: async () => {
+          for (const expired of [false, true]) {
+            const directory = await mkdtemp(join(tmpdir(), 'dsh-host-delay-unauth-'))
+            const store = new IdentityStore({ directory, role: 'host' })
+            const host = await store.loadOrCreate('Host')
+            if (expired) {
+              await new ServerCredentialStore(directory).save({
+                serverUrl: 'https://server.example',
+                deviceId: host.deviceId,
+                authorizationMethod: 'account',
+                account: 'expired@example.com',
+                accessToken: 'expired-access-token-value',
+                refreshToken: 'expired-refresh-token-value',
+                accessTokenExpiresAt: 1,
+                refreshTokenExpiresAt: 1,
+              })
+            }
+            const startSpy = vi.spyOn(HostServerConnection.prototype, 'start')
+            const fetcher = vi.fn(async () => new Response('{}', { status: 500 }))
+            vi.stubGlobal('fetch', fetcher)
+            const runtime = new HostPluginRuntime(
+              { ...config(), serverUrl: 'https://server.example', startupConnectDelayMs: 60_000 },
+              store,
+              logger(),
+            )
+            try {
+              await runtime.start()
+              expect(startSpy).toHaveBeenCalledWith({ delayMs: 0 })
+              await vi.waitFor(() => expect(runtime.hostStatus()).toMatchObject({
+                authorized: false,
+                online: false,
+                reconnecting: false,
+                accountRequired: true,
+                error: 'ACCOUNT_AUTH_REQUIRED',
+              }))
+              expect(fetcher).not.toHaveBeenCalled()
+            } finally {
+              await runtime.close()
+              startSpy.mockRestore()
+              vi.unstubAllGlobals()
+              await rm(directory, { recursive: true, force: true })
+            }
+          }
+        },
+      },
+    ])
   })
 
   it('advertises CodeX readiness over the authenticated channel', async () => {
@@ -181,7 +366,8 @@ describe('HostPluginRuntime multi-Client routing', () => {
                       'codex.appserver.v1',
                       'codex.appserver.transfer.v1',
                       'codex.project.manage.v1',
-                      'remote.history.compact.v1',
+                      'codex.commands.v1',
+                      'remote.history.compact.v1', 'remote.history.filter-tools.v1',
                       'remote.compaction.async.v1',
                       'workspace.upload.binary.v1',
                       'workspace.upload.lan.v1',
@@ -189,7 +375,7 @@ describe('HostPluginRuntime multi-Client routing', () => {
                       'workspace.git.turn.v1',
                       'attention.inbox.v1',
                     ]
-                  : ['workspace.upload.v1', 'remote.history.compact.v1', 'remote.compaction.async.v1', 'workspace.upload.binary.v1', 'workspace.upload.lan.v1', 'workspace.git.read.v1', 'workspace.git.turn.v1', 'attention.inbox.v1'],
+                  : ['workspace.upload.v1', 'remote.history.compact.v1', 'remote.history.filter-tools.v1', 'remote.compaction.async.v1', 'workspace.upload.binary.v1', 'workspace.upload.lan.v1', 'workspace.git.read.v1', 'workspace.git.turn.v1', 'attention.inbox.v1'],
               )
               expect(result.workspaceTypes).toEqual(
                 scenario === 'ready'
@@ -1657,6 +1843,7 @@ function config(): ResolvedConfig {
     modelShare: { enabled: true },
     terminal: { enabled: false },
     httpServerAllowlist: [],
+    remoteRpcAllowlist: [],
     sidebar: { entry: 'standard' },
     loopback: { ports: [] },
     enabled: true,
@@ -1674,89 +1861,4 @@ function config(): ResolvedConfig {
 
 function logger(): SafeLogger {
   return { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } as unknown as SafeLogger
-}
-
-function createManualStream(initialFrames: readonly unknown[] = []) {
-  const queue: unknown[] = [...initialFrames]
-  const waiters = new Set<(result: IteratorResult<unknown>) => void>()
-  let ended = false
-  let opened = false
-
-  const finishWaiters = () => {
-    for (const resolve of waiters) {
-      resolve({ done: true, value: undefined })
-    }
-    waiters.clear()
-  }
-
-  return {
-    isOpened: () => opened,
-    push(frame: unknown) {
-      if (ended) return
-      const next = waiters.values().next()
-      if (!next.done) {
-        const resolve = next.value
-        waiters.delete(resolve)
-        resolve({ done: false, value: frame })
-        return
-      }
-      queue.push(frame)
-    },
-    end() {
-      if (ended) return
-      ended = true
-      finishWaiters()
-    },
-    open(signal?: AbortSignal): AsyncIterable<unknown> {
-      opened = true
-      return {
-        [Symbol.asyncIterator](): AsyncIterator<unknown> {
-          let iteratorClosed = false
-          let activeResolve: ((result: IteratorResult<unknown>) => void) | undefined
-          const closeIterator = () => {
-            if (iteratorClosed) return
-            iteratorClosed = true
-            signal?.removeEventListener('abort', closeIterator)
-            if (activeResolve !== undefined) {
-              const resolve = activeResolve
-              activeResolve = undefined
-              waiters.delete(resolve)
-              resolve({ done: true, value: undefined })
-            }
-          }
-          if (signal?.aborted) {
-            iteratorClosed = true
-          } else {
-            signal?.addEventListener('abort', closeIterator, { once: true })
-          }
-          return {
-            next() {
-              if (iteratorClosed || signal?.aborted) {
-                closeIterator()
-                return Promise.resolve({ done: true, value: undefined })
-              }
-              if (queue.length > 0) {
-                return Promise.resolve({ done: false, value: queue.shift() })
-              }
-              if (ended) {
-                closeIterator()
-                return Promise.resolve({ done: true, value: undefined })
-              }
-              return new Promise<IteratorResult<unknown>>(resolve => {
-                activeResolve = result => {
-                  if (activeResolve === resolve) activeResolve = undefined
-                  resolve(result)
-                }
-                waiters.add(activeResolve)
-              })
-            },
-            return() {
-              closeIterator()
-              return Promise.resolve({ done: true, value: undefined })
-            },
-          }
-        },
-      }
-    },
-  }
 }

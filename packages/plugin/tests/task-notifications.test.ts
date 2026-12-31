@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { runScenarios } from '../../../scripts/test-scenarios.mjs'
 import {
+  acknowledgeOpenedNotification,
   attentionAlertKey,
   decideTaskNotifications,
   installTaskNotifications,
@@ -11,6 +12,7 @@ import {
   type TaskNotificationSnapshot,
   type TaskNotificationsPreference,
 } from '../src/client/task-notifications.js'
+import { mergePendingWorkspaceSelection, storedWorkspaceSelection } from '../src/client/navigation.js'
 import type { RemoteStatus } from '../src/client/types.js'
 import type { StatusFeed } from '../src/status-stream.js'
 
@@ -292,10 +294,31 @@ describe('installTaskNotifications', () => {
     vi.unstubAllGlobals()
   })
 
-  it('keeps an in-app fallback and alerts for another short turn between status samples', async () => {
+  it('defaults to system notifications only and keeps failed opens unread', async () => {
+    await runScenarios((['granted', 'denied'] as const).map(permission => ({ name: permission, run: async () => {
+      const scene = createNoticeScene({ permission })
+      const open = vi.fn(async () => { throw new Error('gone') })
+      const stop = installTaskNotifications({ ...scene.options, sessions: { ...scene.options.sessions, open } })
+      try {
+        scene.emit(status(snapshot([]), { mode: 'local' }))
+        scene.emit(status(snapshot([completed]), { mode: 'local' }))
+        expect(scene.banners()).toHaveLength(0)
+        expect(scene.notices).toHaveLength(permission === 'granted' ? 1 : 0)
+        if (permission === 'granted') {
+          scene.notices[0]!.onclick!()
+          await new Promise(resolve => setImmediate(resolve))
+          expect(open).toHaveBeenCalledWith(completed.sessionId)
+          expect(scene.banners()).toHaveLength(0)
+        }
+        expect(scene.control).not.toHaveBeenCalled()
+      } finally { stop() }
+    } })))
+  })
+
+  it('keeps an opted-in fallback and alerts for another short turn between status samples', async () => {
     await runScenarios((['local', 'remote'] as const).map(mode => ({ name: mode, run: () => {
       const scene = createNoticeScene({ permission: 'granted' })
-      const stop = installTaskNotifications(scene.options)
+      const stop = installTaskNotifications({ ...scene.options, inAppBanners: true })
       const emit = (updatedAt: number, sessionTitle = completed.sessionTitle) => {
         scene.emit(status(snapshot([{ ...completed, updatedAt, sessionTitle }], 'host-a', updatedAt),
           { mode, connected: mode === 'remote' }))
@@ -318,9 +341,28 @@ describe('installTaskNotifications', () => {
     } })))
   })
 
+  it.each(['missing', 'throws'] as const)('keeps alerting when the desktop notification close() is unusable: %s', async close => {
+    const scene = createNoticeScene({ permission: 'granted', close })
+    const open = vi.fn(async () => undefined)
+    const stop = installTaskNotifications({ ...scene.options, sessions: { ...scene.options.sessions, open } })
+    const emit = (items: TaskNotificationItem[]) => { scene.emit(status(snapshot(items), { mode: 'local' })) }
+    emit([])
+    emit([completed])
+    emit([{ ...completed, updatedAt: 2 }])
+    expect(scene.notices).toHaveLength(2)
+    scene.notices[1]!.onclick!()
+    await vi.waitFor(() => { expect(open).toHaveBeenCalledWith(completed.sessionId) })
+    emit([])
+    emit([completed])
+    emit([])
+    emit([completed])
+    expect(scene.notices).toHaveLength(4)
+    expect(stop).not.toThrow()
+  })
+
   it('discards a pending notification permission result after the remote host disconnects', async () => {
     const scene = createNoticeScene({ permission: 'default' })
-    const stop = installTaskNotifications(scene.options)
+    const stop = installTaskNotifications({ ...scene.options, inAppBanners: true })
     scene.emit(status(snapshot([])))
     scene.emit(status(snapshot([completed])))
     expect(scene.banners()).toHaveLength(1)
@@ -336,7 +378,7 @@ describe('installTaskNotifications', () => {
 
   it('does not mount a banner after dispose while notification permission is still pending', async () => {
     const scene = createNoticeScene({ permission: 'default' })
-    const stop = installTaskNotifications(scene.options)
+    const stop = installTaskNotifications({ ...scene.options, inAppBanners: true })
     scene.emit(status(snapshot([])))
     scene.emit(status(snapshot([completed]), { connected: true }))
     await Promise.resolve()
@@ -348,39 +390,55 @@ describe('installTaskNotifications', () => {
     expect(scene.banners()).toEqual([])
   })
 
-  it('acknowledges unread rows before a cross-workspace reload', async () => {
+  it('keeps the receipt through a workspace reload and acknowledges only the matching opened row', async () => {
     const scene = createNoticeScene({ permission: 'denied' })
-    let releaseAck: (() => void) | undefined
-    scene.control.mockImplementation(async (endpoint: string, _payload?: unknown) => {
-      if (endpoint === 'attention.ackUnread') {
-        await new Promise<void>(resolve => { releaseAck = resolve })
-        return { ok: true }
-      }
-      if (endpoint === 'workspaces.list') return [{ workspaceId: 'ws-1', path: '/repo' }]
-      if (endpoint === 'workspace.open') return {}
-      throw new Error(endpoint)
-    })
-    const stop = installTaskNotifications(scene.options)
-    scene.emit(status(snapshot([]), { target: { deviceId: 'host-a', name: 'Host A' } }))
-    scene.emit(status(snapshot([completed]), { target: { deviceId: 'host-a', name: 'Host A' } }))
-    const banner = scene.banners()[0]
-    expect(banner).toBeDefined()
-    const open = findButton(banner, 'taskNotifyOpen')
-    expect(open).toBeDefined()
-    open!.click()
-    await vi.waitFor(() => { expect(releaseAck).toEqual(expect.any(Function)) })
-    expect(scene.reload).not.toHaveBeenCalled()
-    const endpoints = (): string[] => scene.control.mock.calls.map(call => String(call[0]))
-    expect(endpoints()).toEqual(['attention.ackUnread'])
-
-    releaseAck!()
+    const target = { deviceId: 'host-a', name: 'Host A' }
+    scene.control.mockImplementation(async (endpoint: string) =>
+      endpoint === 'workspaces.list' ? [{ workspaceId: 'ws-1', path: '/repo' }] : {})
+    const stop = installTaskNotifications({ ...scene.options, inAppBanners: true })
+    scene.emit(status(snapshot([]), { target }))
+    const current = status(snapshot([completed]), { target })
+    scene.emit(current)
+    findButton(scene.banners()[0], 'taskNotifyOpen')!.click()
     await vi.waitFor(() => { expect(scene.reload).toHaveBeenCalledTimes(1) })
-    expect(endpoints()).toEqual([
-      'attention.ackUnread',
-      'workspaces.list',
-      'workspace.open',
-    ])
+    expect(scene.control.mock.calls.map(([endpoint]) => endpoint)).toEqual(['workspaces.list', 'workspace.open'])
+    const pending = mergePendingWorkspaceSelection(
+      { targetDeviceId: target.deviceId, workspaceId: 'ws-1' }, storedWorkspaceSelection())
+    expect(pending?.sessionId).toBe(completed.sessionId)
+    const ack = (id: string, next: RemoteStatus) =>
+      acknowledgeOpenedNotification(pending?.notification, target.deviceId, id, next, scene.control)
+    await ack('other', current)
+    await ack(completed.sessionId, status(snapshot([{ ...completed, updatedAt: 2 }]), { target }))
+    await ack(completed.sessionId, status(snapshot([completed], 'other'), { target }))
+    expect(scene.control).toHaveBeenCalledTimes(2)
+    await ack(completed.sessionId, current)
+    expect(scene.control).toHaveBeenLastCalledWith('attention.ackUnread', { itemIds: [completed.id] })
     stop()
+  })
+
+  it('preserves unread items on missing workspaces and failed navigation', async () => {
+    await runScenarios(['missing', 'failed', 'opened'].map(mode => ({ name: mode, run: async () => {
+      const scene = createNoticeScene({ permission: 'denied' })
+      const target = { deviceId: 'host-a', name: 'Host A' }
+      const open = vi.fn(async () => {
+        expect(scene.control).not.toHaveBeenCalled()
+        if (mode === 'failed') throw new Error('gone')
+      })
+      scene.control.mockResolvedValue([])
+      const sessions = { list: { ...scene.options.sessions.list, getSnapshot: () => ({
+        ids: mode === 'missing' ? [] : [completed.sessionId], phase: 'ready',
+      }) }, open }
+      const stop = installTaskNotifications({ ...scene.options, sessions, inAppBanners: true })
+      scene.emit(status(snapshot([]), { target }))
+      scene.emit(status(snapshot([completed]), { target }))
+      findButton(scene.banners()[0], 'taskNotifyOpen')!.click()
+      await new Promise(resolve => setImmediate(resolve))
+      expect(scene.reload).not.toHaveBeenCalled()
+      expect(open).toHaveBeenCalledTimes(mode === 'missing' ? 0 : 1)
+      expect(scene.control.mock.calls.map(([name]) => name)).toEqual(
+        mode === 'missing' ? ['workspaces.list'] : mode === 'failed' ? [] : ['attention.ackUnread'])
+      stop()
+    } })))
   })
 })
 
@@ -395,7 +453,7 @@ function findButton(node: unknown, label: string): { click: () => void } | undef
   return undefined
 }
 
-function createNoticeScene(options: { permission: NotificationPermission }) {
+function createNoticeScene(options: { permission: NotificationPermission; close?: 'missing' | 'throws' }) {
   const banners: Array<{ className: string; open: { click: () => void }; remove: () => void }> = []
   const make = (tag: string) => {
     const listeners = new Map<string, Array<() => void>>()
@@ -430,8 +488,10 @@ function createNoticeScene(options: { permission: NotificationPermission }) {
       permissionRequested = true
       return new Promise<NotificationPermission>(resolve => { resolvePermission = resolve })
     }
+    close = options.close === 'missing' ? undefined : vi.fn(() => {
+      if (options.close === 'throws') throw new Error('close failed')
+    })
     constructor() { notices.push(this) }
-    close = vi.fn()
     onclick: (() => void) | null = null
   }
   const reload = vi.fn()
@@ -461,12 +521,17 @@ function createNoticeScene(options: { permission: NotificationPermission }) {
     },
     createElement: (tag: string) => make(tag),
   })
+  const stored = new Map<string, string>()
   vi.stubGlobal('window', {
     Notification: FakeNotification,
     focus: () => undefined,
     location: { reload },
     localStorage: { getItem: () => null },
-    sessionStorage: { setItem: () => undefined },
+    sessionStorage: {
+      setItem: (key: string, value: string) => stored.set(key, value),
+      getItem: (key: string) => stored.get(key) ?? null,
+      removeItem: (key: string) => stored.delete(key),
+    },
   })
   return {
     notices,

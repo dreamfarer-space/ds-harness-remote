@@ -49,7 +49,13 @@ export const sessionToolInputs = {
   remote_create_worktree: harnessWorkspace.extend({ operationId, branch: worktreeBranchSchema,
     name: worktreeNameSchema.optional(), cutout: z.boolean().optional() }),
   remote_select_preset: harnessSession.extend({ operationId, preset: presetId }),
-  remote_send_message: session.extend({ operationId, message: z.string().min(1).max(64 * 1024).refine(value => value.trim().length > 0) }),
+  remote_send_message: session.extend({
+    operationId,
+    message: z.string().min(1).max(64 * 1024).refine(value => value.trim().length > 0),
+    mode: z.enum(['queue', 'steer']).default('queue'),
+  }).refine(args => args.backend === 'harness' || args.mode !== 'steer', {
+    message: 'ACP_STEER_UNSUPPORTED: Only Harness sessions support steer.', path: ['mode'],
+  }),
   remote_interrupt_session: session.extend({ operationId }),
   remote_wait_sessions: z.object({ targets: z.array(session).min(1).max(8), timeoutMs: z.number().int().min(0).max(60_000).default(30_000) }).strict(),
   remote_get_operation: z.object({ operationId }).strict(),
@@ -363,9 +369,9 @@ export class RemoteSessionTools {
   }
 
   private async mutate(operation: Mutation,
-    args: WorkspaceTarget & { operationId: string; sessionId?: string; message?: string; preset?: string }, signal: AbortSignal): Promise<Receipt> {
+    args: WorkspaceTarget & { operationId: string; sessionId?: string; message?: string; mode?: 'queue' | 'steer'; preset?: string }, signal: AbortSignal): Promise<Receipt> {
     const fingerprint = createHash('sha256').update(JSON.stringify([operation, args.hostId, args.backend,
-      args.workspaceId, args.sessionId ?? null, args.message ?? null, args.preset ?? null])).digest('hex')
+      args.workspaceId, args.sessionId ?? null, args.message ?? null, args.mode ?? null, args.preset ?? null])).digest('hex')
     const old = this.ledger.get(args.operationId)
     if (old) {
       if (old.fingerprint !== fingerprint) fail('OPERATION_ID_CONFLICT')
@@ -469,7 +475,7 @@ export class RemoteSessionTools {
           }
           const endpoint = operation === 'remote_send_message' ? 'session/prompt' : 'session/cancel'
           const request = operation === 'remote_send_message'
-            ? { sessionId: args.sessionId, requestId: receipt.requestId, mode: 'queue', content: [{ type: 'text', text: args.message }] }
+            ? { sessionId: args.sessionId, requestId: receipt.requestId, mode: args.mode, content: [{ type: 'text', text: args.message }] }
             : { sessionId: args.sessionId }
           dispatched = true
           const result = await gateway.dispatch(endpoint, { args: { request } }, active)
@@ -644,13 +650,31 @@ function historyRecords(page: Record<string, unknown>): Record<string, unknown>[
     return row
   })
 }
+function compactRecordForHistory(row: Record<string, unknown>): Record<string, unknown> {
+  const event = record(row.event)
+  if (event.type === 'assistant/message') {
+    const data = record(event.data)
+    if ('stream' in data && Array.isArray(data.stream) && data.stream.length > 0) {
+      const { stream: _stream, ...restData } = data
+      return { ...row, event: { ...event, data: restData } }
+    }
+  } else if (event.type === 'request/header') {
+    const data = record(event.data)
+    const header = record(data.header)
+    if ('system' in header || 'tools' in header) {
+      const { system: _system, tools: _tools, ...restHeader } = header
+      return { ...row, event: { ...event, data: { ...data, header: restHeader } } }
+    }
+  }
+  return row
+}
 function boundedHistory(records: Record<string, unknown>[], hasMore: boolean, throughSeq: unknown) {
   if (!Number.isSafeInteger(throughSeq) || Number(throughSeq) < -1) fail('INVALID_HISTORY_CURSOR')
   if (records.some(row => Number(record(row.event).seq) > Number(throughSeq))) fail('INVALID_HISTORY_CURSOR')
   const selected: Array<{ seq: number; type: string; json: string; truncated: boolean }> = []
   let budget = 48_000
   for (const row of [...records].reverse()) {
-    const event = record(row.event), json = JSON.stringify(row)
+    const event = record(row.event), json = JSON.stringify(compactRecordForHistory(row))
     if (selected.length > 0 && json.length > budget) break
     const text = json.slice(0, Math.min(budget, 16_000))
     selected.unshift({ seq: Number(event.seq), type: String(event.type), json: text, truncated: text.length < json.length })

@@ -49,6 +49,62 @@ describe('RemoteTypertGateway', () => {
     } })))
   })
 
+  it('restores missing projection kind on session/list rows from older Hosts across response shapes', async () => {
+    await runScenarios([
+      {
+        name: 'items envelope restores cached for detached/unknown rows and sequenced for attached rows while preserving existing kind',
+        value: {
+          items: [
+            { sessionId: 'arch-detached', agentAvailable: false, projections: { asOfSeq: 12, values: { title: 'Archived' } } },
+            { sessionId: 'live-attached', agentAvailable: true, projections: { asOfSeq: 5, values: { title: 'Live' } } },
+            { sessionId: 'legacy-unknown', projections: { asOfSeq: 3, values: { title: 'Legacy' } } },
+            { sessionId: 'already-cached', agentAvailable: true, projections: { kind: 'cached', asOfSeq: 2, values: { title: 'Explicit Cached' } } },
+            { sessionId: 'already-sequenced', agentAvailable: false, projections: { kind: 'sequenced', asOfSeq: 4, values: { title: 'Explicit Sequenced' } } },
+            { sessionId: 'no-projections', agentAvailable: false },
+            { sessionId: 'missing-seq', agentAvailable: false, projections: { values: { title: 'No Seq' } } },
+          ],
+        },
+        expected: {
+          items: [
+            { sessionId: 'arch-detached', agentAvailable: false, projections: { kind: 'cached', asOfSeq: 12, values: { title: 'Archived' } } },
+            { sessionId: 'live-attached', agentAvailable: true, projections: { kind: 'sequenced', asOfSeq: 5, values: { title: 'Live' } } },
+            { sessionId: 'legacy-unknown', projections: { kind: 'cached', asOfSeq: 3, values: { title: 'Legacy' } } },
+            { sessionId: 'already-cached', agentAvailable: true, projections: { kind: 'cached', asOfSeq: 2, values: { title: 'Explicit Cached' } } },
+            { sessionId: 'already-sequenced', agentAvailable: false, projections: { kind: 'sequenced', asOfSeq: 4, values: { title: 'Explicit Sequenced' } } },
+            { sessionId: 'no-projections', agentAvailable: false },
+            { sessionId: 'missing-seq', agentAvailable: false, projections: { values: { title: 'No Seq' } } },
+          ],
+        },
+      },
+      {
+        name: 'sessions envelope',
+        value: {
+          sessions: [
+            { sessionId: 's1', agentAvailable: false, projections: { asOfSeq: 1, values: { title: 'Archived' } } },
+          ],
+        },
+        expected: {
+          sessions: [
+            { sessionId: 's1', agentAvailable: false, projections: { kind: 'cached', asOfSeq: 1, values: { title: 'Archived' } } },
+          ],
+        },
+      },
+      {
+        name: 'bare array response',
+        value: [
+          { sessionId: 's1', agentAvailable: true, projections: { asOfSeq: 9, values: { title: 'Attached' } } },
+        ],
+        expected: [
+          { sessionId: 's1', agentAvailable: true, projections: { kind: 'sequenced', asOfSeq: 9, values: { title: 'Attached' } } },
+        ],
+      },
+    ].map(({ name, value, expected }) => ({ name, run: async () => {
+      const remote = new RemoteTypertGateway({ rpc: vi.fn(async () => ({ ok: true, value })) } as unknown as RemoteClientCore)
+      await expect(remote.dispatch('session/list', { args: { _request: {} } }, new AbortController().signal))
+        .resolves.toEqual({ ok: true, value: expected })
+    } })))
+  })
+
   it('preserves object-shaped Typert Remote arguments', async () => {
     await runScenarios([
       {
@@ -163,6 +219,22 @@ describe('RemoteTypertGateway', () => {
       'harness.remote.transfer.commit',
       'harness.remote.transfer.close',
     ])
+  })
+
+  it('keeps top-level limit readBytes on the ordinary RPC path', async () => {
+    const calls: string[] = []
+    const rpc = vi.fn(async (method: string) => {
+      calls.push(method)
+      if (method === 'harness.transport.describe') return { capabilities: ['workspace.read.binary.v1'] }
+      return { ok: true, value: { absolutePath: '/workspace/big.bin', version: 'v1', bytes: 2, offset: 0, data: 'aGk=', eof: false } }
+    })
+    const gateway = new RemoteTypertGateway({ rpc } as unknown as RemoteClientCore)
+    await expect(gateway.dispatch(
+      'workspaceFiles/readBytes',
+      { args: { workspaceFileScopeId: 'codex:one', path: 'big.bin', limit: 1024 } },
+      new AbortController().signal,
+    )).resolves.toMatchObject({ ok: true, value: { bytes: 2, eof: false } })
+    expect(calls).toEqual(['harness.remote.call'])
   })
 
   it('restores binary workspace preview fields for the native Client API codec', async () => {
@@ -663,6 +735,33 @@ describe('RemoteTypertGateway', () => {
       message: 'Session is unavailable.',
       details: { sessionId: 'session-1' },
     })
+  })
+
+  it('keeps the previous snapshot for fallback only after a fresh projection read', async () => {
+    const cache = new RemoteSessionHistoryCache()
+    const row = (seq: number) => ({ type: 'event', event: { seq, type: 'assistant/message', data: { text: String(seq) } } })
+    const old = { type: 'snapshot', cursor: 0, hasMore: false, records: [row(0)] }
+    cache.recordFollowSnapshot({}, 's', old)
+
+    const latest = { cursor: 2, hasMore: false, records: [row(0), row(1), row(2)] }
+    const rpc = vi.fn()
+      .mockResolvedValueOnce({ ok: true, value: { kind: 'sequenced', asOfSeq: 2, values: {} } })
+      .mockResolvedValueOnce({ ok: true, value: latest })
+    const client = { rpc } as unknown as RemoteClientCore
+    const gateway = new RemoteTypertGateway(client, undefined, undefined, false, cache)
+    const payload = { args: { request: { sessionId: 's' } } }
+    const signal = new AbortController().signal
+    await gateway.dispatch('session/projections', payload, signal)
+    expect(cache.getFollowSnapshot(client, 's')).toMatchObject({ sameClient: false, cursor: 0 })
+    cache.recordFollowFrame(client, 's', row(1))
+    cache.prependBackfilledRecords(client, 's', [row(1)])
+    expect(cache.getFallbackUnary('s', 'session/page', 'missing', payload)).toMatchObject({ cursor: 0 })
+    await expect(gateway.dispatch('session/page', payload, signal)).resolves.toEqual({ ok: true, value: latest })
+    expect(rpc).toHaveBeenCalledTimes(2)
+
+    cache.recordFollowSnapshot(client, 's', { type: 'snapshot', ...latest })
+    expect(cache.getFollowSnapshot(client, 's')).toMatchObject({ sameClient: true, cursor: 2 })
+    expect(cache.slicePageFromSnapshot(client, 's', payload)).toEqual(latest)
   })
 
   it('reuses cached session follow snapshots, delta events, and unary pages across project switches and transient failures', async () => {

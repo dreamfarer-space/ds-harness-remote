@@ -14,6 +14,9 @@ import {
   type EntryConfig,
   type ResolvedConfig,
 } from './config.js'
+import { observeWebRoutes } from './plugin-http.js'
+import { RemoteRpcCatalog } from './remote-rpc-plugins.js'
+import { storedRemoteRpcAllowlist } from './remote-rpc-allowlist.js'
 import { PluginControlRuntime, type PluginSettingsBinding } from './control-runtime.js'
 import type { HostWebServerLike } from './control-route.js'
 import {
@@ -47,11 +50,11 @@ import { createPluginRouteDispatcher, type PluginRouteConnectionLike } from './p
 import {
   createGrindHttpDispatcher,
   isGrindPrefixOwner,
-  observeWebRoutes,
+  observeWebRoutes as observeGrindWebRoutes,
   resolveHostPluginAccess,
   type ObservableWebServerLike,
   type PluginHttpContextLike,
-} from './plugin-http.js'
+} from './grind-http.js'
 import { GrindRouteBridge } from './grind-route-bridge.js'
 import { installRemoteDiscoveryTools } from './remote-tools.js'
 import { runHmrSafe, type HmrContextLike } from './hmr-safe-settings.js'
@@ -130,6 +133,7 @@ interface DshWebServerPortLike {
 
 
 export function apply(ctx: Context, entry: EntryConfig | ConfigShape | undefined = undefined): void {
+  ctx.inject(['webServer'], observeWebRoutes)
   const readConfig = (): ConfigInput => readEntryConfig(entry)
   const entryId = locateEntryId(ctx)
   // rc.1 (DSH-0.1.7-RC1-04): the settings-namespace registry is gone. The
@@ -313,7 +317,7 @@ async function activate(
   }
 
   // Capture real Cordis fiber ownership of `webServer` prefix routes for fail-closed Grind forwarding.
-  const webRouteObserver = observeWebRoutes(ctx as unknown as PluginHttpContextLike, rootContext(ctx) as unknown as PluginHttpContextLike | undefined)
+  const webRouteObserver = observeGrindWebRoutes(ctx as unknown as PluginHttpContextLike, rootContext(ctx) as unknown as PluginHttpContextLike | undefined)
   // Startup and daily npm dist-tags lookup backing the client update notice.
   // Lives for the whole activation so Server switches keep its snapshot.
   const updateChecker = new PluginUpdateChecker(logger)
@@ -515,11 +519,12 @@ async function activate(
         ),
         schedule,
         () => ({
-          query: ctx.get('sessionQuery', false) as TransferServices['query'],
-          sessions: ctx.get('sessions', false) as TransferServices['sessions'],
-          persistence: ctx.get('sessionPersistence', false) as TransferServices['persistence'],
-          workspaces: ctx.get('workspaceRegistry', false) as TransferServices['workspaces'],
-        }),
+          query: ctx.get('sessionQuery', false),
+          sessions: ctx.get('sessions', false),
+          sessionData: ctx.get('sessionData', false),
+          persistence: ctx.get('sessionPersistence', false),
+          workspaces: ctx.get('workspaceRegistry', false),
+        }) as TransferServices,
         () => resolveDshWebRuntime(ctx, rootContext(ctx)),
         undefined,
         ref => {
@@ -539,6 +544,8 @@ async function activate(
             return undefined
           }
         },
+        entryId,
+        new RemoteRpcCatalog(ctx),
         isGrindEnabled => {
           const verifyOwnership = (path: string) => webRouteObserver.verifyPrefixOwner(path, isGrindPrefixOwner)
           const grindDispatcher = createGrindHttpDispatcher({
@@ -756,10 +763,12 @@ async function activate(
       try {
         current = resolveConfig(settingsBinding?.get() ?? readConfig())
       } catch {
+        runtime?.setRemoteRpcAllowlist?.([], [], false)
         return
       }
       liveHostControlEnabled = current.hostControl?.enabled !== false
       liveModelShareEnabled = current.modelShare.enabled
+      runtime?.setRemoteRpcAllowlist?.(current.remoteRpcAllowlist, current.remoteRpcPluginGrants, current.dsBotEnabled, current.agentShareEnabled)
       if (!liveModelShareEnabled || !liveHostControlEnabled) {
         revokeAllModelShare()
         return
@@ -1007,7 +1016,10 @@ function extractProfileFromBaseUrl(candidate: unknown): string | undefined {
  */
 function readEntryConfig(entry: EntryConfig | ConfigShape | undefined): ConfigInput {
   if (entry === undefined) return {}
-  return isEntryConfig(entry) ? entry.get() : entry
+  const input = isEntryConfig(entry) ? entry.get() : entry
+  // Some Host generations supply the raw snapshot without running the entry schema.
+  return input.remoteRpcAllowlist === undefined ? input
+    : { ...input, remoteRpcAllowlist: storedRemoteRpcAllowlist(input.remoteRpcAllowlist) }
 }
 
 /** Whether a config value is the Loader's live volatile reference. */

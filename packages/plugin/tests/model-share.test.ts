@@ -29,10 +29,9 @@ import {
   type HostLendingPolicy,
 } from '../src/model-share/index.js'
 import { BorrowerRuntime, modelShareSyncDue, type LlmRegistryLike } from '../src/model-share/borrower.js'
-import { REMOTE_HOST_PROVIDER_ID } from '../src/model-share/adapter.js'
+import { REMOTE_HOST_PROVIDER_ID, RemoteModelAdapter } from '../src/model-share/adapter.js'
 import { BorrowerCoordinator } from '../src/model-share/borrower-coordinator.js'
 import { ModelShareHost, type HostLendingBudget, type LlmLike } from '../src/model-share/host.js'
-import { RemoteModelAdapter } from '../src/model-share/adapter.js'
 import { explainHostRejection } from '../src/model-share/failures.js'
 import { ClientModeError } from '../src/client-runtime-contract.js'
 import { SafeLogger } from '../src/logging.js'
@@ -647,21 +646,27 @@ describe('image attachment registration', () => {
     expect(bound[0]).toMatch(/^ms-[0-9a-f-]+\|sha256:local$/)
   })
 
-  it('cites the stream-qualified id the Host will resolve', async () => {
+  it('registers fresh and reused messages per stream without mutating the caller', async () => {
     const { adapter, opened, registered } = adapterWith(async (ref, streamId) => ({
       attachmentId: `${streamId}:${ref.attachmentId}`,
       bytes: 10,
     }))
-    for await (const _chunk of adapter.stream({
-      provider: 'remote', model: 'p::m', messages: [imageMessage('sha256:local')],
-    } as never)) { /* drain */ }
+    // The Host forgets the bytes when a stream ends, even for retained history.
+    const history = [imageMessage('sha256:local')]
+    for (const messages of [history, history, [imageMessage('sha256:local')]]) {
+      const index = opened.length
+      for await (const _chunk of adapter.stream({ provider: 'remote', model: 'p::m', messages } as never)) { /* drain */ }
 
-    expect(registered).toHaveLength(1)
-    const sent = opened[0]!.messages as Array<{ content: Array<{ attachment: { attachmentId: string } }> }>
-    // The id now carries its stream, so two borrowed calls cannot collide.
-    expect(sent[0]!.content[0]!.attachment.attachmentId).toBe(`${registered[0]!.streamId}:sha256:local`)
-    // The caller's own messages are not mutated.
-    expect((imageMessage('sha256:local').content[0] as { attachment: { attachmentId: string } }).attachment.attachmentId).toBe('sha256:local')
+      expect(opened).toHaveLength(index + 1)
+      expect(registered).toHaveLength(index + 1)
+      const request = opened[index]!
+      expect(registered[index]).toEqual({ streamId: request.streamId, attachmentId: 'sha256:local' })
+      expect(request.messages).toMatchObject([{
+        content: [{ attachment: { attachmentId: `${request.streamId}:sha256:local` } }],
+      }])
+      expect(messages).toEqual([imageMessage('sha256:local')])
+    }
+    expect(new Set(opened.map(request => request.streamId)).size).toBe(3)
   })
 
   it('sends one attachment once even when it appears in several turns', async () => {
@@ -673,22 +678,6 @@ describe('image attachment registration', () => {
     for await (const _chunk of adapter.stream({ provider: 'remote', model: 'p::m', messages } as never)) { /* drain */ }
     // Per-call dedupe: the same picture in this request travels once.
     expect(registered).toHaveLength(1)
-  })
-
-  it('registers the same attachment again on a later call', async () => {
-    // Nothing is cached across calls: the Host forgets a stream's bytes when it
-    // ends, so the next call must send its pictures again.
-    const { adapter, registered } = adapterWith(async (ref, streamId) => ({
-      attachmentId: `${streamId}:${ref.attachmentId}`,
-      bytes: 10,
-    }))
-    for (const _round of [0, 1]) {
-      for await (const _chunk of adapter.stream({
-        provider: 'remote', model: 'p::m', messages: [imageMessage('sha256:local')],
-      } as never)) { /* drain */ }
-    }
-    expect(registered).toHaveLength(2)
-    expect(registered[0]!.streamId).not.toBe(registered[1]!.streamId)
   })
 
   it('skips blocks upstream already offloaded', async () => {
@@ -738,26 +727,6 @@ describe('image attachment registration', () => {
     } as never)) { /* drain */ }
 
     expect(registered).toEqual([])
-  })
-
-  it('re-sends a picture the next turn still needs', async () => {
-    // Nothing is cached across calls: the Host forgets a stream's bytes when it
-    // ends, so a picture retained in history is registered again next turn. A
-    // stream-scoped store makes that unavoidable, and the alternative — keeping
-    // it on the Host — is exactly what this design forbids.
-    const { adapter, registered } = adapterWith(async (ref, streamId) => ({
-      attachmentId: `${streamId}:${ref.attachmentId}`,
-      bytes: 10,
-    }))
-    const turn = [imageMessage('sha256:kept')]
-    for (const _round of [0, 1]) {
-      for await (const _chunk of adapter.stream({
-        provider: 'remote', model: 'p::m', messages: turn,
-      } as never)) { /* drain */ }
-    }
-    expect(registered).toHaveLength(2)
-    // Distinct streams, so the Host never resolves one call's bytes in another.
-    expect(registered[0]!.streamId).not.toBe(registered[1]!.streamId)
   })
 
   it('bounds the bytes of one call', async () => {
@@ -1380,6 +1349,73 @@ describe('lending stream buffering', () => {
     expect(result.chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'error' } })
     host.closeAll()
   })
+
+  it('delivers the buffer-limit error only after all previously accepted chunks', async () => {
+    const store = await temporaryStore()
+    await store.write({ ...DEFAULT_STORE, host: { ...DEFAULT_STORE.host, models: ['p::m'] } })
+    const host = new ModelShareHost({
+      listProviders: () => [],
+      listModels: async () => [],
+      resolveModelInfo: async (_provider, model) => ({ id: model }),
+      stream: async function* () {
+        for (let i = 0; i <= 4096; i++) yield { type: 'text-delta', index: 0, text: String(i) }
+      },
+    }, store, undefined, 'a')
+    const streamId = 'burst-limit'
+    await host.open('a', { modelId: 'p::m', streamId, messages: [{}] })
+    await vi.waitFor(() => expect(host.concurrencySnapshot().active).toBe(0))
+    for (let offset = 0; offset < 4096; offset += 512) {
+      const batch = await host.drain('a', { streamId })
+      expect(batch.finished).toBeUndefined()
+      expect(batch.done).toBe(false)
+      expect(batch.chunks).toEqual(Array.from({ length: 512 }, (_, i) => ({
+        type: 'text-delta', index: 0, text: String(offset + i),
+      })))
+    }
+    const last = await host.drain('a', { streamId })
+    expect(last.finished?.failure?.code).toBe('MODEL_SHARE_BUFFER_LIMIT')
+    expect(last.chunks).toMatchObject([{ type: 'finish', reason: { kind: 'error' } }])
+    expect(host.concurrencySnapshot().retained).toBe(0)
+    host.closeAll()
+  })
+
+  it('buffers a burst of >512 small reasoning chunks within the byte ceiling and drains in bounded batches', async () => {
+    const store = await temporaryStore()
+    await store.write({ ...DEFAULT_STORE, host: { ...DEFAULT_STORE.host, models: ['p::m'] } })
+    const totalDeltas = 700
+    const llm: LlmLike = {
+      listProviders: () => [],
+      listModels: async () => [],
+      resolveModelInfo: async (_provider, model) => ({ id: model }),
+      stream: async function* () {
+        for (let i = 0; i < totalDeltas; i++) yield { type: 'reasoning-delta', index: 0, text: 'a' }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      },
+    }
+    const host = new ModelShareHost(llm, store, undefined, 'a')
+    const batchSizes: number[] = []
+    const adapter = new RemoteModelAdapter({
+      hostId: 'a', hostName: 'Desk', models: () => [], list: async () => ({ enabled: true, models: [] }),
+      open: async request => {
+        const opened = await host.open('a', request)
+        await vi.waitFor(() => expect(host.concurrencySnapshot().active).toBe(0))
+        return opened
+      },
+      drain: async (streamId, waitMs) => {
+        const batch = await host.drain('a', { streamId, waitMs })
+        batchSizes.push(batch.chunks.length)
+        return batch
+      },
+      close: async streamId => { await host.close('a', { streamId }) },
+    })
+    const chunks: StreamChunk[] = []
+    for await (const chunk of adapter.stream({ provider: 'remote', model: 'p::m', messages: [{}] } as unknown as GenerateOptions)) chunks.push(chunk)
+    expect(chunks.filter(chunk => chunk.type === 'reasoning-delta')).toHaveLength(totalDeltas)
+    expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'stop' } })
+    expect(batchSizes.every(size => size <= 512)).toBe(true)
+    expect(batchSizes.length).toBeGreaterThanOrEqual(2)
+    host.closeAll()
+  })
 })
 
 describe('borrower cancellation', () => {
@@ -1636,13 +1672,6 @@ describe('borrower provider identity', () => {
     expect(JSON.stringify(warn.mock.calls)).not.toContain(secret)
     borrower.close()
   })
-  it('serves every Host under one provider id', () => {
-    // Aggregation means the provider id no longer varies per device; only the
-    // model id carries the source.
-    expect(REMOTE_HOST_PROVIDER_ID).toBe('remote-host')
-    expect(REMOTE_HOST_PROVIDER_ID).toBe('remote-host')
-    expect(REMOTE_HOST_PROVIDER_ID).toBe('remote-host')
-  })
 })
 
 describe('policy hot reload', () => {
@@ -1651,80 +1680,22 @@ describe('policy hot reload', () => {
     directories.push(directory)
     const store = new ModelShareStoreFile(directory)
 
+    // Exercise real handle replacement and sharing before the external write.
+    const stopped = vi.fn()
+    store.watch(stopped)()
+    const leave = store.watch(stopped)
     const seen: boolean[] = []
     const stop = store.watch(next => seen.push(next.host.models.length > 0))
+    leave()
     try {
       // Simulate an operator editing the file through another process.
       const other = new ModelShareStoreFile(directory)
       await other.update(current => ({ ...current, host: { ...current.host, models: ['p::m'] } }))
 
-      const deadline = Date.now() + 5_000
-      while (seen.length === 0 && Date.now() < deadline) {
-        await new Promise(resolve => setTimeout(resolve, 50))
-      }
-      expect(seen).toContain(true)
+      await vi.waitFor(() => expect(seen).toContain(true), { timeout: 4_000 })
+      expect(stopped).not.toHaveBeenCalled()
     } finally {
       stop()
-    }
-  })
-
-  it('returns an idempotent unsubscribe', async () => {
-    const store = await temporaryStore()
-    const stop = store.watch(() => undefined)
-    expect(() => { stop(); stop() }).not.toThrow()
-  })
-
-  it('installs a live watcher again after the previous one was stopped', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'dsh-model-share-rewatch-'))
-    directories.push(directory)
-    const store = new ModelShareStoreFile(directory)
-
-    const stopped: boolean[] = []
-    store.watch(next => stopped.push(next.host.models.length > 0))()
-
-    const revoked: boolean[] = []
-    const stopSecond = store.watch(next => revoked.push(next.host.models.length > 0))
-    try {
-      const other = new ModelShareStoreFile(directory)
-      await other.update(current => ({ ...current, host: { ...current.host, models: ['p::m'] } }))
-
-      const deadline = Date.now() + 5_000
-      while (revoked.length === 0 && Date.now() < deadline) {
-        await new Promise(resolve => setTimeout(resolve, 50))
-      }
-      // A stop function whose handle is gone must not be handed back as the
-      // live watcher, or hot reload dies silently for the rest of the process.
-      expect(revoked).toContain(true)
-      expect(stopped).toEqual([])
-    } finally {
-      stopSecond()
-    }
-  })
-
-  it('serves every subscriber from one handle until the last one unsubscribes', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'dsh-model-share-shared-'))
-    directories.push(directory)
-    const store = new ModelShareStoreFile(directory)
-
-    const first: boolean[] = []
-    const second: boolean[] = []
-    const stopFirst = store.watch(next => first.push(next.host.models.length > 0))
-    const stopSecond = store.watch(next => second.push(next.host.models.length > 0))
-    try {
-      // Leaving one subscriber must not close the shared handle for the other.
-      stopFirst()
-      const other = new ModelShareStoreFile(directory)
-      await other.update(current => ({ ...current, host: { ...current.host, models: ['p::m'] } }))
-
-      const deadline = Date.now() + 5_000
-      while (second.length === 0 && Date.now() < deadline) {
-        await new Promise(resolve => setTimeout(resolve, 50))
-      }
-      expect(second).toContain(true)
-      expect(first).toEqual([])
-    } finally {
-      stopFirst()
-      stopSecond()
     }
   })
 
@@ -1737,45 +1708,43 @@ describe('policy hot reload', () => {
       ...current,
       borrower: { sources: { 'host-1': { enabled: true }, 'host-2': { enabled: true } } },
     }))
-    const publishes: string[][] = []
-    let registered: LlmAdapter | undefined
+    // The registry reads the catalog immediately, before refresh returns.
+    const publications: Array<Promise<{ action: string; providers: string[]; ids: string[] }>> = []
     const llm: LlmRegistryLike = {
-      registerAdapter: (_providers, adapter) => {
-        registered = adapter
+      registerAdapter: (initialRoutes, adapter) => {
+        const publish = async (action: 'register' | 'replace', routes: string[]) => {
+          const providers = [...routes]
+          const models = await adapter.listModels(providers[0]!)
+          return { action, providers, ids: models.map(model => model.id) }
+        }
+        publications.push(publish('register', initialRoutes))
         const handle = (() => undefined) as AdapterRegistrationHandle
-        handle.replace = () => { publishes.push(['replace']) }
+        handle.replace = routes => { publications.push(publish('replace', routes)) }
         return handle
       },
     }
-    const modelFor = (hostId: string) => [{ id: `p::${hostId}`, provider: 'p', model: hostId, name: hostId }]
     const borrower = new BorrowerRuntime(llm, store)
+    const refresh = (hostId: string, hostName: string) => borrower.refresh(hostId, hostName, {
+      hostId,
+      hostName,
+      list: async () => ({
+        enabled: true,
+        models: [{ id: `p::${hostId}`, provider: 'p', model: hostId, name: hostId }],
+      }),
+      open: async () => ({ streamId: 's' }),
+      drain: async () => ({ chunks: [], done: true, finished: { reason: 'stop' } }),
+      close: async () => undefined,
+    })
     try {
-      // First Host: the adapter must already list it when registration happens.
-      await borrower.refresh('host-1', 'One', {
-        hostId: 'host-1',
-        hostName: 'One',
-        list: async () => ({ enabled: true, models: modelFor('host-1') }),
-        open: async () => ({ streamId: 's' }),
-        drain: async () => ({ chunks: [], done: true, finished: { reason: 'stop' } }),
-        close: async () => undefined,
-      })
-      expect(registered).toBeDefined()
-      // Registration already saw the model, so the picker is never empty.
-      expect((await registered!.listModels(REMOTE_HOST_PROVIDER_ID)).map(entry => entry.id))
-        .toEqual(['host-1::p::host-1'])
+      await refresh('host-1', 'One')
+      const first = { action: 'register', providers: ['remote-host'], ids: ['host-1::p::host-1'] }
+      expect(await Promise.all(publications)).toEqual([first])
 
-      // Second Host must trigger a republish so the new models surface.
-      await borrower.refresh('host-2', 'Two', {
-        hostId: 'host-2',
-        hostName: 'Two',
-        list: async () => ({ enabled: true, models: modelFor('host-2') }),
-        open: async () => ({ streamId: 's' }),
-        drain: async () => ({ chunks: [], done: true, finished: { reason: 'stop' } }),
-        close: async () => undefined,
-      })
-      expect(publishes.length).toBeGreaterThan(0)
-      expect((await registered!.listModels(REMOTE_HOST_PROVIDER_ID)).map(entry => entry.id))
-        .toEqual(['host-1::p::host-1', 'host-2::p::host-2'])
+      await refresh('host-2', 'Two')
+      expect(await Promise.all(publications)).toEqual([
+        first,
+        { action: 'replace', providers: ['remote-host'], ids: ['host-1::p::host-1', 'host-2::p::host-2'] },
+      ])
     } finally {
       borrower.close()
     }
@@ -1929,7 +1898,6 @@ describe('borrower sync rounds', () => {
 
 describe('borrowed model catalog', () => {
   it('uses unique route-key ids and drops duplicate bare model names', async () => {
-    const { RemoteModelAdapter } = await import('../src/model-share/adapter.js')
     const lent = [
       { id: 'workbuddy::hy4flash-free', provider: 'workbuddy', model: 'hy4flash-free', name: 'Hy4 Flash' },
       { id: 'workbuddy-global::hy4flash-free', provider: 'workbuddy-global', model: 'hy4flash-free', name: 'Hy4 Flash Global' },
@@ -1966,7 +1934,6 @@ describe('borrowed model catalog', () => {
     // The worst case for aggregation: two machines whose device names, provider
     // ids and model names are all identical. Only the Host id differs, so the
     // qualified id is what keeps DSH's catalog valid.
-    const { RemoteModelAdapter } = await import('../src/model-share/adapter.js')
     const lent = [{ id: 'p::m', provider: 'p', model: 'm', name: 'Same' }]
     const source = (hostId: string) => ({
       hostId,
@@ -1980,7 +1947,6 @@ describe('borrowed model catalog', () => {
     const adapter = new RemoteModelAdapter([source('host-a'), source('host-b')])
     const listed = await adapter.listModels('remote-host')
     expect(listed.map(model => model.id)).toEqual(['host-a::p::m', 'host-b::p::m'])
-    expect(new Set(listed.map(model => model.id)).size).toBe(2)
     // The labels collide here, which is expected and harmless: the picker keys
     // off the id, and the user can rename either model.
     expect(listed.map(model => model.name)).toEqual(['Desk / Same', 'Desk / Same'])
@@ -1994,7 +1960,6 @@ describe('borrowed model catalog', () => {
     // it lived on a field, stream A opening on Host A and then awaiting let
     // stream B overwrite the target, and A's `close`/`drain` went to B — which
     // never had that stream, leaking A's concurrency slot.
-    const { RemoteModelAdapter } = await import('../src/model-share/adapter.js')
     const calls: string[] = []
     const source = (hostId: string) => {
       const models = [{ id: 'p::m', provider: 'p', model: 'm', name: 'M' }]

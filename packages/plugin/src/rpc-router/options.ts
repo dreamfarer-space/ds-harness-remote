@@ -50,6 +50,7 @@ export type PositionalRpcRouterArgs = [
   attention?: AttentionPeerRoute,
   enableLargeSecureMessages?: () => void,
   modelShare?: ModelShareHost,
+  pluginStream?: import('../plugin-stream.js').PluginStreamPeer,
   grindRoute?: GrindRouteBridge,
   pluginAccess?: () => RemotePluginAccessSummary | undefined | Promise<RemotePluginAccessSummary | undefined>,
 ]
@@ -96,6 +97,7 @@ export function normalizeRpcRouterOptions(
     attention,
     enableLargeSecureMessages,
     modelShare,
+    pluginStream,
     grindRoute,
     pluginAccess,
   ] = ([first, ...rest] as unknown) as PositionalRpcRouterArgs
@@ -122,6 +124,7 @@ export function normalizeRpcRouterOptions(
     attention,
     enableLargeSecureMessages,
     modelShare,
+    pluginStream,
     grindRoute,
     pluginAccess,
   })

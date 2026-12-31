@@ -1,825 +1,414 @@
-import {
-  PLUGIN_GRIND_CAPABILITY,
-  computeRemotePluginAccessStatus,
-  type RemotePluginAccessSummary,
-} from '@ds-harness-remote/protocol'
-import type { SafeLogger } from './logging.js'
+import type { Context } from '@deepseek-ai/cordis'
+import { MAX_SECURE_MESSAGE_BYTES, type PluginHttpCall } from '@ds-harness-remote/protocol'
+import { browserCookie, resolvePluginWebRuntime } from './dsh-web-upstream.js'
+import { BOT_ENDPOINT, isBuiltInPluginPackage, parseHttpEndpointKey, validHttpEndpoint, type ParsedHttpEndpoint } from './plugin-http-policy.js'
+import { withSignal } from './plugin-route-dispatcher.js'
 import { RpcError } from './safe-error.js'
 
-const CORDIS_ORIGINAL = Symbol.for('cordis.original')
-const CORDIS_FIBER = Symbol.for('cordis.fiber')
-const INCLUDE_ENTRY_PREFIX = 'include:'
+type Fiber = Context['fiber']
+interface FetchRoute { methods: Set<string>; requestBody: string; fetch: unknown }
+interface Connection {
+  fetchRoutes: Map<string, FetchRoute>
+  createSharedFetchHandler(channel: '/api'): { fetch(request: Request, peer: unknown): Promise<Response> }
+}
+interface WebRoute {
+  kind: string
+  path: string
+  auth?: unknown
+  handler?: unknown
+  resource?: unknown
+  methods?: string[]
+}
+interface WebServer {
+  ctx: Context
+  exact: Map<string, WebRoute>
+  prefix?: Map<string, WebRoute> | Set<WebRoute> | readonly WebRoute[]
+  prefixes?: Map<string, WebRoute> | Set<WebRoute> | readonly WebRoute[]
+  register(route: WebRoute): () => void | Promise<void>
+  readResource?(req: Request, peer: unknown): Promise<Response>
+}
+const webOwners = new WeakMap<WebRoute, { fiber: Fiber; handler: unknown }>()
+const webPrefixOwners = new WeakMap<WebServer, Set<{ route: WebRoute; fiber: Fiber; handler: unknown }>>()
 
-const GRIND_PLUGIN_IDS = new Set([
-  'dsh-grind',
-  '@deepseek-ai/dsh-grind',
-  'dsh-diagnostic-tutor',
-  'diagnostic-tutor',
-])
+export type HttpRouteResolution =
+  | { kind: 'builtin' }
+  | { kind: 'none' }
+  | { kind: 'forwardable'; packageName: string }
+  | { kind: 'blocked' }
 
-const DS_BOT_PLUGIN_IDS = new Set([
-  'ds-bot',
-  'dsbot-engine',
-  'dsh-bot',
-  '@deepseek-ai/dsh-bot',
-])
-
-const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]'])
-
-export interface CordisFiberLike {
-  readonly id?: unknown
-  readonly name?: unknown
-  readonly active?: unknown
-  readonly disposed?: unknown
-  readonly parent?: CordisFiberLike
-  readonly runtime?: { readonly name?: unknown }
-  readonly entry?: { readonly id?: unknown; readonly options?: { readonly id?: unknown; readonly name?: unknown } }
+// WebServer keeps the exact route object, but drops its registering Context.
+// Capture only successful registrations. Never attribute an existing route by prefix.
+export function observeWebRoutes(ctx: Context): void {
+  const server = ctx.reflect._getImpl('webServer')?.value as WebServer | undefined
+  if (!server || !(server.exact instanceof Map) || typeof server.register !== 'function' || !Object.isExtensible(server)) return
+  const target = server
+  const previous = target.register
+  const descriptor = Object.getOwnPropertyDescriptor(target, 'register')
+  if (descriptor && !descriptor.writable) return
+  ctx.effect(() => {
+    function register(this: WebServer, route: WebRoute) {
+      const dispose = previous.call(this, route)
+      if (this.ctx?.fiber) {
+        if (route.kind === 'exact') {
+          webOwners.set(route, { fiber: this.ctx.fiber, handler: route.handler ?? route.resource })
+        } else if (route.kind === 'prefix' && typeof route.path === 'string' && route.path.startsWith('/')) {
+          const owner = { fiber: this.ctx.fiber, handler: route.handler ?? route.resource }
+          webOwners.set(route, owner)
+          const entry = { route, ...owner }
+          let prefixes = webPrefixOwners.get(target)
+          if (!prefixes) {
+            prefixes = new Set()
+            webPrefixOwners.set(target, prefixes)
+          }
+          prefixes.add(entry)
+          if (typeof dispose === 'function') {
+            return () => {
+              prefixes.delete(entry)
+              return dispose()
+            }
+          }
+        }
+      }
+      return dispose
+    }
+    target.register = register
+    return () => {
+      if (target.register !== register) return
+      if (descriptor) Object.defineProperty(target, 'register', descriptor)
+      else Reflect.deleteProperty(target, 'register')
+    }
+  }, 'Remote WebServer route ownership')
 }
 
-export interface WebPrefixOwner {
-  readonly prefix: string
-  readonly pluginName?: string
-  readonly entryId?: string
-  readonly fiberId?: string
-  readonly token: symbol
-  readonly active: () => boolean
-}
-
-export interface ObservableWebRouteInput {
-  readonly kind?: unknown
-  readonly path?: unknown
-  readonly fiber?: CordisFiberLike
-  readonly owner?: unknown
-}
-
-export interface ObservableWebServerLike {
-  readonly port?: number
-  getOrigin?(): string
-  register?(route: ObservableWebRouteInput): (() => void | Promise<void>) | void
-  readonly routes?: Iterable<unknown>
-  readonly prefixRoutes?: Iterable<unknown> | ReadonlyMap<string, unknown>
-  listRoutes?(): Iterable<unknown>
-}
-
-export interface PluginHttpContextLike {
-  readonly fiber?: CordisFiberLike
-  readonly registry?: { values(): Iterable<CordisFiberLike | undefined> }
-  readonly events?: unknown
-  get?(name: string, required?: boolean): unknown
-  emit?(...args: unknown[]): void
-  inject?(deps: readonly string[], callback: (ctx: PluginHttpContextLike) => void): { dispose?(): void } | undefined
-}
-
-export interface WebRouteObserver {
-  readonly webPrefixOwners: Map<string, WebPrefixOwner>
-  verifyPrefixOwner(requestPath: string, isAllowedOwner: (owner: WebPrefixOwner) => boolean): boolean
-  dispose(): void
-}
-
-function originalObject(value: unknown): unknown {
-  return typeof value === 'object' && value !== null ? (Reflect.get(value, CORDIS_ORIGINAL) ?? value) : value
-}
-
-function safeGetService(ctx: PluginHttpContextLike | undefined, name: string): unknown {
-  if (ctx === undefined) return undefined
+function loaderName(ctx: Context, fiber: Fiber): string | undefined {
+  // Cordis FiberState.ACTIVE (the const enum is erased in the runtime bundle).
+  if (fiber.uid === null || fiber.state !== 2) return
+  const loader = ctx.get('loader') as { locate(f: Fiber): string | undefined; resolve(id: string): { options: { name: string; disabled?: boolean } } } | undefined
+  if (!loader) return
+  const id = loader.locate(fiber)
+  if (!id) return
   try {
-    return ctx.get?.(name, false)
+    const { options } = loader.resolve(id)
+    if (!options.disabled) return options.name
   } catch {
-    return undefined
+    // The entry disappeared during teardown. Do not hide unrelated packages.
+    return
   }
 }
 
-export function normalizePluginIdentifier(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined
-  const trimmed = value.trim().toLowerCase()
-  if (trimmed === '') return undefined
-  return trimmed.startsWith(INCLUDE_ENTRY_PREFIX) ? trimmed.slice(INCLUDE_ENTRY_PREFIX.length) : trimmed
-}
-
-export function isGrindPluginIdentifier(value: unknown): boolean {
-  const normalized = normalizePluginIdentifier(value)
-  return normalized !== undefined && GRIND_PLUGIN_IDS.has(normalized)
-}
-
-export function isDsBotPluginIdentifier(value: unknown): boolean {
-  const normalized = normalizePluginIdentifier(value)
-  return normalized !== undefined && DS_BOT_PLUGIN_IDS.has(normalized)
-}
-
-export function isGrindPrefixOwner(owner: WebPrefixOwner): boolean {
-  return isGrindPluginIdentifier(owner.pluginName) || isGrindPluginIdentifier(owner.entryId)
-}
-
-export function normalizeRoutePrefix(rawPath: string): string | undefined {
-  if (rawPath === '' || !rawPath.startsWith('/')) return undefined
-  if (rawPath.includes('?') || rawPath.includes('#') || rawPath.includes('\\') || rawPath.includes('\0')) return undefined
-  let normalized = rawPath
-  while (normalized.length > 1 && normalized.endsWith('/')) {
-    normalized = normalized.slice(0, -1)
+function* labels(effects: ReturnType<Fiber['getEffects']>): Generator<string> {
+  for (const { label, children } of effects) {
+    yield label
+    yield* labels(children)
   }
-  return normalized
 }
 
-function isFiberAlive(fiber: CordisFiberLike | undefined): boolean {
-  if (fiber === undefined) return true
-  if (fiber.disposed === true) return false
-  if (fiber.active === false) return false
-  return true
-}
-
-function extractOwnerMetadata(
-  receiver: unknown,
-  route: ObservableWebRouteInput,
-  loader?: { locate?(fiber?: unknown): string | undefined },
-): Omit<WebPrefixOwner, 'prefix' | 'token'> {
-  const receiverFiber = typeof receiver === 'object' && receiver !== null
-    ? (Reflect.get(receiver, CORDIS_FIBER) as CordisFiberLike | undefined)
-    : undefined
-  const fiber = route.fiber ?? receiverFiber
-  const ownerObj = typeof route.owner === 'object' && route.owner !== null
-    ? (route.owner as { pluginName?: unknown; name?: unknown; entryId?: unknown; id?: unknown })
-    : undefined
-  const ownerString = typeof route.owner === 'string' ? route.owner : undefined
-
-  let pluginName = normalizePluginIdentifier(
-    ownerObj?.pluginName ?? ownerObj?.name ?? ownerString ?? fiber?.name ?? fiber?.runtime?.name,
-  )
-  let entryId = normalizePluginIdentifier(
-    ownerObj?.entryId ?? ownerObj?.id ?? fiber?.entry?.id ?? fiber?.entry?.options?.id ?? fiber?.entry?.options?.name,
-  )
-  if (entryId === undefined && fiber !== undefined && typeof loader?.locate === 'function') {
-    try {
-      entryId = normalizePluginIdentifier(loader.locate(fiber))
-    } catch {
-      // Ignore loader lookup failures; remain fail-closed when unknown.
+export function httpOwners(ctx: Context, only?: string): Map<string, string> {
+  const owners = new Map<string, string>()
+  const add = (key: string, name: string) => {
+    if ((only && only !== key) || !validHttpEndpoint(key) || (key === BOT_ENDPOINT && name !== 'ds-bot')) return
+    owners.set(key, owners.has(key) ? '' : name)
+  }
+  const connection = ctx.get('connection', false) as Connection | undefined
+  const pathFilter = only?.split(' ')[2]
+  if (connection?.fetchRoutes instanceof Map && typeof connection.createSharedFetchHandler === 'function'
+    && (!pathFilter || connection.fetchRoutes.has(pathFilter))) {
+    const impl = ctx.reflect._getImpl('connection')
+    // Connection installs this effect on the calling fiber, also for nested ctx.inject().
+    for (const runtime of ctx.registry.values()) for (const fiber of runtime.fibers) {
+      if (fiber.ctx.reflect._getImpl('connection') !== impl) continue
+      for (const label of labels(fiber.getEffects())) {
+        const path = /^client-connection: (\/api\/\S+) Fetch route$/.exec(label)?.[1]
+        if (!path || (pathFilter && pathFilter !== path)) continue
+        const route = connection.fetchRoutes.get(path)
+        if (route?.requestBody !== 'buffered' || typeof route.fetch !== 'function') continue
+        const name = loaderName(ctx, fiber)
+        if (name) for (const method of route.methods) add(`fetch ${method} ${path}`, name)
+      }
     }
   }
-  if (pluginName === undefined && fiber?.parent !== undefined) {
-    pluginName = normalizePluginIdentifier(fiber.parent.name)
+  const server = ctx.get('webServer', false) as WebServer | undefined
+  if (server?.exact instanceof Map) for (const [path, route] of server.exact) {
+    if (pathFilter && pathFilter !== path) continue
+    const owner = webOwners.get(route)
+    if (!owner || typeof owner.handler !== 'function' || route.kind !== 'exact' || path !== route.path || owner.handler !== (route.handler ?? route.resource)
+      || (route.auth !== undefined && route.auth !== 'required')) continue
+    const name = loaderName(ctx, owner.fiber)
+    if (!name) continue
+    // A bare WebServer handler has no method metadata. Never infer POST.
+    for (const method of route.resource ? ['GET'] : route.methods ?? ['GET']) add(`web ${method} ${path}`, name)
   }
-  const fiberId = typeof fiber?.id === 'string' && fiber.id !== '' ? fiber.id : undefined
-  return {
-    ...(pluginName === undefined ? {} : { pluginName }),
-    ...(entryId === undefined ? {} : { entryId }),
-    ...(fiberId === undefined ? {} : { fiberId }),
-    active: () => isFiberAlive(fiber),
+  return owners
+}
+
+function normalizePrefix(prefix: string): string {
+  return prefix.length > 1 && prefix.endsWith('/') ? prefix.slice(0, -1) : prefix
+}
+
+function matchesPrefix(prefix: string, path: string): boolean {
+  const normalized = normalizePrefix(prefix)
+  if (normalized === '' || normalized === '/') return false
+  return path === normalized || path.startsWith(`${normalized}/`)
+}
+
+function isWebRoute(value: unknown): value is WebRoute {
+  return typeof value === 'object' && value !== null && typeof (value as WebRoute).path === 'string'
+}
+
+function storedPrefixRoutes(server: WebServer): WebRoute[] {
+  const routes: WebRoute[] = []
+  for (const collection of [server.prefix, server.prefixes]) {
+    if (collection instanceof Map) {
+      for (const route of collection.values()) if (isWebRoute(route)) routes.push(route)
+    } else if (collection instanceof Set || Array.isArray(collection)) {
+      for (const route of collection) if (isWebRoute(route)) routes.push(route)
+    }
   }
+  return routes
 }
 
 /**
- * Observe `webServer` `kind: 'prefix'` registrations and capture real Cordis
- * fiber ownership in `webPrefixOwners`. Restores wrapped `webServer.register`
- * cleanly on disposal.
+ * Resolve Connection-owned prefix mounts (`client-connection: /api route` and
+ * `client-connection: <channel> rpc channel`) from Cordis fibers so ownership
+ * remains verifiable even when registered before `observeWebRoutes()`.
  */
-export function observeWebRoutes(
-  ctx: PluginHttpContextLike,
-  rootCtx?: PluginHttpContextLike,
-): WebRouteObserver {
-  const webPrefixOwners = new Map<string, WebPrefixOwner>()
-  const cleanups: Array<() => void> = []
-  const wrappedServers = new WeakSet<object>()
-
-  const resolveLoader = () => (safeGetService(ctx, 'loader') ?? safeGetService(rootCtx, 'loader')) as
-    { locate?(fiber?: unknown): string | undefined } | undefined
-
-  const recordPrefixOwner = (
-    prefix: string,
-    receiver: unknown,
-    route: ObservableWebRouteInput,
-  ): symbol => {
-    const token = Symbol('webPrefixOwner')
-    const meta = extractOwnerMetadata(receiver, route, resolveLoader())
-    webPrefixOwners.set(prefix, { prefix, token, ...meta })
-    return token
+function connectionChannelOwners(ctx: Context): Map<string, 'built-in' | 'non-built-in'> {
+  const channels = new Map<string, 'built-in' | 'non-built-in'>()
+  const impl = ctx.reflect._getImpl('connection')
+  if (!impl) return channels
+  const record = (prefix: string, fiber: Fiber) => {
+    const normalized = normalizePrefix(prefix)
+    const name = loaderName(ctx, fiber)
+    const kind = name && isBuiltInPluginPackage(name) ? 'built-in' : 'non-built-in'
+    channels.set(normalized, channels.has(normalized) ? 'non-built-in' : kind)
   }
-
-  const seedFromExistingRoutes = (rawServer: ObservableWebServerLike): void => {
-    const inspectEntry = (entry: unknown, fallbackPath?: string): void => {
-      if (typeof entry !== 'object' || entry === null) return
-      const candidate = entry as ObservableWebRouteInput
-      if (candidate.kind !== undefined && candidate.kind !== 'prefix') return
-      const rawPath = typeof candidate.path === 'string' ? candidate.path : fallbackPath
-      if (rawPath === undefined) return
-      const prefix = normalizeRoutePrefix(rawPath)
-      if (prefix === undefined || webPrefixOwners.has(prefix)) return
-      recordPrefixOwner(prefix, undefined, candidate)
-    }
-
-    try {
-      if (typeof rawServer.listRoutes === 'function') {
-        for (const entry of rawServer.listRoutes()) inspectEntry(entry)
-      }
-      if (rawServer.routes !== undefined) {
-        for (const entry of rawServer.routes) inspectEntry(entry)
-      }
-      if (rawServer.prefixRoutes instanceof Map) {
-        for (const [path, entry] of rawServer.prefixRoutes.entries()) inspectEntry(entry, path)
-      } else if (rawServer.prefixRoutes !== undefined) {
-        for (const entry of rawServer.prefixRoutes) inspectEntry(entry)
-      }
-    } catch {
-      // Best-effort seed; live register hook remains authoritative.
-    }
-  }
-
-  const attachWebServer = (candidate: unknown): void => {
-    const raw = originalObject(candidate)
-    if (typeof raw !== 'object' || raw === null) return
-    const server = raw as ObservableWebServerLike
-    if (wrappedServers.has(server)) return
-    wrappedServers.add(server)
-    seedFromExistingRoutes(server)
-
-    const originalRegister = server.register
-    if (typeof originalRegister !== 'function') return
-
-    const wrappedRegister = function (this: unknown, route: ObservableWebRouteInput) {
-      const prefix = route?.kind === 'prefix' && typeof route.path === 'string'
-        ? normalizeRoutePrefix(route.path)
-        : undefined
-      const token = prefix === undefined ? undefined : recordPrefixOwner(prefix, this, route)
-      let disposeResult: (() => void | Promise<void>) | void
-      try {
-        disposeResult = originalRegister.call(this, route)
-      } catch (error) {
-        if (prefix !== undefined && token !== undefined && webPrefixOwners.get(prefix)?.token === token) {
-          webPrefixOwners.delete(prefix)
-        }
-        throw error
-      }
-      if (prefix === undefined || token === undefined || typeof disposeResult !== 'function') {
-        return disposeResult
-      }
-      return () => {
-        if (webPrefixOwners.get(prefix)?.token === token) {
-          webPrefixOwners.delete(prefix)
-        }
-        return disposeResult()
-      }
-    }
-
-    try {
-      server.register = wrappedRegister
-      cleanups.push(() => {
-        if (server.register === wrappedRegister) {
-          server.register = originalRegister
-        }
-      })
-    } catch {
-      // Non-writable webServer.register: keep seeded snapshot only (fail-closed if unverified).
-    }
-  }
-
-  const currentServer = safeGetService(ctx, 'webServer') ?? safeGetService(rootCtx, 'webServer')
-  if (currentServer !== undefined) attachWebServer(currentServer)
-
-  const injectFiber = ctx.inject?.(['webServer'], webCtx => {
-    attachWebServer(safeGetService(webCtx, 'webServer'))
-  })
-  if (injectFiber !== undefined) {
-    cleanups.push(() => {
-      try { injectFiber.dispose?.() } catch { /* best-effort */ }
-    })
-  }
-
-  return {
-    webPrefixOwners,
-    verifyPrefixOwner: (requestPath, isAllowedOwner) =>
-      verifyPrefixOwnership(webPrefixOwners, requestPath, isAllowedOwner),
-    dispose: () => {
-      for (const cleanup of cleanups.splice(0)) {
-        try { cleanup() } catch { /* best-effort */ }
-      }
-      webPrefixOwners.clear()
-    },
-  }
-}
-
-/**
- * Fail-closed longest-prefix route ownership verification against `webPrefixOwners`.
- */
-export function verifyPrefixOwnership(
-  webPrefixOwners: ReadonlyMap<string, WebPrefixOwner>,
-  requestPath: string,
-  isAllowedOwner: (owner: WebPrefixOwner) => boolean,
-): boolean {
-  const normalized = normalizeRoutePrefix(requestPath)
-  if (normalized === undefined) return false
-
-  let matchedPrefix: string | undefined
-  let matchedOwner: WebPrefixOwner | undefined
-  for (const [prefix, owner] of webPrefixOwners.entries()) {
-    if (normalized === prefix || normalized.startsWith(`${prefix}/`)) {
-      if (matchedPrefix === undefined || prefix.length > matchedPrefix.length) {
-        matchedPrefix = prefix
-        matchedOwner = owner
-      }
-    }
-  }
-  if (matchedOwner === undefined) return false
-  if (!matchedOwner.active()) return false
-  return isAllowedOwner(matchedOwner)
-}
-
-export interface GrindHttpRequest {
-  readonly method: 'GET' | 'POST'
-  readonly path: string
-  readonly query?: Readonly<Record<string, string>>
-  readonly body?: Readonly<Record<string, unknown>> | null
-  readonly maxResponseBytes: number
-}
-
-export interface GrindHttpResponse {
-  readonly status: number
-  readonly contentType?: string
-  readonly bodyBytes: Uint8Array
-}
-
-export type GrindHttpDispatcher = (
-  request: GrindHttpRequest,
-  signal: AbortSignal,
-) => Promise<GrindHttpResponse>
-
-interface LocalAuthConnectionLike {
-  authenticatedUrl?(origin: string): string
-  authorizeIndex?(
-    request: { headers: Record<string, string>; url: string; method: string },
-    response: { writeHead(status: number, headers?: Readonly<Record<string, string>>): void; end(): void },
-  ): boolean
-  requestRejection?(request: { headers: Record<string, string> }): number | undefined
-  admit?(request: {
-    headers: Record<string, string>
-    method: string
-    url: string
-    transport: 'http'
-  }): { readonly rejection?: number; readonly peer?: { readonly signal?: { readonly aborted?: boolean } } } | undefined
-}
-
-function resolveLoopbackOrigin(webServer: ObservableWebServerLike | undefined): URL | undefined {
-  if (webServer === undefined) return undefined
-  if (typeof webServer.getOrigin === 'function') {
-    try {
-      const parsed = new URL(webServer.getOrigin())
-      if ((parsed.protocol === 'http:' || parsed.protocol === 'https:')
-        && LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())
-        && parsed.port !== '') {
-        return new URL(`${parsed.protocol}//127.0.0.1:${parsed.port}`)
-      }
-    } catch {
-      return undefined
-    }
-  }
-  if (typeof webServer.port === 'number' && Number.isInteger(webServer.port) && webServer.port > 0 && webServer.port <= 65_535) {
-    return new URL(`http://127.0.0.1:${webServer.port}`)
-  }
-  return undefined
-}
-
-function extractCookiePairs(headers: Headers): string | undefined {
-  const setCookies = typeof headers.getSetCookie === 'function'
-    ? headers.getSetCookie()
-    : (headers.get('set-cookie') ? [headers.get('set-cookie')!] : [])
-  const pairs: string[] = []
-  for (const headerValue of setCookies) {
-    const [pair = '', ...attrs] = headerValue.split(';')
-    if (attrs.some(attr => /^\s*max-age\s*=\s*(?:0|-)/i.test(attr))) continue
-    const eq = pair.indexOf('=')
-    if (eq <= 0) continue
-    const name = pair.slice(0, eq).trim()
-    const value = pair.slice(eq + 1).trim()
-    if (!name || !value) continue
-    pairs.push(`${name}=${value}`)
-  }
-  return pairs.length > 0 ? pairs.join('; ') : undefined
-}
-
-function isValidEntryUrl(url: URL, origin: URL): boolean {
-  const tokens = url.searchParams.getAll('token')
-  const samePort = url.port === origin.port && url.protocol === origin.protocol
-  const loopbackHost = LOOPBACK_HOSTS.has(url.hostname.toLowerCase())
-  return samePort && loopbackHost && url.pathname === '/' && tokens.length === 1 && Boolean(tokens[0])
-}
-
-async function mintLoopbackBrowserCookie(
-  origin: URL,
-  connection: LocalAuthConnectionLike,
-  webServer: unknown,
-  ctx: PluginHttpContextLike | undefined,
-  rootCtx: PluginHttpContextLike | undefined,
-  fetchImpl: typeof fetch,
-  signal: AbortSignal,
-): Promise<string | undefined> {
-  // 1. Legacy in-process authorizeIndex cookie minting
-  if (typeof connection.authenticatedUrl === 'function'
-    && typeof connection.authorizeIndex === 'function'
-    && typeof connection.requestRejection === 'function') {
-    const bootstrap = new URL(connection.authenticatedUrl(origin.href))
-    let minted: string | undefined
-    connection.authorizeIndex(
-      { method: 'GET', url: `/${bootstrap.search}`, headers: { host: origin.host } },
-      {
-        writeHead(status, headers) {
-          if (status === 303) minted = headers?.['set-cookie']?.split(';', 1)[0]
-        },
-        end() {},
-      },
-    )
-    if (minted && connection.requestRejection({ headers: { host: origin.host, cookie: minted } }) === undefined) {
-      return minted
-    }
-  }
-
-  // 2. Legacy authenticatedUrl loopback HTTP launch
-  if (typeof connection.authenticatedUrl === 'function') {
-    const launch = await fetchImpl(connection.authenticatedUrl(origin.href), { redirect: 'manual', signal })
-    const minted = extractCookiePairs(launch.headers)
-    await launch.body?.cancel()
-    signal.throwIfAborted()
-    if (minted !== undefined) return minted
-  }
-
-  // 3. Modern webserver/entry-url + admit flow
-  const rawAuth = originalObject(connection) as LocalAuthConnectionLike | undefined
-  if (typeof rawAuth?.admit === 'function' && webServer !== undefined) {
-    const entries: unknown[] = []
-    const emit = (target: PluginHttpContextLike | undefined) => {
-      try {
-        target?.emit?.(webServer, 'webserver/entry-url', origin.href, entries)
-      } catch {
-        // Ignore unavailable emitters.
-      }
-    }
-    emit(ctx)
-    if (entries.length === 0 && rootCtx !== undefined && rootCtx.events !== ctx?.events) {
-      emit(rootCtx)
-    }
-    for (const candidate of entries) {
-      if (typeof candidate !== 'object' || candidate === null) continue
-      const rawUrl = (candidate as { url?: unknown }).url
-      if (typeof rawUrl !== 'string') continue
-      let parsed: URL
-      try {
-        parsed = new URL(rawUrl)
-      } catch {
+  for (const runtime of ctx.registry.values()) for (const fiber of runtime.fibers) {
+    if (fiber.ctx.reflect._getImpl('connection') !== impl) continue
+    for (const label of labels(fiber.getEffects())) {
+      if (label === 'client-connection: /api route') {
+        record('/api', fiber)
         continue
       }
-      if (!isValidEntryUrl(parsed, origin)) continue
-      const targetUrl = new URL(`${origin.origin}/${parsed.search}`)
-      const response = await fetchImpl(targetUrl, { method: 'GET', redirect: 'manual', signal })
-      const minted = extractCookiePairs(response.headers)
-      await response.body?.cancel()
-      signal.throwIfAborted()
-      if (response.status !== 303 || minted === undefined) continue
-      const admission = rawAuth.admit({
-        headers: { host: origin.host, cookie: minted },
-        method: 'GET',
-        url: origin.href,
-        transport: 'http',
-      })
-      if (admission !== undefined && admission.rejection === undefined
-        && admission.peer !== undefined && admission.peer.signal?.aborted !== true) {
-        return minted
-      }
+      const channel = /^client-connection: (\/\S+) rpc channel$/.exec(label)?.[1]
+      if (channel) record(channel, fiber)
     }
   }
-  return undefined
+  return channels
 }
 
-async function readBoundedResponseBytes(
-  response: Response,
-  maxBytes: number,
-  signal: AbortSignal,
-): Promise<Uint8Array> {
-  const declaredLength = response.headers.get('content-length')
-  if (declaredLength !== null) {
-    const parsedLength = Number(declaredLength)
-    if (Number.isFinite(parsedLength) && parsedLength > maxBytes) {
-      await response.body?.cancel()
-      throw new RpcError('RESPONSE_TOO_LARGE', 'The Grind route response exceeds the remote byte limit.')
-    }
-  }
-
-  if (response.body === null) {
-    const buffer = new Uint8Array(await response.arrayBuffer())
-    signal.throwIfAborted()
-    if (buffer.byteLength > maxBytes) {
-      throw new RpcError('RESPONSE_TOO_LARGE', 'The Grind route response exceeds the remote byte limit.')
-    }
-    return buffer
-  }
-
-  const reader = response.body.getReader()
-  const chunks: Uint8Array[] = []
-  let total = 0
+function isLiveBuiltInTypertRpc(ctx: Context, endpoint: string): boolean {
   try {
-    for (;;) {
-      signal.throwIfAborted()
-      const { done, value } = await reader.read()
-      signal.throwIfAborted()
-      if (done) break
-      if (value === undefined) continue
-      total += value.byteLength
-      if (total > maxBytes) {
-        await reader.cancel().catch(() => undefined)
-        throw new RpcError('RESPONSE_TOO_LARGE', 'The Grind route response exceeds the remote byte limit.')
+    const gateway = ctx.reflect._getImpl('typertGateway')
+    const gwCtx = gateway?.ctx ?? ctx
+    const registry = gwCtx.get('typert', false) as {
+      local?: { get?(endpoint: string): { id?: string; service?: string } | undefined }
+    } | undefined
+    const descriptor = registry?.local?.get?.(endpoint)
+    if (!descriptor || typeof descriptor.id !== 'string') return false
+    const pkg = descriptor.id.split('#', 1)[0]
+    if (!pkg || descriptor.id !== `${pkg}#${endpoint}` || !isBuiltInPluginPackage(pkg)) return false
+    if (typeof descriptor.service === 'string') {
+      const provider = gwCtx.reflect._getImpl(descriptor.service)
+      if (provider?.ctx.fiber) {
+        const owner = loaderName(gwCtx, provider.ctx.fiber)
+        return owner !== undefined && isBuiltInPluginPackage(owner)
       }
+    }
+    return true
+  } catch {
+    return false
+  }
+}
+
+function resolveWebRoute(
+  ctx: Context,
+  key: string,
+  parsed: ParsedHttpEndpoint,
+  isThirdPartyPackage: (name: string) => boolean,
+  allowForward: boolean,
+): HttpRouteResolution {
+  const rawServer = ctx.reflect._getImpl('webServer')?.value as WebServer | undefined
+  const server = (rawServer ?? ctx.get('webServer', false)) as WebServer | undefined
+  if (!server) return { kind: 'none' }
+  if (server.exact instanceof Map && server.exact.has(parsed.path)) {
+    const route = server.exact.get(parsed.path)!
+    const owner = webOwners.get(route)
+    if (!owner || typeof owner.handler !== 'function' || route.kind !== 'exact' || parsed.path !== route.path
+      || owner.handler !== (route.handler ?? route.resource)) {
+      return { kind: 'blocked' }
+    }
+    const name = loaderName(ctx, owner.fiber)
+    if (!name) return { kind: 'blocked' }
+    if (isBuiltInPluginPackage(name)) return { kind: 'builtin' }
+    const forwardableMethods = route.resource ? ['GET'] : route.methods ?? ['GET']
+    if (allowForward && validHttpEndpoint(key) && isThirdPartyPackage(name)
+      && (route.auth === undefined || route.auth === 'required')
+      && forwardableMethods.includes(parsed.method)) {
+      return { kind: 'forwardable', packageName: name }
+    }
+    return { kind: 'blocked' }
+  }
+  const channelOwners = connectionChannelOwners(ctx)
+  const checkedRoutes = new Set<WebRoute>()
+  let matchedBuiltInPrefix = false
+  for (const route of storedPrefixRoutes(server)) {
+    if (route.kind !== 'prefix' || !matchesPrefix(route.path, parsed.path)) continue
+    checkedRoutes.add(route)
+    const normalized = normalizePrefix(route.path)
+    const owner = webOwners.get(route)
+    if (owner) {
+      if (typeof owner.handler !== 'function' || owner.handler !== (route.handler ?? route.resource)) {
+        return { kind: 'blocked' }
+      }
+      const name = loaderName(ctx, owner.fiber)
+      if (name && isBuiltInPluginPackage(name)) {
+        if (normalized !== '/api') matchedBuiltInPrefix = true
+        continue
+      }
+      return { kind: 'blocked' }
+    }
+    if (channelOwners.get(normalized) === 'built-in') {
+      if (normalized !== '/api') matchedBuiltInPrefix = true
+      continue
+    }
+    return { kind: 'blocked' }
+  }
+  const prefixes = rawServer ? webPrefixOwners.get(rawServer) : undefined
+  if (prefixes) {
+    for (const entry of prefixes) {
+      if (checkedRoutes.has(entry.route)) continue
+      if (entry.route.kind !== 'prefix' || typeof entry.route.path !== 'string') continue
+      if (!matchesPrefix(entry.route.path, parsed.path)) continue
+      if (typeof entry.handler !== 'function' || entry.handler !== (entry.route.handler ?? entry.route.resource)) {
+        return { kind: 'blocked' }
+      }
+      const name = loaderName(ctx, entry.fiber)
+      if (name && isBuiltInPluginPackage(name)) {
+        if (normalizePrefix(entry.route.path) !== '/api') matchedBuiltInPrefix = true
+        continue
+      }
+      return { kind: 'blocked' }
+    }
+  }
+  for (const [channel, kind] of channelOwners) {
+    if (!matchesPrefix(channel, parsed.path)) continue
+    if (kind === 'non-built-in') return { kind: 'blocked' }
+    if (channel !== '/api') matchedBuiltInPrefix = true
+  }
+  return matchedBuiltInPrefix ? { kind: 'builtin' } : { kind: 'none' }
+}
+
+/**
+ * Resolve local HTTP route ownership independently from remote forwarding
+ * eligibility. Confirmed built-in routes return `builtin`, unregistered routes
+ * return `none`, uniquely owned policy-approved routes return `forwardable`,
+ * and owned non-forwardable or ambiguously owned routes return `blocked`.
+ */
+export function resolveHttpRoute(
+  ctx: Context,
+  key: string,
+  isThirdPartyPackage: (name: string) => boolean,
+): HttpRouteResolution {
+  const parsed = parseHttpEndpointKey(key)
+  if (!parsed) return { kind: 'none' }
+  if (parsed.kind === 'fetch') {
+    const connection = ctx.get('connection', false) as Connection | undefined
+    const route = connection?.fetchRoutes instanceof Map ? connection.fetchRoutes.get(parsed.path) : undefined
+    if (route) {
+      if (!(route.methods instanceof Set)) return { kind: 'blocked' }
+      if (!route.methods.has(parsed.method)) {
+        return resolveWebRoute(ctx, key, parsed, isThirdPartyPackage, false)
+      }
+      const impl = ctx.reflect._getImpl('connection')
+      let owner: string | undefined
+      let count = 0
+      let unresolved = false
+      for (const runtime of ctx.registry.values()) for (const fiber of runtime.fibers) {
+        if (fiber.ctx.reflect._getImpl('connection') !== impl) continue
+        for (const label of labels(fiber.getEffects())) {
+          const path = /^client-connection: (\/api\/\S+) Fetch route$/.exec(label)?.[1]
+          if (path !== parsed.path) continue
+          count += 1
+          const name = loaderName(ctx, fiber)
+          if (!name) unresolved = true
+          else owner = name
+        }
+      }
+      if (unresolved || count !== 1 || !owner) return { kind: 'blocked' }
+      if (isBuiltInPluginPackage(owner)) return { kind: 'builtin' }
+      if (key !== BOT_ENDPOINT && validHttpEndpoint(key) && isThirdPartyPackage(owner)
+        && route.requestBody === 'buffered' && typeof route.fetch === 'function'
+        && typeof connection?.createSharedFetchHandler === 'function') {
+        return { kind: 'forwardable', packageName: owner }
+      }
+      return { kind: 'blocked' }
+    }
+    const webResult = resolveWebRoute(ctx, key, parsed, isThirdPartyPackage, false)
+    if (webResult.kind !== 'none') return webResult
+    if (parsed.method === 'POST' && isLiveBuiltInTypertRpc(ctx, parsed.path.slice('/api/'.length))) {
+      return { kind: 'builtin' }
+    }
+    return { kind: 'none' }
+  }
+  return resolveWebRoute(ctx, key, parsed, isThirdPartyPackage, true)
+}
+
+function refused(): never {
+  throw new RpcError('METHOD_NOT_ALLOWED', 'Plugin HTTP access unavailable.')
+}
+
+export async function dispatchHttp(ctx: Context, body: PluginHttpCall['body'], peer: unknown, allowed: () => boolean, signal: AbortSignal) {
+  const owner = peer as { principal?: { kind?: string }; signal?: AbortSignal } | undefined
+  if (owner?.principal?.kind !== 'owner' || !owner.signal || body.endpoint === BOT_ENDPOINT
+    || !validHttpEndpoint(body.endpoint) || !allowed()) refused()
+  signal = AbortSignal.any([signal, owner.signal])
+  signal.throwIfAborted()
+  const [kind, method, path] = body.endpoint.split(' ')
+  const init: RequestInit = { method, redirect: 'error', signal }
+  const headers = new Headers({ accept: 'application/json' })
+  if (method === 'POST') {
+    headers.set('content-type', 'application/json')
+    init.body = JSON.stringify(body.payload)
+  }
+  let response: Response
+  if (kind === 'fetch') {
+    const connection = ctx.get('connection', false) as Connection | undefined
+    if (!connection) refused()
+    response = await withSignal(connection.createSharedFetchHandler('/api').fetch(
+      new Request('http://127.0.0.1' + path, { ...init, headers }), peer), signal)
+  } else {
+    const server = ctx.get('webServer', false) as WebServer | undefined
+    const route = server?.exact.get(path)
+    if (!route) refused()
+    if (route.resource && server?.readResource && method === 'GET') {
+      response = await withSignal(server.readResource(new Request('http://127.0.0.1' + path, { ...init, headers }), peer), signal)
+    } else {
+      const runtime = resolvePluginWebRuntime(ctx)
+      if (!runtime || !['127.0.0.1', '[::1]'].includes(runtime.origin.hostname)) refused()
+      headers.set('cookie', await browserCookie(runtime, signal))
+      if (!allowed() || server?.exact.get(path) !== route) refused()
+      response = await fetch(new URL(path, runtime.origin), { ...init, headers })
+    }
+  }
+  if (!response.ok || !response.headers.get('content-type')?.match(/^application\/json(?:;|$)/i)) {
+    void response.body?.cancel().catch(() => {})
+    return { status: response.status >= 400 || response.status === 204 ? response.status : 502, json: null }
+  }
+  const reader = response.body?.getReader()
+  if (!reader) refused()
+  const chunks: Uint8Array[] = []
+  let length = 0
+  try {
+    while (true) {
+      const { done, value } = await withSignal(reader.read(), signal)
+      if (done) break
+      length += value.byteLength
+      if (length > MAX_SECURE_MESSAGE_BYTES) throw new RpcError('RESPONSE_TOO_LARGE', 'Plugin response too large.')
       chunks.push(value)
     }
+    if (!allowed()) refused()
+    return { status: response.status, json: JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown }
   } finally {
-    reader.releaseLock()
-  }
-
-  const result = new Uint8Array(total)
-  let offset = 0
-  for (const chunk of chunks) {
-    result.set(chunk, offset)
-    offset += chunk.byteLength
-  }
-  return result
-}
-
-export interface GrindHttpDispatcherOptions {
-  readonly readWebServer: () => ObservableWebServerLike | undefined
-  readonly readConnection: () => LocalAuthConnectionLike | undefined
-  readonly ctx?: PluginHttpContextLike
-  readonly rootCtx?: PluginHttpContextLike
-  readonly assertAuthorized: (path: string) => void
-  readonly fetchImpl?: typeof fetch
-  readonly logger?: SafeLogger
-}
-
-/**
- * Loopback-only (`127.0.0.1`) HTTP dispatcher for `dsh-grind` prefix routes.
- * Re-validates authorization and abort state after every `await` boundary.
- * Never retries POST mutations on 401 (GET may refresh cookie at most once).
- */
-export function createGrindHttpDispatcher(options: GrindHttpDispatcherOptions): GrindHttpDispatcher {
-  const fetchImpl = options.fetchImpl ?? fetch
-  let cachedOrigin: string | undefined
-  let cachedCookie: string | undefined
-
-  return async (request, signal) => {
-    signal.throwIfAborted()
-    options.assertAuthorized(request.path)
-
-    const webServer = options.readWebServer()
-    const connection = options.readConnection()
-    const origin = resolveLoopbackOrigin(webServer)
-    if (origin === undefined || connection === undefined) {
-      throw new RpcError('FEATURE_NOT_SUPPORTED', 'The local Grind HTTP carrier is unavailable.')
-    }
-    if (cachedOrigin !== origin.origin) {
-      cachedOrigin = origin.origin
-      cachedCookie = undefined
-    }
-
-    if (cachedCookie === undefined) {
-      cachedCookie = await mintLoopbackBrowserCookie(
-        origin,
-        connection,
-        webServer,
-        options.ctx,
-        options.rootCtx,
-        fetchImpl,
-        signal,
-      )
-      signal.throwIfAborted()
-      options.assertAuthorized(request.path)
-      if (cachedCookie === undefined) {
-        throw new RpcError('PERMISSION_DENIED', 'Local Host authentication is unavailable for Grind.')
-      }
-    }
-
-    const search = request.query === undefined || Object.keys(request.query).length === 0
-      ? ''
-      : `?${new URLSearchParams(request.query).toString()}`
-    const targetUrl = `${origin.origin}${request.path}${search}`
-
-    const executeFetch = async (cookie: string): Promise<Response> => {
-      const headers: Record<string, string> = { cookie }
-      let body: string | undefined
-      if (request.method === 'POST') {
-        headers['content-type'] = 'application/json'
-        body = JSON.stringify(request.body ?? {})
-      }
-      return await fetchImpl(targetUrl, {
-        method: request.method,
-        headers,
-        ...(body === undefined ? {} : { body }),
-        redirect: 'manual',
-        signal,
-      })
-    }
-
-    let response = await executeFetch(cachedCookie)
-    signal.throwIfAborted()
-    options.assertAuthorized(request.path)
-
-    if (response.status === 401) {
-      cachedCookie = undefined
-      if (request.method === 'GET') {
-        await response.body?.cancel()
-        const refreshed = await mintLoopbackBrowserCookie(
-          origin,
-          connection,
-          webServer,
-          options.ctx,
-          options.rootCtx,
-          fetchImpl,
-          signal,
-        )
-        signal.throwIfAborted()
-        options.assertAuthorized(request.path)
-        if (refreshed !== undefined) {
-          cachedCookie = refreshed
-          response = await executeFetch(refreshed)
-          signal.throwIfAborted()
-          options.assertAuthorized(request.path)
-          if (response.status === 401) cachedCookie = undefined
-        }
-      }
-    }
-
-    const bodyBytes = await readBoundedResponseBytes(response, request.maxResponseBytes, signal)
-    signal.throwIfAborted()
-    options.assertAuthorized(request.path)
-
-    const contentType = response.headers.get('content-type') ?? undefined
-    return {
-      status: response.status,
-      ...(contentType === undefined ? {} : { contentType }),
-      bodyBytes,
-    }
-  }
-}
-
-export interface PluginAccessProbeOptions {
-  readonly ctx?: PluginHttpContextLike
-  readonly rootCtx?: PluginHttpContextLike
-  readonly webPrefixOwners?: ReadonlyMap<string, WebPrefixOwner>
-  readonly isPluginRouteAvailable: () => boolean
-  readonly isGrindRemoteEnabled: () => boolean
-}
-
-interface LoaderEntryCandidate {
-  readonly id?: unknown
-  readonly options?: { readonly id?: unknown; readonly name?: unknown; readonly disabled?: unknown }
-}
-
-interface PluginManagerRowCandidate {
-  readonly name?: unknown
-  readonly id?: unknown
-  readonly entryId?: unknown
-  readonly pluginName?: unknown
-  readonly installed?: unknown
-  readonly enabled?: unknown
-  readonly disabled?: unknown
-}
-
-function scanContextForPlugin(
-  ctx: PluginHttpContextLike | undefined,
-  matcher: (id: unknown) => boolean,
-): { installed: boolean; enabled: boolean } {
-  let installed = false
-  let enabled = false
-  if (ctx === undefined) return { installed, enabled }
-
-  try {
-    if (ctx.registry !== undefined) {
-      for (const fiber of ctx.registry.values()) {
-        if (fiber === undefined) continue
-        if (matcher(fiber.name) || matcher(fiber.entry?.id) || matcher(fiber.entry?.options?.name)) {
-          installed = true
-          if (isFiberAlive(fiber)) enabled = true
-        }
-      }
-    }
-  } catch {
-    // Ignore registry read failures.
-  }
-
-  try {
-    const loader = safeGetService(ctx, 'loader') as { entries?(): Iterable<LoaderEntryCandidate> } | undefined
-    if (typeof loader?.entries === 'function') {
-      for (const entry of loader.entries()) {
-        if (matcher(entry.id) || matcher(entry.options?.id) || matcher(entry.options?.name)) {
-          installed = true
-          if (entry.options?.disabled !== true) enabled = true
-        }
-      }
-    }
-  } catch {
-    // Ignore loader read failures.
-  }
-
-  return { installed, enabled }
-}
-
-async function scanPluginManagerForPlugin(
-  ctx: PluginHttpContextLike | undefined,
-  rootCtx: PluginHttpContextLike | undefined,
-  matcher: (id: unknown) => boolean,
-): Promise<{ installed: boolean; enabled: boolean }> {
-  let installed = false
-  let enabled = false
-  const manager = (safeGetService(ctx, 'pluginManager') ?? safeGetService(rootCtx, 'pluginManager')) as {
-    listBundles?(): Promise<unknown>
-    listPlugins?(): Promise<unknown>
-  } | undefined
-  if (manager === undefined) return { installed, enabled }
-
-  const inspectRows = (rows: unknown): void => {
-    if (!Array.isArray(rows)) return
-    for (const item of rows) {
-      if (typeof item !== 'object' || item === null) continue
-      const row = item as PluginManagerRowCandidate
-      if (matcher(row.name) || matcher(row.id) || matcher(row.entryId) || matcher(row.pluginName)) {
-        if (row.installed !== false) installed = true
-        if (row.enabled === true || (row.enabled === undefined && row.disabled !== true && row.installed !== false)) {
-          enabled = true
-        }
-      }
-    }
-  }
-
-  try {
-    if (typeof manager.listBundles === 'function') inspectRows(await manager.listBundles())
-  } catch {
-    // Ignore optional manager probe failures.
-  }
-  try {
-    if (typeof manager.listPlugins === 'function') inspectRows(await manager.listPlugins())
-  } catch {
-    // Ignore optional manager probe failures.
-  }
-  return { installed, enabled }
-}
-
-function hasActivePrefixOwner(
-  webPrefixOwners: ReadonlyMap<string, WebPrefixOwner> | undefined,
-  predicate: (owner: WebPrefixOwner) => boolean,
-): boolean {
-  if (webPrefixOwners === undefined) return false
-  for (const owner of webPrefixOwners.values()) {
-    if (owner.active() && predicate(owner)) return true
-  }
-  return false
-}
-
-/**
- * Compute read-only `pluginAccess` summary for `harness.transport.describe`.
- */
-export async function resolveHostPluginAccess(
-  options: PluginAccessProbeOptions,
-): Promise<RemotePluginAccessSummary> {
-  const [dsBotManager, grindManager] = await Promise.all([
-    scanPluginManagerForPlugin(options.ctx, options.rootCtx, isDsBotPluginIdentifier),
-    scanPluginManagerForPlugin(options.ctx, options.rootCtx, isGrindPluginIdentifier),
-  ])
-
-  const dsBotCtx = scanContextForPlugin(options.ctx, isDsBotPluginIdentifier)
-  const dsBotRoot = scanContextForPlugin(options.rootCtx, isDsBotPluginIdentifier)
-  const dsBotRouteOwned = hasActivePrefixOwner(
-    options.webPrefixOwners,
-    owner => isDsBotPluginIdentifier(owner.pluginName) || isDsBotPluginIdentifier(owner.entryId),
-  )
-  const dsBotInstalled = dsBotCtx.installed || dsBotRoot.installed || dsBotManager.installed || dsBotRouteOwned
-  const dsBotEnabled = dsBotCtx.enabled || dsBotRoot.enabled || dsBotManager.enabled || dsBotRouteOwned
-  const dsBotRemoteEnabled = options.isPluginRouteAvailable()
-
-  const grindCtx = scanContextForPlugin(options.ctx, isGrindPluginIdentifier)
-  const grindRoot = scanContextForPlugin(options.rootCtx, isGrindPluginIdentifier)
-  const grindRouteOwned = hasActivePrefixOwner(options.webPrefixOwners, isGrindPrefixOwner)
-  const grindInstalled = grindCtx.installed || grindRoot.installed || grindManager.installed || grindRouteOwned
-  const grindEnabled = grindCtx.enabled || grindRoot.enabled || grindManager.enabled || grindRouteOwned
-  const grindRemoteEnabled = options.isGrindRemoteEnabled()
-
-  return {
-    plugins: [
-      {
-        id: 'ds-bot',
-        installed: dsBotInstalled,
-        enabled: dsBotEnabled,
-        remoteEnabled: dsBotRemoteEnabled,
-        status: computeRemotePluginAccessStatus({
-          installed: dsBotInstalled,
-          enabled: dsBotEnabled,
-          remoteEnabled: dsBotRemoteEnabled,
-        }),
-        capability: 'plugin.route.v1',
-      },
-      {
-        id: 'grind',
-        installed: grindInstalled,
-        enabled: grindEnabled,
-        remoteEnabled: grindRemoteEnabled,
-        status: computeRemotePluginAccessStatus({
-          installed: grindInstalled,
-          enabled: grindEnabled,
-          remoteEnabled: grindRemoteEnabled,
-        }),
-        capability: PLUGIN_GRIND_CAPABILITY,
-      },
-    ],
+    void reader.cancel().catch(() => {})
   }
 }

@@ -6,7 +6,7 @@ import {
 } from '@ds-harness-remote/protocol'
 import { z } from 'zod'
 import type { SafeLogger } from './logging.js'
-import type { GrindHttpDispatcher } from './plugin-http.js'
+import type { GrindHttpDispatcher } from './grind-http.js'
 import { RpcError } from './safe-error.js'
 
 export const GRIND_ROUTE_PREFIX = '/diagnostic-tutor' as const

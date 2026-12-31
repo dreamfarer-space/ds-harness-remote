@@ -24,7 +24,7 @@ import {
   type GrindHttpDispatcher,
   type ObservableWebServerLike,
   type PluginHttpContextLike,
-} from '../src/plugin-http.js'
+} from '../src/grind-http.js'
 import { RpcRouter } from '../src/rpc-router.js'
 import { RpcError } from '../src/safe-error.js'
 

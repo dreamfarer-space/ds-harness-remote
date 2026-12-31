@@ -127,6 +127,7 @@ interface ActiveStream {
   /** The model this stream is consuming, so a policy change can re-check it. */
   route: { provider: string; model: string }
   chunks: StreamChunk[]
+  chunkBytes: number[]
   bufferedBytes: number
   finished?: { reason: string; failure?: ModelShareFailure }
   abort: AbortController
@@ -141,7 +142,9 @@ interface ActiveStream {
 }
 
 const MAX_BUFFERED_BYTES = 512 * 1024
-const MAX_BUFFERED_CHUNKS = 512
+const MAX_BUFFERED_CHUNKS = 4096
+/** Cap per-drain batches to stay within modelShareChunkResponseSchema's 513-chunk wire bound. */
+const MAX_DRAIN_CHUNKS = 512
 const MAX_RETAINED_STREAMS = 32
 const MAX_HOST_STAGED_IMAGE_BYTES = 64 * 1024 * 1024
 const STREAM_IDLE_MS = 60_000
@@ -343,7 +346,7 @@ export class ModelShareHost {
           bytes: data.byteLength,
         })
         this.renewStagedLease(created)
-        this.logger?.info('model-share: image registered for stream', { bytes: data.byteLength, total: created.bytes })
+        this.logger?.debug('model-share: image registered for stream', { bytes: data.byteLength, total: created.bytes })
         return { attachmentId: request.attachmentId }
       }
 
@@ -353,7 +356,7 @@ export class ModelShareHost {
         bytes: data.byteLength,
       })
       this.renewStagedLease(staged)
-      this.logger?.info('model-share: image registered for stream', { bytes: data.byteLength, total: staged.bytes })
+      this.logger?.debug('model-share: image registered for stream', { bytes: data.byteLength, total: staged.bytes })
       return { attachmentId: request.attachmentId }
     } finally {
       if (this.attachIntents.get(request.streamId) === intent) this.attachIntents.delete(request.streamId)
@@ -519,6 +522,7 @@ export class ModelShareHost {
         deviceId,
         route: { provider: route.provider, model: route.model },
         chunks: [],
+        chunkBytes: [],
         bufferedBytes: 0,
         abort,
         notify: [],
@@ -536,7 +540,7 @@ export class ModelShareHost {
         ? request
         : { ...request, messages: projectedMessages }
       void this.pump(active, route.provider, route.model, projectedRequest)
-      this.logger?.info('model-share: stream opened', {
+      this.logger?.debug('model-share: stream opened', {
         deviceId,
         provider: route.provider,
         model: route.model,
@@ -615,7 +619,7 @@ export class ModelShareHost {
       this.concurrency.stagedBytes = Math.max(0, (this.concurrency.stagedBytes ?? 0) - bytes)
     }
     if (count > 0 || bytes > 0) {
-      this.logger?.info('model-share: released borrowed images', {
+      this.logger?.debug('model-share: released borrowed images', {
         streamId: active.streamId,
         count,
         bytes,
@@ -655,11 +659,13 @@ export class ModelShareHost {
           const failure = { code: MODEL_SHARE_FAILURE_CODES.BUFFER_LIMIT, message: 'The model response exceeded the buffering limit.' }
           active.abort.abort()
           active.chunks.push({ type: 'finish', reason: { kind: 'error', failure } })
+          active.chunkBytes.push(0)
           active.finished = { reason: 'error', failure }
           this.wake(active)
           break
         }
         active.chunks.push(forwarded)
+        active.chunkBytes.push(bytes)
         active.bufferedBytes += bytes
         this.wake(active)
         if (forwarded.type === 'finish') {
@@ -716,10 +722,13 @@ export class ModelShareHost {
       await this.waitForChunks(active, request.waitMs ?? 0)
     }
 
-    const chunks = active.chunks.splice(0, active.chunks.length)
-    active.bufferedBytes = 0
-    const finished = active.finished
-    if (finished !== undefined && active.chunks.length === 0) {
+    const chunks = active.chunks.splice(0, MAX_DRAIN_CHUNKS)
+    const drainedBytes = active.chunkBytes.splice(0, chunks.length)
+    let subtracted = 0
+    for (const size of drainedBytes) subtracted += size
+    active.bufferedBytes = active.chunks.length === 0 ? 0 : Math.max(0, active.bufferedBytes - subtracted)
+    const finished = active.chunks.length === 0 ? active.finished : undefined
+    if (finished !== undefined) {
       this.release(active.streamId, finished.reason)
     }
     return {
@@ -775,7 +784,7 @@ export class ModelShareHost {
     }
     this.concurrency.retained = Math.max(0, (this.concurrency.retained ?? 0) - 1)
     if (count > 0 || bytes > 0) {
-      this.logger?.info('model-share: released staged images', { streamId, count, bytes })
+      this.logger?.debug('model-share: released staged images', { streamId, count, bytes })
     }
   }
 
@@ -788,7 +797,7 @@ export class ModelShareHost {
     this.releaseStreamImages(active)
     this.concurrency.retained = Math.max(0, (this.concurrency.retained ?? 0) - 1)
     this.wake(active)
-    this.logger?.info('model-share: stream released', {
+    this.logger?.debug('model-share: stream released', {
       streamId,
       durationMs: Date.now() - active.startedAt,
     })

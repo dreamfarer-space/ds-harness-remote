@@ -2,6 +2,7 @@ import type { Translate } from '../client-locale.js'
 import { pendingWorkspaceSelectionKey } from './navigation.js'
 import type {
   RemoteStatus,
+  RemoteWorkspaceSelection,
   SessionsClientServiceLike,
   TaskNotificationsPreference,
   UiWorkspaceClientServiceLike,
@@ -147,6 +148,7 @@ export function taskNotificationBody(item: TaskNotificationItem, t: Translate): 
 export async function openTaskNotificationSession(options: {
   item: TaskNotificationItem
   status: RemoteStatus
+  currentStatus: () => RemoteStatus | undefined
   control: <T>(endpoint: string, payload?: unknown) => Promise<T>
   sessions: SessionsClientServiceLike
   workspaces: WorkspacesClientServiceLike
@@ -154,14 +156,17 @@ export async function openTaskNotificationSession(options: {
 }): Promise<void> {
   const { item, status, control, sessions, workspaces, uiWorkspace } = options
   const listed = sessions.list.getSnapshot().ids.includes(item.sessionId)
+  const hostId = status.mode === 'local' ? status.attention?.hostId : status.target?.deviceId
+  if (hostId === undefined) throw new Error('Host unavailable')
+  const notification = taskNotificationAckRequired(item) ? { id: item.id, updatedAt: item.updatedAt } : undefined
   if (status.mode === 'local' || listed || item.workspaceId === undefined) {
-    openListedSession(item.sessionId, workspaces, sessions, uiWorkspace)
+    await openListedSession(item.sessionId, workspaces, sessions, uiWorkspace)
+    await acknowledgeOpenedNotification(notification, hostId, item.sessionId, options.currentStatus(), control)
     return
   }
-  const hostId = status.target?.deviceId
-  if (hostId === undefined) return
   const selection = {
     targetDeviceId: hostId,
+    notification,
     workspaceId: item.workspaceId,
     sessionId: item.sessionId,
     ...(item.backend === 'codex' || item.backend === 'acp' ? { backend: item.backend === 'acp' ? item.acpAdapter : 'codex' } : {}),
@@ -177,28 +182,48 @@ export async function openTaskNotificationSession(options: {
   } else {
     const rows = await control<Array<{ workspaceId: string; path: string }>>('workspaces.list', { targetDeviceId: hostId })
     const workspace = rows.find(row => row.workspaceId === item.workspaceId)
-    if (workspace === undefined) return
+    if (workspace === undefined) throw new Error('Workspace unavailable')
     await control('workspace.open', { targetDeviceId: hostId, path: workspace.path })
   }
   window.sessionStorage.setItem(pendingWorkspaceSelectionKey, JSON.stringify(selection))
   window.location.reload()
 }
 
-function openListedSession(
+/** Match the original unread row again after navigation. A newer turn can reuse its id. */
+export async function acknowledgeOpenedNotification(
+  receipt: RemoteWorkspaceSelection['notification'],
+  hostId: string,
+  sessionId: string,
+  status: RemoteStatus | undefined,
+  control: (endpoint: string, payload: unknown) => Promise<unknown>,
+): Promise<void> {
+  if (!receipt || (status?.mode === 'remote' && status.target?.deviceId !== hostId)) return
+  const snapshot = readAttentionSnapshot(status)
+  if (snapshot?.hostId !== hostId) return
+  const row = snapshot.items.find(item => item.id === receipt.id && item.sessionId === sessionId)
+  if (!row || row.updatedAt !== receipt.updatedAt || !taskNotificationAckRequired(row)) return
+  await control('attention.ackUnread', { itemIds: [row.id] }).catch(() => undefined)
+}
+
+export async function openListedSession(
   sessionId: string,
   workspaces: WorkspacesClientServiceLike,
   sessions: SessionsClientServiceLike,
   uiWorkspace: UiWorkspaceClientServiceLike | undefined,
-): void {
-  if (uiWorkspace !== undefined) {
-    uiWorkspace.openSession(sessionId)
-    return
+): Promise<void> {
+  if (uiWorkspace !== undefined) return uiWorkspace.openSession(sessionId)
+  if (typeof workspaces.openSession === 'function') return workspaces.openSession(sessionId)
+  if (typeof sessions.open === 'function') return sessions.open(sessionId)
+  throw new Error('Session navigation unavailable')
+}
+
+/** Desktop shells can replace window.Notification with a shim whose close() is missing or fails. */
+function closeNotice(notice: Notification | undefined): void {
+  try {
+    if (typeof notice?.close === 'function') notice.close()
+  } catch {
+    // Dismissal is best effort; local cleanup and navigation must continue.
   }
-  if (typeof workspaces.openSession === 'function') {
-    workspaces.openSession(sessionId)
-    return
-  }
-  sessions.open?.(sessionId)
 }
 
 function isAttentionItem(value: unknown): value is TaskNotificationItem {
@@ -222,6 +247,8 @@ export function installTaskNotifications(options: {
   workspaces: WorkspacesClientServiceLike
   uiWorkspace?: () => UiWorkspaceClientServiceLike | undefined
   preference: TaskNotificationsPreference
+  /** Keep in-app banners off for this release, independently of system notifications. */
+  inAppBanners?: boolean
   t: Translate
 }): () => void {
   const { statusFeed, control, sessions, workspaces, preference, t } = options
@@ -246,7 +273,7 @@ export function installTaskNotifications(options: {
 
   const closeNotices = (): void => {
     generation += 1
-    for (const notice of notices.values()) notice.close()
+    for (const notice of notices.values()) closeNotice(notice)
     notices.clear()
     closeBanner()
   }
@@ -256,25 +283,17 @@ export function installTaskNotifications(options: {
     if (disposed || !preference.read() || status === undefined) return
     const openedAt = generation
     window.focus()
-    void (async () => {
-      if (taskNotificationAckRequired(item)) {
-        await control('attention.ackUnread', { itemIds: [item.id] }).catch(() => undefined)
-      }
-      if (disposed || openedAt !== generation) return
-      await openTaskNotificationSession({
-        item,
-        status,
-        control,
-        sessions,
-        workspaces,
-        uiWorkspace: options.uiWorkspace?.(),
-      })
-    })().catch(() => undefined)
+    void openTaskNotificationSession({
+      item, status, control, sessions, workspaces,
+      currentStatus: () => disposed || openedAt !== generation ? undefined : statusFeed.getSnapshot(),
+      uiWorkspace: options.uiWorkspace?.(),
+    }).catch(() => {
+      if (!disposed && openedAt === generation && preference.read()) showBanner(item, true)
+    })
   }
 
-  // Electron may grant Web Notification permission even when the OS hides
-  // alerts. Keep an independent in-app notice available in that case.
-  const showBanner = (item: TaskNotificationItem): void => {
+  const showBanner = (item: TaskNotificationItem, failed = false): void => {
+    if (!options.inAppBanners) return
     closeBanner()
     if (hostId) bannerKey = attentionAlertKey(hostId, item)
     banner = document.createElement('div')
@@ -283,7 +302,7 @@ export function installTaskNotifications(options: {
     const heading = document.createElement('strong')
     heading.textContent = item.sessionTitle
     const detail = document.createElement('p')
-    detail.textContent = taskNotificationBody(item, t)
+    detail.textContent = failed ? t('taskNotifyOpenFailed') : taskNotificationBody(item, t)
     const actions = document.createElement('div')
     const open = document.createElement('button')
     open.type = 'button'
@@ -314,7 +333,7 @@ export function installTaskNotifications(options: {
         if (await permission !== 'granted') return
       }
       if (disposed || at !== generation || !preference.read() || !seen.has(key)) return
-      notices.get(key)?.close()
+      closeNotice(notices.get(key))
       const notice = new NotificationCtor(item.sessionTitle, { body: taskNotificationBody(item, t), tag: key })
       notices.set(key, notice)
       const forget = () => {
@@ -325,12 +344,12 @@ export function installTaskNotifications(options: {
       notice.onclick = () => {
         if (at !== generation || notices.get(key) !== notice) return
         forget()
-        notice.close()
+        closeNotice(notice)
         closeBanner()
         openItem(item)
       }
     } catch {
-      // Permission requests and native delivery can both fail. The banner is already visible.
+      // Permission requests and native delivery can both fail. Leave the item unread.
     }
   }
 
@@ -356,7 +375,7 @@ export function installTaskNotifications(options: {
     if (bannerKey && !seen.has(bannerKey)) closeBanner()
     for (const [key, notice] of notices) {
       if (!seen.has(key)) {
-        notice.close()
+        closeNotice(notice)
         notices.delete(key)
       }
     }
