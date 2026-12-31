@@ -123,12 +123,14 @@ export function GrindSettingsScreen({
 
   const handleSelectModel = useCallback((modelId: string, provider?: string, reasoningEffort?: string) => {
     if (busy) return
+    const resolvedProvider = provider ?? modelSettings?.provider ?? 'default'
     void useGrindStore.getState().updateModelSettings({
+      provider: resolvedProvider,
       model: modelId,
-      ...(provider !== undefined ? { provider } : {}),
-      ...(reasoningEffort !== undefined ? { reasoningEffort, effort: reasoningEffort } : {}),
+      ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+      ...(modelSettings?.answerEffort !== undefined ? { answerEffort: modelSettings.answerEffort } : {}),
     })
-  }, [busy])
+  }, [busy, modelSettings?.provider, modelSettings?.answerEffort])
 
   const handleSelectPictureMode = useCallback((mode: GrindPictureMode) => {
     if (busy) return
@@ -265,11 +267,35 @@ export function GrindSettingsScreen({
                   first
                   icon={Volume2}
                   label={strings.grind.voiceStatus}
-                  detail={voiceState?.provider}
                   value={voiceState === undefined
                     ? strings.common.unavailable
-                    : (voiceState.statusLabel ?? (voiceState.enabled ? strings.grind.enabledLabel : strings.grind.disabledLabel))}
+                    : (voiceState.ready ? strings.grind.enabledLabel : strings.grind.disabledLabel)}
                 />
+                {voiceState?.deepseek !== undefined && (
+                  <GroupRow
+                    label="DeepSeek TTS"
+                    value={voiceState.deepseek.ready ? strings.grind.enabledLabel : strings.grind.disabledLabel}
+                  />
+                )}
+                {voiceState?.openai?.map(provider => (
+                  <GroupRow
+                    key={`oai-${provider.id}`}
+                    label={provider.name}
+                    detail={provider.voices.length > 0
+                      ? provider.voices.map(v => v.name).join(', ')
+                      : strings.grind.voiceNoVoices}
+                    value={strings.grind.voiceCount(provider.voices.length)}
+                  />
+                ))}
+                {voiceState?.gptsovits !== undefined && (
+                  <GroupRow
+                    label={voiceState.gptsovits.version ? `GPT-SoVITS (${voiceState.gptsovits.version})` : 'GPT-SoVITS'}
+                    detail={voiceState.gptsovits.voices.length > 0
+                      ? voiceState.gptsovits.voices.map(v => v.name).join(', ')
+                      : strings.grind.voiceNoVoices}
+                    value={strings.grind.voiceCount(voiceState.gptsovits.voices.length)}
+                  />
+                )}
                 <GroupRow
                   icon={Mic}
                   label={strings.grind.hearStatus}

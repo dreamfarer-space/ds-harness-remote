@@ -22,7 +22,6 @@ import {
   Search,
   Settings,
   SlidersHorizontal,
-  Trash2,
   WifiOff,
   X,
 } from 'lucide-react-native'
@@ -31,7 +30,6 @@ import { browseScope } from '../../services/browse-memory'
 import type { GrindTopicSummary } from '../../services/grind-catalog'
 import { GRIND_RECALL_ITEM_ID, useGrindStore } from '../../state/grind-store'
 import { useAppStore } from '../../state/store'
-import { Alert } from '../../ui/alert'
 import { Button, ErrorBanner, GroupCard, GroupRow, IconButton } from '../../ui/components'
 import { SheetModal } from '../../ui/sheet'
 import { radius, spacing, type } from '../../ui/theme'
@@ -129,31 +127,14 @@ export function GrindSidebarSection({
     onSelectItem(topicId)
   }, [onSelectItem])
 
-  const runTopicAction = useCallback(async (topic: GrindTopicSummary, action: 'open' | 'arrange' | 'remove' | 'restore' | 'erase') => {
+  const runTopicAction = useCallback(async (topic: GrindTopicSummary, action: 'open' | 'arrange' | 'remove' | 'restore') => {
     setMenuTopic(undefined)
     if (action === 'open') {
-      await useGrindStore.getState().performTopicAction('open', { topic: topic.id, id: topic.id })
+      await useGrindStore.getState().performTopicAction('open', topic.id)
       handleSelectTopic(topic.id)
       return
     }
-    if (action === 'erase') {
-      Alert.alert(
-        strings.grind.eraseConfirmTitle,
-        strings.grind.eraseConfirmBody(topic.title),
-        [
-          { text: strings.common.cancel, style: 'cancel' },
-          {
-            text: strings.grind.actionErase,
-            style: 'destructive',
-            onPress: () => {
-              void useGrindStore.getState().performTopicAction('erase', { topic: topic.id, id: topic.id })
-            },
-          },
-        ],
-      )
-      return
-    }
-    await useGrindStore.getState().performTopicAction(action, { topic: topic.id, id: topic.id })
+    await useGrindStore.getState().performTopicAction(action, topic.id)
   }, [handleSelectTopic])
 
   const normalizedQuery = searchQuery.trim().toLowerCase()
@@ -484,12 +465,6 @@ export function GrindSidebarSection({
                   onPress={() => void runTopicAction(menuTopic, 'restore')}
                 />
               )}
-              <GroupRow
-                icon={Trash2}
-                label={strings.grind.actionErase}
-                danger
-                onPress={() => void runTopicAction(menuTopic, 'erase')}
-              />
             </GroupCard>
           </View>
         )}

@@ -88,7 +88,30 @@ describe('GrindRouteBridge allowlist & fail-closed validation', () => {
             isGrindEnabled: () => true,
             verifyPrefixOwnership: () => true,
           })
-          const result = await bridge.call({ method: 'POST', path, body: { courseId: 'c1' } })
+          const validBodyByPath: Record<string, Record<string, unknown>> = {
+            '/diagnostic-tutor/study/remove': { sessionId: 's1' },
+            '/diagnostic-tutor/study/restore': { sessionId: 's1' },
+            '/diagnostic-tutor/study/model': { own: { provider: 'deepseek', model: 'deepseek-reasoner', reasoningEffort: 'high' } },
+            '/diagnostic-tutor/course/share': { sessionId: 's1' },
+            '/diagnostic-tutor/course/import': { course: { title: 'Math' } },
+            '/diagnostic-tutor/course/import/level': { sessionId: 's1', level: 'intermediate' },
+            '/diagnostic-tutor/course/import/books': { sessionId: 's1', books: ['book-1'] },
+            '/diagnostic-tutor/share/lesson': { key: 'lesson-1', cover: true },
+            '/diagnostic-tutor/share/notes': { key: 'lesson-1', look: 'clean', points: ['p1'] },
+            '/diagnostic-tutor/book/check': { name: 'notes.pdf', size: 1024 },
+            '/diagnostic-tutor/book/scan': { bookId: 'b1' },
+            '/diagnostic-tutor/book/chunk': {
+              uploadId: 'u1',
+              name: 'notes.pdf',
+              totalBytes: 4,
+              totalChunks: 1,
+              index: 0,
+              data: Buffer.from('test').toString('base64'),
+            },
+            '/diagnostic-tutor/voice/speak': { text: 'Hello world', voice: 'deepseek:alloy', locale: 'en-US', priority: 'normal' },
+          }
+          const body = validBodyByPath[path] ?? { sessionId: 's1' }
+          const result = await bridge.call({ method: 'POST', path, body })
           expect(result.status).toBe(200)
           expect(dispatch).toHaveBeenCalledTimes(1)
         },
@@ -98,9 +121,12 @@ describe('GrindRouteBridge allowlist & fail-closed validation', () => {
     await runScenarios(allowedScenarios)
 
     const deniedRoutes: Array<{ method: 'GET' | 'POST'; path: string }> = [
-      // Denied mutating / local-import / TTS / web / obsidian / share routes
+      // Denied mutating / permanent erase / direct book upload / local-import / TTS / web / obsidian / share routes
+      { method: 'POST', path: '/diagnostic-tutor/study/erase' },
       { method: 'POST', path: '/diagnostic-tutor/study/update' },
       { method: 'POST', path: '/diagnostic-tutor/course/notes/save' },
+      { method: 'POST', path: '/diagnostic-tutor/book/add' },
+      { method: 'POST', path: '/diagnostic-tutor/book/photos' },
       { method: 'POST', path: '/diagnostic-tutor/book/import' },
       { method: 'POST', path: '/diagnostic-tutor/voice/gptsovits/config' },
       { method: 'POST', path: '/diagnostic-tutor/voice/community/login' },
@@ -300,40 +326,144 @@ describe('GrindRouteBridge allowlist & fail-closed validation', () => {
     })).rejects.toMatchObject({ code: 'RESPONSE_TOO_LARGE' })
   })
 
-  it('sanitizes /diagnostic-tutor/voice/state recursively to strip keys, endpoints, and local TTS config', async () => {
+  it('strictly validates study/remove, study/restore, study/model, book/check, share/*, and voice/speak bodies', async () => {
+    const dispatch = makeDispatcher()
+    const bridge = new GrindRouteBridge({
+      dispatch,
+      isGrindEnabled: () => true,
+      verifyPrefixOwnership: () => true,
+    })
+
+    // study/remove rejects permanent: true, unknown fields, or empty sessionId
+    await expect(bridge.call({
+      method: 'POST',
+      path: '/diagnostic-tutor/study/remove',
+      body: { sessionId: 's1', permanent: true },
+    })).rejects.toMatchObject({ code: 'INVALID_MESSAGE' })
+    await expect(bridge.call({
+      method: 'POST',
+      path: '/diagnostic-tutor/study/remove',
+      body: { sessionId: '' },
+    })).rejects.toMatchObject({ code: 'INVALID_MESSAGE' })
+    await expect(bridge.call({
+      method: 'POST',
+      path: '/diagnostic-tutor/study/restore',
+      body: { topic: 's1' },
+    })).rejects.toMatchObject({ code: 'INVALID_MESSAGE' })
+
+    // study/model rejects apiKey, baseUrl, unknown fields, and allows own: null
+    await expect(bridge.call({
+      method: 'POST',
+      path: '/diagnostic-tutor/study/model',
+      body: { own: { provider: 'openai', model: 'gpt-4o', apiKey: 'sk-123' } },
+    })).rejects.toMatchObject({ code: 'INVALID_MESSAGE' })
+    await expect(bridge.call({
+      method: 'POST',
+      path: '/diagnostic-tutor/study/model',
+      body: { own: { provider: 'openai', model: 'gpt-4o', baseUrl: 'https://evil.example' } },
+    })).rejects.toMatchObject({ code: 'INVALID_MESSAGE' })
+    const clearModelRes = await bridge.call({
+      method: 'POST',
+      path: '/diagnostic-tutor/study/model',
+      body: { own: null },
+    })
+    expect(clearModelRes.status).toBe(200)
+
+    // book/check rejects oversized > 32 MiB and traversal file names
+    await expect(bridge.call({
+      method: 'POST',
+      path: '/diagnostic-tutor/book/check',
+      body: { name: 'huge.pdf', size: 32 * 1024 * 1024 + 1 },
+    })).rejects.toMatchObject({ code: 'INVALID_MESSAGE' })
+    await expect(bridge.call({
+      method: 'POST',
+      path: '/diagnostic-tutor/book/check',
+      body: { name: '../secret.pdf', size: 128 },
+    })).rejects.toMatchObject({ code: 'INVALID_MESSAGE' })
+
+    // voice/speak rejects invalid voice regex and excessive text length
+    await expect(bridge.call({
+      method: 'POST',
+      path: '/diagnostic-tutor/voice/speak',
+      body: { text: 'hello', voice: 'bad voice; rm -rf /' },
+    })).rejects.toMatchObject({ code: 'INVALID_MESSAGE' })
+    await expect(bridge.call({
+      method: 'POST',
+      path: '/diagnostic-tutor/voice/speak',
+      body: { text: 'a'.repeat(4001) },
+    })).rejects.toMatchObject({ code: 'INVALID_MESSAGE' })
+  })
+
+  it('sanitizes /diagnostic-tutor/voice/state with a strict allowlist (stripping apiKey/baseUrl/installDir/refAudio)', async () => {
     const raw = {
-      enabled: true,
-      mode: 'browser',
-      activeEngine: 'edge',
+      ok: true,
+      ready: true,
       apiKey: 'sk-secret-123',
-      accessToken: 'tok-abc',
-      endpoint: 'http://127.0.0.1:9880',
-      localPath: '/Users/alice/models/gptsovits',
-      gptsovits: { endpoint: 'http://127.0.0.1:9880', refAudio: '/tmp/a.wav' },
-      community: { token: 'secret-token' },
-      openai: { apiKey: 'sk-openai', baseUrl: 'https://api.openai.com' },
-      sapi: { voices: ['Microsoft David'] },
-      voices: ['voice-1'],
-      nested: {
-        safeCount: 2,
-        secretKey: 'drop-me',
-        customEndpoint: 'http://internal',
-        items: [
-          { label: 'ok', password: 'drop', localPath: '/etc/shadow' },
+      token: 'tok-abc',
+      secret: 'top-secret',
+      baseUrl: 'https://api.internal.local',
+      url: 'http://127.0.0.1:9880',
+      installDir: '/Users/alice/gptsovits',
+      refAudio: '/Users/alice/ref.wav',
+      deepseek: {
+        ready: true,
+        apiKey: 'sk-ds-secret',
+        baseUrl: 'https://api.deepseek.com',
+      },
+      openai: [
+        {
+          id: 'oai-1',
+          name: 'OpenAI TTS',
+          apiKey: 'sk-oai-secret',
+          baseUrl: 'https://api.openai.com/v1',
+          voices: [
+            { id: 'alloy', name: 'Alloy', refAudio: '/tmp/alloy.wav', token: 'drop' },
+            { id: 'nova', name: 'Nova' },
+          ],
+        },
+      ],
+      gptsovits: {
+        version: 'v2',
+        installDir: 'C:\\tools\\gptsovits',
+        refAudio: '/Users/alice/voice.wav',
+        url: 'http://127.0.0.1:9880',
+        voices: [
+          { id: 'spk-1', name: 'Speaker 1', refAudio: '/Users/alice/spk1.wav' },
+          { id: '/etc/passwd', name: 'Local Path Must Drop' },
         ],
       },
+      community: { token: 'secret-token' },
+      sapi: { voices: ['Microsoft David'] },
     }
 
-    const sanitized = sanitizeGrindVoiceState(raw) as Record<string, unknown>
+    const sanitized = sanitizeGrindVoiceState(raw)
     expect(sanitized).toEqual({
-      enabled: true,
-      mode: 'browser',
-      activeEngine: 'edge',
-      nested: {
-        safeCount: 2,
-        items: [{ label: 'ok' }],
+      ok: true,
+      ready: true,
+      deepseek: { ready: true },
+      openai: [
+        {
+          id: 'oai-1',
+          name: 'OpenAI TTS',
+          voices: [
+            { id: 'alloy', name: 'Alloy' },
+            { id: 'nova', name: 'Nova' },
+          ],
+        },
+      ],
+      gptsovits: {
+        version: 'v2',
+        voices: [
+          { id: 'spk-1', name: 'Speaker 1' },
+        ],
       },
     })
+    const serialized = JSON.stringify(sanitized)
+    expect(serialized).not.toContain('sk-secret')
+    expect(serialized).not.toContain('baseUrl')
+    expect(serialized).not.toContain('installDir')
+    expect(serialized).not.toContain('refAudio')
+    expect(serialized).not.toContain('/Users/alice')
 
     const bridge = new GrindRouteBridge({
       dispatch: makeDispatcher(async () => ({

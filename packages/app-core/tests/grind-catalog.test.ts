@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { GrindRouteCallResult } from '@ds-harness-remote/protocol'
 import {
+  buildGrindStudyModelPayload,
   classifyLectureNodeTier,
   countGrindPendingItems,
+  GRIND_UPLOAD_CHUNK_BYTES,
+  GRIND_UPLOAD_MAX_BYTES,
   parseGrindActivity,
   parseGrindCourseNotes,
   parseGrindCourseStage,
@@ -17,8 +20,11 @@ import {
   parseGrindReadonlyMediaState,
   parseGrindRecall,
   parseGrindTopics,
+  parseGrindVoiceState,
   submitGrindMutationOnce,
   summarizeGrindActivity,
+  uploadGrindMaterialChunked,
+  verifyGrindCourseSessionJump,
   type GrindTransportLike,
 } from '../src/services/grind-catalog'
 
@@ -279,5 +285,173 @@ describe('Grind pending badge aggregation and single-shot mutation policy', () =
       submitGrindMutationOnce(client, '/diagnostic-tutor/course/quiz', { answer: 'A' }, undefined, controller.signal),
     ).rejects.toThrow('Request cancelled')
     expect(post).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('Grind upstream #1293 alignment helpers', () => {
+  it('builds { own } study/model payloads cleanly and parses nested own model settings', () => {
+    expect(buildGrindStudyModelPayload({
+      provider: 'deepseek',
+      model: 'deepseek-reasoner',
+      reasoningEffort: 'high',
+      answerEffort: 'medium',
+    })).toEqual({
+      own: {
+        provider: 'deepseek',
+        model: 'deepseek-reasoner',
+        reasoningEffort: 'high',
+        answerEffort: 'medium',
+      },
+    })
+    expect(buildGrindStudyModelPayload(null)).toEqual({ own: null })
+
+    const parsed = parseGrindModelSettings(
+      { own: { provider: 'deepseek', model: 'deepseek-reasoner', reasoningEffort: 'high', answerEffort: 'low' } },
+      { choices: [{ id: 'deepseek-reasoner', provider: 'deepseek', label: 'DeepSeek R1' }] },
+    )
+    expect(parsed.provider).toBe('deepseek')
+    expect(parsed.model).toBe('deepseek-reasoner')
+    expect(parsed.reasoningEffort).toBe('high')
+    expect(parsed.answerEffort).toBe('low')
+  })
+
+  it('parses sanitized voice/state allowlist without retaining unknown fields', () => {
+    const state = parseGrindVoiceState({
+      ok: true,
+      ready: true,
+      deepseek: { ready: true, apiKey: 'should-not-appear' },
+      openai: [
+        {
+          id: 'openai-1',
+          name: 'OpenAI TTS',
+          baseUrl: 'https://internal.local',
+          voices: [{ id: 'alloy', name: 'Alloy', secret: 'x' }],
+        },
+      ],
+      gptsovits: {
+        version: 'v2',
+        installDir: '/Users/alice/gptsovits',
+        voices: [{ id: 'v1', name: 'Narrator', refAudio: '/tmp/a.wav' }],
+      },
+    })
+    expect(state).toEqual({
+      ok: true,
+      ready: true,
+      deepseek: { ready: true },
+      openai: [{ id: 'openai-1', name: 'OpenAI TTS', voices: [{ id: 'alloy', name: 'Alloy' }] }],
+      gptsovits: { version: 'v2', voices: [{ id: 'v1', name: 'Narrator' }] },
+    })
+    expect(JSON.stringify(state)).not.toContain('should-not-appear')
+    expect(JSON.stringify(state)).not.toContain('internal.local')
+    expect(JSON.stringify(state)).not.toContain('/Users/alice')
+  })
+
+  it('double-verifies classroom course session jump across study/topic and Harness sessionList', async () => {
+    const get = vi.fn<GrindTransportLike['get']>()
+    const client: GrindTransportLike = { get, post: vi.fn() }
+    const session = { sessionId: 'sess-42', archived: false }
+
+    // Happy path
+    get.mockResolvedValueOnce({ status: 200, json: { sessionId: 'sess-42', title: 'Calculus' } })
+    const okRes = await verifyGrindCourseSessionJump({
+      sessionId: 'sess-42',
+      expectedHostId: 'host-1',
+      getCurrentHostId: () => 'host-1',
+      client,
+      listSessions: async () => [session],
+    })
+    expect(okRes).toEqual({ ok: true, session })
+    expect(get).toHaveBeenCalledWith('/diagnostic-tutor/study/topic', { sessionId: 'sess-42' }, undefined)
+
+    // Soft-deleted topic rejected
+    get.mockResolvedValueOnce({ status: 200, json: { sessionId: 'sess-42', deletedAt: '2026-01-01T00:00:00Z' } })
+    const deletedRes = await verifyGrindCourseSessionJump({
+      sessionId: 'sess-42',
+      expectedHostId: 'host-1',
+      getCurrentHostId: () => 'host-1',
+      client,
+      listSessions: async () => [session],
+    })
+    expect(deletedRes).toEqual({ ok: false, reason: 'topic-deleted' })
+
+    // Archived or missing in sessionList rejected
+    get.mockResolvedValueOnce({ status: 200, json: { sessionId: 'sess-42' } })
+    const archivedRes = await verifyGrindCourseSessionJump({
+      sessionId: 'sess-42',
+      expectedHostId: 'host-1',
+      getCurrentHostId: () => 'host-1',
+      client,
+      listSessions: async () => [session],
+      archivedSessionIds: ['sess-42'],
+    })
+    expect(archivedRes).toEqual({ ok: false, reason: 'session-missing-or-archived' })
+
+    // Host switch mid-flight rejected
+    let currentHost = 'host-1'
+    get.mockImplementationOnce(async () => {
+      currentHost = 'host-2'
+      return { status: 200, json: { sessionId: 'sess-42' } }
+    })
+    const hostChangedRes = await verifyGrindCourseSessionJump({
+      sessionId: 'sess-42',
+      expectedHostId: 'host-1',
+      getCurrentHostId: () => currentHost,
+      client,
+      listSessions: async () => [session],
+    })
+    expect(hostChangedRes).toEqual({ ok: false, reason: 'host-changed' })
+  })
+
+  it('uploads materials via book/check pre-check followed by 768 KiB book/chunk slices', async () => {
+    const post = vi.fn<GrindTransportLike['post']>()
+    const client: GrindTransportLike = { get: vi.fn(), post }
+    const totalBytes = GRIND_UPLOAD_CHUNK_BYTES + 128
+    const bytes = new Uint8Array(totalBytes)
+    bytes.fill(65) // 'A'
+
+    post
+      .mockResolvedValueOnce({ status: 200, json: { ok: true } }) // book/check
+      .mockResolvedValueOnce({ status: 200, json: { ok: true, received: 1 } }) // chunk 0
+      .mockResolvedValueOnce({ status: 200, json: { ok: true, bookId: 'b-1' } }) // chunk 1
+
+    const progressUpdates: number[] = []
+    const res = await uploadGrindMaterialChunked({
+      client,
+      name: 'chapter1.pdf',
+      bytes,
+      mime: 'application/pdf',
+      target: 'book/add',
+      sessionId: 'sess-1',
+      uploadId: 'up-1',
+      onProgress: p => progressUpdates.push(p.sentChunks),
+    })
+
+    expect(res).toEqual({ ok: true, bookId: 'b-1' })
+    expect(progressUpdates).toEqual([1, 2])
+    expect(post).toHaveBeenCalledTimes(3)
+    expect(post.mock.calls[0]?.[0]).toBe('/diagnostic-tutor/book/check')
+    expect(post.mock.calls[0]?.[1]).toEqual({ name: 'chapter1.pdf', size: totalBytes })
+    expect(post.mock.calls[1]?.[0]).toBe('/diagnostic-tutor/book/chunk')
+    expect(post.mock.calls[1]?.[1]).toMatchObject({
+      uploadId: 'up-1',
+      target: 'book/add',
+      name: 'chapter1.pdf',
+      mime: 'application/pdf',
+      totalBytes,
+      totalChunks: 2,
+      index: 0,
+      sessionId: 'sess-1',
+    })
+    expect(post.mock.calls[2]?.[1]).toMatchObject({ index: 1, totalChunks: 2 })
+
+    // Rejects > 32 MiB without touching network
+    await expect(
+      uploadGrindMaterialChunked({
+        client,
+        name: 'huge.pdf',
+        bytes: new Uint8Array(GRIND_UPLOAD_MAX_BYTES + 1),
+      }),
+    ).rejects.toThrow('32 MiB')
+    expect(post).toHaveBeenCalledTimes(3)
   })
 })

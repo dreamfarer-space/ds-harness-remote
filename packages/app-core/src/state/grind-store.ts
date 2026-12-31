@@ -3,7 +3,9 @@ import { strings } from '../locales/i18n'
 import { browseScope } from '../services/browse-memory'
 import {
   assertGrindOk,
+  buildGrindStudyModelPayload,
   countGrindPendingItems,
+  extractGrindPayload,
   parseGrindActivity,
   parseGrindCourseNotes,
   parseGrindCourseState,
@@ -17,7 +19,10 @@ import {
   parseGrindReadonlyMediaState,
   parseGrindRecall,
   parseGrindTopics,
+  parseGrindVoiceState,
   submitGrindMutationOnce,
+  uploadGrindMaterialChunked,
+  verifyGrindCourseSessionJump,
   type GrindActivityItem,
   type GrindCourseNote,
   type GrindCourseState,
@@ -33,10 +38,27 @@ import {
   type GrindTopicAction,
   type GrindTopicSummary,
   type GrindTransportLike,
+  type GrindUploadProgress,
+  type GrindVoiceState,
 } from '../services/grind-catalog'
-import { getConnectionGeneration, requireGrindClient, useAppStore } from './store'
+import type { RemoteSession } from '../types'
+import { getConnectionGeneration, requireGrindClient, requireProxy, useAppStore } from './store'
 
 export const GRIND_RECALL_ITEM_ID = '__recall__'
+
+export interface GrindExportFile {
+  readonly name: string
+  readonly mime: string
+  readonly bytes: Uint8Array
+  readonly size: number
+}
+
+export interface GrindModelUpdateInput {
+  readonly provider: string
+  readonly model: string
+  readonly reasoningEffort?: string | null
+  readonly answerEffort?: string | null
+}
 
 interface GrindStoreState {
   scope: string
@@ -53,12 +75,13 @@ interface GrindStoreState {
   lectureLabArt?: GrindLabArtSummary
   modelSettings?: GrindModelSettings
   pictureSettings?: GrindPictureSettings
-  voiceState?: GrindReadonlyMediaState
+  voiceState?: GrindVoiceState
   hearState?: GrindReadonlyMediaState
   loading: boolean
   topicLoading: boolean
   settingsLoading: boolean
   busy: boolean
+  uploadProgress?: GrindUploadProgress
   error?: string
   actionError?: string
   lastSyncedAt?: number
@@ -67,18 +90,30 @@ interface GrindStoreState {
   setSelectedItemId: (itemId?: string) => void
   clearErrors: () => void
   refreshOverview: (force?: boolean, signal?: AbortSignal) => Promise<void>
-  loadTopic: (topicId: string, signal?: AbortSignal) => Promise<void>
-  loadLecture: (topicId?: string, signal?: AbortSignal) => Promise<void>
+  loadTopic: (sessionId: string, signal?: AbortSignal) => Promise<void>
+  loadLecture: (sessionId?: string, signal?: AbortSignal) => Promise<void>
   loadSettings: (signal?: AbortSignal) => Promise<void>
-  loadPicture: (pick: string, topic?: string, signal?: AbortSignal) => Promise<string | undefined>
+  loadPicture: (pick: string, sessionId?: string, signal?: AbortSignal) => Promise<string | undefined>
   createTopic: (payload: Record<string, unknown>, signal?: AbortSignal) => Promise<{ ok: boolean; topicId?: string }>
-  performTopicAction: (action: GrindTopicAction, payload: Record<string, unknown>, signal?: AbortSignal) => Promise<boolean>
+  performTopicAction: (action: GrindTopicAction, sessionId: string, extra?: Record<string, unknown>, signal?: AbortSignal) => Promise<boolean>
   submitRecall: (payload: Record<string, unknown>, signal?: AbortSignal) => Promise<boolean>
   performCourseAction: (subpath: string, payload?: Record<string, unknown>, signal?: AbortSignal) => Promise<boolean>
   performApiAction: (subpath: string, payload?: Record<string, unknown>, signal?: AbortSignal) => Promise<boolean>
   performLectureAction: (subpath: string, payload?: Record<string, unknown>, signal?: AbortSignal) => Promise<boolean>
-  updateModelSettings: (payload: Record<string, unknown>, signal?: AbortSignal) => Promise<boolean>
+  updateModelSettings: (own: GrindModelUpdateInput | null, signal?: AbortSignal) => Promise<boolean>
   updatePictureMode: (mode: GrindPictureMode, signal?: AbortSignal) => Promise<boolean>
+  openCourseSession: (sessionId: string, onSwitchToAgent: () => void, signal?: AbortSignal) => Promise<boolean>
+  uploadMaterial: (params: {
+    readonly name: string
+    readonly bytes: Uint8Array
+    readonly mime?: string
+    readonly target?: 'book/add' | 'book/photos'
+    readonly sessionId?: string
+  }) => Promise<boolean>
+  cancelUpload: () => void
+  exportCourse: (sessionId: string, signal?: AbortSignal) => Promise<GrindExportFile | undefined>
+  exportLessonHtml: (key: string, cover?: boolean, signal?: AbortSignal) => Promise<GrindExportFile | undefined>
+  exportNotesHtml: (key: string, look: string, points?: string[], signal?: AbortSignal) => Promise<GrindExportFile | undefined>
   handleProjectionUpdate: (kind: 'wblecture' | 'dtutor') => void
   startPolling: (owner: symbol) => void
   stopPolling: (owner: symbol) => void
@@ -89,6 +124,7 @@ let topicRevision = 0
 let lectureRevision = 0
 let settingsRevision = 0
 let mutationLocked = false
+let activeUploadController: AbortController | undefined
 const pollOwners = new Set<symbol>()
 let pollTimer: ReturnType<typeof setInterval> | undefined
 const POLL_INTERVAL_MS = 20_000
@@ -105,6 +141,20 @@ function currentScope(): string {
   return browseScope(useAppStore.getState())
 }
 
+function resolveActiveHarnessWorkspaceId(): string | undefined {
+  const app = useAppStore.getState()
+  const selected = app.selectedSession
+  if (selected !== undefined && (selected.backend === undefined || selected.backend === 'harness')) {
+    const matched = app.workspaces.find(
+      w => (w.backend === undefined || w.backend === 'harness')
+        && (w.sessionIds.includes(selected.sessionId) || (selected.cwd !== undefined && w.path === selected.cwd)),
+    )
+    if (matched !== undefined) return matched.workspaceId
+  }
+  const harnessWorkspace = app.workspaces.find(w => w.backend === undefined || w.backend === 'harness')
+  return harnessWorkspace?.workspaceId
+}
+
 function isStale(generation: number, scope: string, signal?: AbortSignal): boolean {
   if (signal?.aborted) return true
   const app = useAppStore.getState()
@@ -119,6 +169,17 @@ function recomputePendingCount(state: Pick<GrindStoreState, 'recall' | 'topics' 
     topics: state.topics,
     courseState: state.courseState,
   })
+}
+
+function extractHtmlString(payload: unknown): string | undefined {
+  if (typeof payload === 'string' && payload.length > 0) return payload
+  if (typeof payload === 'object' && payload !== null) {
+    const rec = payload as Record<string, unknown>
+    if (typeof rec.html === 'string' && rec.html.length > 0) return rec.html
+    if (typeof rec.text === 'string' && rec.text.length > 0) return rec.text
+    if (typeof rec.content === 'string' && rec.content.length > 0) return rec.content
+  }
+  return undefined
 }
 
 export const useGrindStore = create<GrindStoreState>((set, get) => ({
@@ -142,6 +203,7 @@ export const useGrindStore = create<GrindStoreState>((set, get) => ({
   topicLoading: false,
   settingsLoading: false,
   busy: false,
+  uploadProgress: undefined,
   error: undefined,
   actionError: undefined,
   lastSyncedAt: undefined,
@@ -153,6 +215,8 @@ export const useGrindStore = create<GrindStoreState>((set, get) => ({
     ++topicRevision
     ++lectureRevision
     ++settingsRevision
+    activeUploadController?.abort()
+    activeUploadController = undefined
     set({
       scope,
       topics: [],
@@ -174,6 +238,7 @@ export const useGrindStore = create<GrindStoreState>((set, get) => ({
       topicLoading: false,
       settingsLoading: false,
       busy: false,
+      uploadProgress: undefined,
       error: undefined,
       actionError: undefined,
       lastSyncedAt: undefined,
@@ -253,7 +318,7 @@ export const useGrindStore = create<GrindStoreState>((set, get) => ({
     }
   },
 
-  async loadTopic(topicId, signal) {
+  async loadTopic(sessionId, signal) {
     const scope = currentScope()
     get().ensureScope(scope)
     const { value: client, error } = getClient()
@@ -265,7 +330,7 @@ export const useGrindStore = create<GrindStoreState>((set, get) => ({
     const rev = ++topicRevision
     set({ topicLoading: true, actionError: undefined })
     try {
-      const query = { topic: topicId }
+      const query = { sessionId }
       const [stateRes, notesRes] = await Promise.allSettled([
         client.get('/diagnostic-tutor/course/state', query, signal),
         client.get('/diagnostic-tutor/course/notes', query, signal),
@@ -273,7 +338,7 @@ export const useGrindStore = create<GrindStoreState>((set, get) => ({
       if (rev !== topicRevision || isStale(gen, scope, signal)) return
 
       const courseState = stateRes.status === 'fulfilled'
-        ? parseGrindCourseState(assertGrindOk(stateRes.value), topicId)
+        ? parseGrindCourseState(assertGrindOk(stateRes.value), sessionId)
         : undefined
       const courseNotes = notesRes.status === 'fulfilled'
         ? parseGrindCourseNotes(assertGrindOk(notesRes.value))
@@ -296,7 +361,7 @@ export const useGrindStore = create<GrindStoreState>((set, get) => ({
       })
 
       if (courseState?.lectureActive) {
-        void get().loadLecture(topicId, signal)
+        void get().loadLecture(sessionId, signal)
       }
     } catch (cause) {
       if (rev !== topicRevision || isStale(gen, scope, signal)) return
@@ -307,14 +372,16 @@ export const useGrindStore = create<GrindStoreState>((set, get) => ({
     }
   },
 
-  async loadLecture(topicId, signal) {
+  async loadLecture(sessionId, signal) {
     const scope = currentScope()
     const { value: client } = getClient()
     if (!client) return
     const gen = getConnectionGeneration()
     const rev = ++lectureRevision
-    const targetTopic = topicId ?? get().selectedItemId
-    const query = targetTopic && targetTopic !== GRIND_RECALL_ITEM_ID ? { topic: targetTopic } : undefined
+    const targetSessionId = sessionId ?? get().selectedItemId
+    const query = targetSessionId && targetSessionId !== GRIND_RECALL_ITEM_ID
+      ? { sessionId: targetSessionId }
+      : undefined
     try {
       const [stateRes, jotsRes, effortsRes, labArtRes] = await Promise.allSettled([
         client.get('/diagnostic-tutor/lecture/state', query, signal),
@@ -370,7 +437,7 @@ export const useGrindStore = create<GrindStoreState>((set, get) => ({
         ? parseGrindPictureSettings(assertGrindOk(picRes.value))
         : get().pictureSettings
       const voiceState = voiceRes.status === 'fulfilled'
-        ? parseGrindReadonlyMediaState(assertGrindOk(voiceRes.value))
+        ? parseGrindVoiceState(assertGrindOk(voiceRes.value))
         : get().voiceState
       const hearState = hearRes.status === 'fulfilled'
         ? parseGrindReadonlyMediaState(assertGrindOk(hearRes.value))
@@ -391,12 +458,12 @@ export const useGrindStore = create<GrindStoreState>((set, get) => ({
     }
   },
 
-  async loadPicture(pick, topic, signal) {
+  async loadPicture(pick, sessionId, signal) {
     const { value: client } = getClient()
     if (!client) return undefined
     try {
       const query: Record<string, string> = { pick }
-      if (topic !== undefined && topic.length > 0) query.topic = topic
+      if (sessionId !== undefined && sessionId.length > 0) query.sessionId = sessionId
       const res = await client.get('/diagnostic-tutor/picture/one', query, signal)
       return parseGrindPictureDataUri(res)
     } catch {
@@ -411,15 +478,25 @@ export const useGrindStore = create<GrindStoreState>((set, get) => ({
       set({ actionError: error })
       return { ok: false }
     }
+    const workspaceId = typeof payload.workspaceId === 'string' && payload.workspaceId.length > 0
+      ? payload.workspaceId
+      : resolveActiveHarnessWorkspaceId()
+    const body: Record<string, unknown> = {
+      ...payload,
+      ...(workspaceId !== undefined ? { workspaceId } : {}),
+    }
     mutationLocked = true
     set({ busy: true, actionError: undefined })
     try {
-      const data = await submitGrindMutationOnce(client, '/diagnostic-tutor/study/room', payload, undefined, signal)
-      const topicId = typeof data === 'object' && data !== null && 'id' in data && typeof (data as { id?: unknown }).id === 'string'
-        ? (data as { id: string }).id
-        : typeof data === 'object' && data !== null && 'topicId' in data && typeof (data as { topicId?: unknown }).topicId === 'string'
-          ? (data as { topicId: string }).topicId
-          : undefined
+      const data = await submitGrindMutationOnce(client, '/diagnostic-tutor/study/room', body, undefined, signal)
+      const rec = typeof data === 'object' && data !== null ? (data as Record<string, unknown>) : undefined
+      const topicId = typeof rec?.sessionId === 'string'
+        ? rec.sessionId
+        : typeof rec?.id === 'string'
+          ? rec.id
+          : typeof rec?.topicId === 'string'
+            ? rec.topicId
+            : undefined
       set({ busy: false })
       await get().refreshOverview(true, signal)
       if (topicId !== undefined) {
@@ -434,17 +511,20 @@ export const useGrindStore = create<GrindStoreState>((set, get) => ({
     }
   },
 
-  async performTopicAction(action, payload, signal) {
+  async performTopicAction(action, sessionId, extra, signal) {
     if (mutationLocked) return false
     const { value: client, error } = getClient()
     if (!client) {
       set({ actionError: error })
       return false
     }
+    const body: Record<string, unknown> = action === 'remove' || action === 'restore'
+      ? { sessionId }
+      : { sessionId, ...(extra ?? {}) }
     mutationLocked = true
     set({ busy: true, actionError: undefined })
     try {
-      await submitGrindMutationOnce(client, `/diagnostic-tutor/study/${action}`, payload, undefined, signal)
+      await submitGrindMutationOnce(client, `/diagnostic-tutor/study/${action}`, body, undefined, signal)
       set({ busy: false })
       await get().refreshOverview(true, signal)
       return true
@@ -485,24 +565,24 @@ export const useGrindStore = create<GrindStoreState>((set, get) => ({
       set({ actionError: error })
       return false
     }
-    const topicId = get().selectedItemId
-    const body = topicId && topicId !== GRIND_RECALL_ITEM_ID
-      ? { topic: topicId, ...(payload ?? {}) }
+    const sessionId = get().selectedItemId
+    const body = sessionId && sessionId !== GRIND_RECALL_ITEM_ID
+      ? { sessionId, ...(payload ?? {}) }
       : (payload ?? {})
     mutationLocked = true
     set({ busy: true, actionError: undefined })
     try {
       const response = await submitGrindMutationOnce(client, `/diagnostic-tutor/course/${subpath}`, body, undefined, signal)
-      if (topicId && topicId !== GRIND_RECALL_ITEM_ID && typeof response === 'object' && response !== null) {
-        const parsed = parseGrindCourseState(response, topicId)
+      if (sessionId && sessionId !== GRIND_RECALL_ITEM_ID && typeof response === 'object' && response !== null) {
+        const parsed = parseGrindCourseState(response, sessionId)
         set(state => ({
           courseState: parsed.stage !== 'unknown' ? parsed : state.courseState,
           pendingCount: recomputePendingCount({ ...state, courseState: parsed.stage !== 'unknown' ? parsed : state.courseState }),
         }))
       }
       set({ busy: false })
-      if (topicId && topicId !== GRIND_RECALL_ITEM_ID) {
-        await get().loadTopic(topicId, signal)
+      if (sessionId && sessionId !== GRIND_RECALL_ITEM_ID) {
+        await get().loadTopic(sessionId, signal)
       }
       return true
     } catch (cause) {
@@ -520,17 +600,17 @@ export const useGrindStore = create<GrindStoreState>((set, get) => ({
       set({ actionError: error })
       return false
     }
-    const topicId = get().selectedItemId
-    const body = topicId && topicId !== GRIND_RECALL_ITEM_ID
-      ? { topic: topicId, ...(payload ?? {}) }
+    const sessionId = get().selectedItemId
+    const body = sessionId && sessionId !== GRIND_RECALL_ITEM_ID
+      ? { sessionId, ...(payload ?? {}) }
       : (payload ?? {})
     mutationLocked = true
     set({ busy: true, actionError: undefined })
     try {
       await submitGrindMutationOnce(client, `/diagnostic-tutor/api/${subpath}`, body, undefined, signal)
       set({ busy: false })
-      if (topicId && topicId !== GRIND_RECALL_ITEM_ID) {
-        await get().loadTopic(topicId, signal)
+      if (sessionId && sessionId !== GRIND_RECALL_ITEM_ID) {
+        await get().loadTopic(sessionId, signal)
       }
       return true
     } catch (cause) {
@@ -548,16 +628,16 @@ export const useGrindStore = create<GrindStoreState>((set, get) => ({
       set({ actionError: error })
       return false
     }
-    const topicId = get().selectedItemId
-    const body = topicId && topicId !== GRIND_RECALL_ITEM_ID
-      ? { topic: topicId, ...(payload ?? {}) }
+    const sessionId = get().selectedItemId
+    const body = sessionId && sessionId !== GRIND_RECALL_ITEM_ID
+      ? { sessionId, ...(payload ?? {}) }
       : (payload ?? {})
     mutationLocked = true
     set({ busy: true, actionError: undefined })
     try {
       await submitGrindMutationOnce(client, `/diagnostic-tutor/lecture/${subpath}`, body, undefined, signal)
       set({ busy: false })
-      await get().loadLecture(topicId, signal)
+      await get().loadLecture(sessionId, signal)
       return true
     } catch (cause) {
       set({ busy: false, actionError: cause instanceof Error ? cause.message : strings.common.unavailable })
@@ -567,7 +647,7 @@ export const useGrindStore = create<GrindStoreState>((set, get) => ({
     }
   },
 
-  async updateModelSettings(payload, signal) {
+  async updateModelSettings(own, signal) {
     if (mutationLocked) return false
     const { value: client, error } = getClient()
     if (!client) {
@@ -577,7 +657,13 @@ export const useGrindStore = create<GrindStoreState>((set, get) => ({
     mutationLocked = true
     set({ busy: true, actionError: undefined })
     try {
-      await submitGrindMutationOnce(client, '/diagnostic-tutor/study/model', payload, undefined, signal)
+      await submitGrindMutationOnce(
+        client,
+        '/diagnostic-tutor/study/model',
+        buildGrindStudyModelPayload(own),
+        undefined,
+        signal,
+      )
       set({ busy: false })
       await get().loadSettings(signal)
       return true
@@ -607,6 +693,213 @@ export const useGrindStore = create<GrindStoreState>((set, get) => ({
       return false
     } finally {
       mutationLocked = false
+    }
+  },
+
+  async openCourseSession(sessionId, onSwitchToAgent, signal) {
+    const app = useAppStore.getState()
+    const expectedHostId = app.selectedDevice?.deviceId
+    if (app.connection.phase !== 'connected' || expectedHostId === undefined) {
+      set({ actionError: strings.grind.courseSessionHostMismatch })
+      return false
+    }
+    const { value: client, error } = getClient()
+    if (!client) {
+      set({ actionError: error })
+      return false
+    }
+    const generation = getConnectionGeneration()
+    set({ busy: true, actionError: undefined })
+    try {
+      const result = await verifyGrindCourseSessionJump({
+        sessionId,
+        expectedHostId,
+        getCurrentHostId: () => {
+          const cur = useAppStore.getState()
+          if (cur.connection.phase !== 'connected' || getConnectionGeneration() !== generation) return undefined
+          return cur.selectedDevice?.deviceId
+        },
+        client,
+        listSessions: async () => await requireProxy().sessionList(),
+        archivedSessionIds: app.archivedSessionIds,
+        signal,
+      })
+      set({ busy: false })
+      if (!result.ok) {
+        const message = result.reason === 'host-changed'
+          ? strings.grind.courseSessionHostMismatch
+          : result.reason === 'topic-deleted' || result.reason === 'session-missing-or-archived'
+            ? strings.grind.courseSessionUnavailable
+            : strings.grind.courseSessionNotFound
+        if (result.reason !== 'aborted') {
+          set({ actionError: message })
+        }
+        return false
+      }
+      const existing = useAppStore.getState().sessions.find(s => s.sessionId === sessionId)
+      const targetSession: RemoteSession = existing ?? {
+        ...result.session,
+        backend: 'harness',
+      }
+      onSwitchToAgent()
+      await useAppStore.getState().openSession(targetSession)
+      return true
+    } catch (cause) {
+      set({
+        busy: false,
+        actionError: cause instanceof Error ? cause.message : strings.grind.courseSessionUnavailable,
+      })
+      return false
+    }
+  },
+
+  async uploadMaterial(params) {
+    if (mutationLocked || activeUploadController !== undefined) return false
+    const { value: client, error } = getClient()
+    if (!client) {
+      set({ actionError: error })
+      return false
+    }
+    const controller = new AbortController()
+    activeUploadController = controller
+    mutationLocked = true
+    set({
+      busy: true,
+      actionError: undefined,
+      uploadProgress: {
+        name: params.name,
+        sentChunks: 0,
+        totalChunks: Math.max(1, Math.ceil(params.bytes.byteLength / (768 * 1024))),
+        sentBytes: 0,
+        totalBytes: params.bytes.byteLength,
+      },
+    })
+    try {
+      await uploadGrindMaterialChunked({
+        client,
+        name: params.name,
+        bytes: params.bytes,
+        mime: params.mime,
+        target: params.target,
+        sessionId: params.sessionId,
+        signal: controller.signal,
+        onProgress: progress => set({ uploadProgress: progress }),
+      })
+      set({ busy: false, uploadProgress: undefined })
+      await get().refreshOverview(true)
+      return true
+    } catch (cause) {
+      const cancelled = controller.signal.aborted
+      set({
+        busy: false,
+        uploadProgress: undefined,
+        actionError: cancelled
+          ? strings.grind.uploadCancelled
+          : (cause instanceof Error ? cause.message : strings.grind.uploadFailed),
+      })
+      return false
+    } finally {
+      if (activeUploadController === controller) {
+        activeUploadController = undefined
+      }
+      mutationLocked = false
+    }
+  },
+
+  cancelUpload() {
+    if (activeUploadController !== undefined) {
+      activeUploadController.abort()
+      activeUploadController = undefined
+    }
+  },
+
+  async exportCourse(sessionId, signal) {
+    const { value: client, error } = getClient()
+    if (!client) {
+      set({ actionError: error })
+      return undefined
+    }
+    set({ busy: true, actionError: undefined })
+    try {
+      const res = await client.post('/diagnostic-tutor/course/share', { sessionId }, undefined, signal)
+      const payload = assertGrindOk(res, strings.grind.exportFailed)
+      const jsonText = typeof payload === 'string' ? payload : JSON.stringify(payload, null, 2)
+      const bytes = new TextEncoder().encode(jsonText)
+      set({ busy: false })
+      return {
+        name: `grind-course-${sessionId}.json`,
+        mime: 'application/json',
+        bytes,
+        size: bytes.byteLength,
+      }
+    } catch (cause) {
+      set({ busy: false, actionError: cause instanceof Error ? cause.message : strings.grind.exportFailed })
+      return undefined
+    }
+  },
+
+  async exportLessonHtml(key, cover, signal) {
+    const { value: client, error } = getClient()
+    if (!client) {
+      set({ actionError: error })
+      return undefined
+    }
+    set({ busy: true, actionError: undefined })
+    try {
+      const body: Record<string, unknown> = {
+        key,
+        ...(cover === undefined ? {} : { cover }),
+      }
+      const res = await client.post('/diagnostic-tutor/share/lesson', body, undefined, signal)
+      assertGrindOk(res, strings.grind.exportFailed)
+      const html = extractHtmlString(extractGrindPayload(res))
+      if (html === undefined) {
+        throw new Error(strings.grind.exportFailed)
+      }
+      const bytes = new TextEncoder().encode(html)
+      set({ busy: false })
+      return {
+        name: `grind-lesson-${key}.html`,
+        mime: 'text/html',
+        bytes,
+        size: bytes.byteLength,
+      }
+    } catch (cause) {
+      set({ busy: false, actionError: cause instanceof Error ? cause.message : strings.grind.exportFailed })
+      return undefined
+    }
+  },
+
+  async exportNotesHtml(key, look, points, signal) {
+    const { value: client, error } = getClient()
+    if (!client) {
+      set({ actionError: error })
+      return undefined
+    }
+    set({ busy: true, actionError: undefined })
+    try {
+      const body: Record<string, unknown> = {
+        key,
+        look,
+        ...(points === undefined ? {} : { points }),
+      }
+      const res = await client.post('/diagnostic-tutor/share/notes', body, undefined, signal)
+      assertGrindOk(res, strings.grind.exportFailed)
+      const html = extractHtmlString(extractGrindPayload(res))
+      if (html === undefined) {
+        throw new Error(strings.grind.exportFailed)
+      }
+      const bytes = new TextEncoder().encode(html)
+      set({ busy: false })
+      return {
+        name: `grind-notes-${key}.html`,
+        mime: 'text/html',
+        bytes,
+        size: bytes.byteLength,
+      }
+    } catch (cause) {
+      set({ busy: false, actionError: cause instanceof Error ? cause.message : strings.grind.exportFailed })
+      return undefined
     }
   },
 

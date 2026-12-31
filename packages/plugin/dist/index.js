@@ -137905,6 +137905,7 @@ var RpcRouter = class {
     this.deps.sessionTransfer?.close();
     this.deps.modelShare?.closeAll();
     this.deps.pluginStream?.closeAll();
+    this.deps.grindRoute?.closeAll();
     await Promise.all([
       this.deps.harnessRemote?.closeAll(),
       this.deps.codex?.closeAll(),
@@ -146904,7 +146905,7 @@ var HostPluginRuntime = class {
           (frame) => send(createEvent("plugin.stream.frame", frame)),
           () => !!context.peerIdentityKey && this.identities.isTrusted(context.peerDeviceId, context.peerIdentityKey)
         ) : void 0,
-        this.grindBridgeFactory?.(() => this.grindEnabled),
+        this.grindBridgeFactory?.(() => this.grindEnabled, context.connectionId),
         this.pluginAccessProvider === void 0 ? void 0 : () => this.pluginAccessProvider(() => this.grindEnabled)
       );
     }, this.logger);
@@ -148149,11 +148150,267 @@ async function resolveHostPluginAccess(options) {
   };
 }
 
+// packages/plugin/src/grind-upload.ts
+var MAX_GRIND_UPLOAD_CHUNK_BYTES = 768 * 1024;
+var MAX_GRIND_UPLOAD_TOTAL_BYTES = 32 * 1024 * 1024;
+var GRIND_UPLOAD_IDLE_TIMEOUT_MS = 6e4;
+var MAX_CHUNK_BASE64_LENGTH = Math.ceil(MAX_GRIND_UPLOAD_CHUNK_BYTES * 4 / 3) + 4;
+var MAX_UPLOAD_CHUNKS = 1024;
+var UPLOAD_ID_RE = /^[A-Za-z0-9._-]{1,128}$/u;
+var STRICT_BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
+var GRIND_UPLOAD_TARGETS = ["book/add", "book/photos"];
+function isValidGrindMaterialFileName(name2) {
+  if (name2.length === 0 || name2.length > 256) return false;
+  if (/[\u0000-\u001f\u007f/\\]/.test(name2)) return false;
+  if (name2 === "." || name2 === ".." || name2.includes("..")) return false;
+  return true;
+}
+var grindBookChunkSchema = external_exports.object({
+  uploadId: external_exports.string().regex(UPLOAD_ID_RE),
+  target: external_exports.enum(GRIND_UPLOAD_TARGETS).optional(),
+  name: external_exports.string().trim().min(1).max(256).refine(isValidGrindMaterialFileName, {
+    message: "Invalid upload file name."
+  }),
+  mime: external_exports.string().trim().min(1).max(128).optional(),
+  totalBytes: external_exports.number().int().min(1).max(MAX_GRIND_UPLOAD_TOTAL_BYTES),
+  totalChunks: external_exports.number().int().min(1).max(MAX_UPLOAD_CHUNKS),
+  index: external_exports.number().int().min(0).max(MAX_UPLOAD_CHUNKS - 1),
+  data: external_exports.string().min(1).max(MAX_CHUNK_BASE64_LENGTH),
+  sessionId: external_exports.string().trim().min(1).max(256).optional()
+}).strict().refine(
+  (chunk) => chunk.index < chunk.totalChunks,
+  { message: "Chunk index must be less than totalChunks." }
+);
+function decodeStrictBase64Chunk(encoded) {
+  if (encoded.length % 4 !== 0 || !STRICT_BASE64_RE.test(encoded)) {
+    throw new RpcError("INVALID_MESSAGE", "The Grind upload chunk data is not valid base64.");
+  }
+  const decoded = Buffer.from(encoded, "base64");
+  if (decoded.byteLength === 0 || decoded.byteLength > MAX_GRIND_UPLOAD_CHUNK_BYTES) {
+    throw new RpcError("INVALID_MESSAGE", "The Grind upload chunk exceeds the 768 KiB decoded limit.");
+  }
+  return decoded;
+}
+function serializedBytes2(value) {
+  return new TextEncoder().encode(JSON.stringify(value)).byteLength;
+}
+var GrindUpload = class {
+  constructor(options) {
+    this.options = options;
+    this.idleTimeoutMs = options.idleTimeoutMs ?? GRIND_UPLOAD_IDLE_TIMEOUT_MS;
+  }
+  active;
+  connectionController = new AbortController();
+  idleTimeoutMs;
+  hasActiveUpload() {
+    return this.active !== void 0;
+  }
+  assertAuthorized(targetPath, signal) {
+    signal.throwIfAborted();
+    if (!this.options.isGrindEnabled()) {
+      throw new RpcError("PERMISSION_DENIED", "Remote access to Grind is disabled on this Host.");
+    }
+    if (!this.options.verifyPrefixOwnership(targetPath)) {
+      throw new RpcError("PERMISSION_DENIED", "The Grind route is not owned by dsh-grind on this Host.");
+    }
+  }
+  clearActiveUpload(reason, abortForward = true) {
+    const current = this.active;
+    if (current === void 0) return;
+    this.active = void 0;
+    if (current.idleTimer !== void 0) {
+      clearTimeout(current.idleTimer);
+      current.idleTimer = void 0;
+    }
+    for (const cleanup of current.cleanupListeners.splice(0)) {
+      cleanup();
+    }
+    current.chunks.fill(void 0);
+    current.chunks.length = 0;
+    if (abortForward && !current.forwardController.signal.aborted) {
+      current.forwardController.abort(reason ? new Error(reason) : void 0);
+    }
+  }
+  scheduleIdleTimer(upload) {
+    if (upload.idleTimer !== void 0) {
+      clearTimeout(upload.idleTimer);
+    }
+    const timer2 = setTimeout(() => {
+      if (this.active === upload) {
+        this.options.logger?.debug("grind upload idle timeout cleared");
+        this.clearActiveUpload("Grind upload idle timeout.");
+      }
+    }, this.idleTimeoutMs);
+    timer2.unref?.();
+    upload.idleTimer = timer2;
+  }
+  closeAll() {
+    if (!this.connectionController.signal.aborted) {
+      this.connectionController.abort(new Error("Grind upload connection closed."));
+    }
+    this.clearActiveUpload("Grind upload connection closed.");
+  }
+  async handleChunk(callerOwner, rawBody, callerSignal) {
+    if (callerOwner !== this.options.owner) {
+      throw new RpcError("PERMISSION_DENIED", "Grind upload owner does not match the active connection.");
+    }
+    const signal = callerSignal === void 0 ? this.connectionController.signal : AbortSignal.any([this.connectionController.signal, callerSignal]);
+    if (signal.aborted) {
+      this.clearActiveUpload("Grind upload aborted.");
+      throw new RpcError("RPC_TIMEOUT", "The Grind upload was aborted.");
+    }
+    let parsed;
+    try {
+      parsed = grindBookChunkSchema.parse(rawBody);
+    } catch (error62) {
+      if (error62 instanceof external_exports.ZodError) {
+        throw new RpcError("INVALID_MESSAGE", "The Grind upload chunk payload is invalid.");
+      }
+      throw error62;
+    }
+    const target3 = parsed.target ?? "book/add";
+    const targetPath = `/diagnostic-tutor/${target3}`;
+    this.assertAuthorized(targetPath, signal);
+    const decoded = decodeStrictBase64Chunk(parsed.data);
+    const onAbort = () => {
+      this.clearActiveUpload("Grind upload signal aborted.");
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    try {
+      let current = this.active;
+      if (current === void 0) {
+        current = {
+          uploadId: parsed.uploadId,
+          target: target3,
+          name: parsed.name,
+          mime: parsed.mime,
+          sessionId: parsed.sessionId,
+          totalBytes: parsed.totalBytes,
+          totalChunks: parsed.totalChunks,
+          chunks: new Array(parsed.totalChunks),
+          receivedCount: 0,
+          receivedBytes: 0,
+          forwarding: false,
+          forwardController: new AbortController(),
+          cleanupListeners: []
+        };
+        this.active = current;
+      } else {
+        if (current.uploadId !== parsed.uploadId) {
+          throw new RpcError("RATE_LIMITED", "Another Grind material upload is already in progress.");
+        }
+        if (current.forwarding) {
+          throw new RpcError("RATE_LIMITED", "The active Grind upload is already finalizing.");
+        }
+        if (current.target !== target3 || current.name !== parsed.name || current.mime !== parsed.mime || current.sessionId !== parsed.sessionId || current.totalBytes !== parsed.totalBytes || current.totalChunks !== parsed.totalChunks) {
+          throw new RpcError("INVALID_MESSAGE", "Grind upload chunk metadata does not match the active upload.");
+        }
+      }
+      if (callerSignal !== void 0) {
+        const activeUpload = current;
+        const onCallerAbort = () => {
+          if (this.active === activeUpload) {
+            this.clearActiveUpload("Grind upload caller signal aborted.");
+          }
+        };
+        callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+        current.cleanupListeners.push(() => callerSignal.removeEventListener("abort", onCallerAbort));
+      }
+      if (current.chunks[parsed.index] !== void 0) {
+        throw new RpcError("INVALID_MESSAGE", "Duplicate Grind upload chunk index.");
+      }
+      if (current.receivedBytes + decoded.byteLength > current.totalBytes) {
+        this.clearActiveUpload("Grind upload exceeded declared totalBytes.");
+        throw new RpcError("INVALID_MESSAGE", "Grind upload bytes exceed the declared total size.");
+      }
+      current.chunks[parsed.index] = decoded;
+      current.receivedCount += 1;
+      current.receivedBytes += decoded.byteLength;
+      if (current.receivedCount < current.totalChunks) {
+        this.scheduleIdleTimer(current);
+        return {
+          status: 202,
+          json: {
+            ok: true,
+            uploadId: current.uploadId,
+            receivedChunks: current.receivedCount,
+            totalChunks: current.totalChunks,
+            receivedBytes: current.receivedBytes,
+            totalBytes: current.totalBytes
+          }
+        };
+      }
+      if (current.receivedBytes !== current.totalBytes) {
+        this.clearActiveUpload("Grind upload totalBytes mismatch.");
+        throw new RpcError("INVALID_MESSAGE", "Grind upload final byte count does not match totalBytes.");
+      }
+      current.forwarding = true;
+      if (current.idleTimer !== void 0) {
+        clearTimeout(current.idleTimer);
+        current.idleTimer = void 0;
+      }
+      const assembled = Buffer.concat(current.chunks, current.receivedBytes);
+      current.chunks.fill(void 0);
+      current.chunks.length = 0;
+      const forwardSignal = AbortSignal.any([signal, current.forwardController.signal]);
+      this.assertAuthorized(targetPath, forwardSignal);
+      const forwardBody = {
+        name: current.name,
+        size: assembled.byteLength,
+        data: assembled.toString("base64"),
+        ...current.mime === void 0 ? {} : { mime: current.mime },
+        ...current.sessionId === void 0 ? {} : { sessionId: current.sessionId }
+      };
+      let rawResponse;
+      try {
+        rawResponse = await this.options.dispatch({
+          method: "POST",
+          path: targetPath,
+          body: forwardBody,
+          maxResponseBytes: MAX_SECURE_MESSAGE_BYTES
+        }, forwardSignal);
+      } catch (error62) {
+        if (error62 instanceof RpcError) throw error62;
+        if (forwardSignal.aborted) {
+          throw new RpcError("RPC_TIMEOUT", "The Grind upload was aborted.");
+        }
+        throw new RpcError("INTERNAL_ERROR", "The local Grind upload forward failed.");
+      } finally {
+        if (this.active === current) {
+          this.clearActiveUpload(void 0, false);
+        }
+      }
+      this.assertAuthorized(targetPath, forwardSignal);
+      const text = new TextDecoder().decode(rawResponse.bodyBytes);
+      let parsedJson = null;
+      if (text !== "") {
+        try {
+          parsedJson = JSON.parse(text);
+        } catch {
+          parsedJson = text;
+        }
+      }
+      const output2 = {
+        status: rawResponse.status,
+        json: parsedJson,
+        ...rawResponse.contentType === void 0 ? {} : { contentType: rawResponse.contentType }
+      };
+      if (serializedBytes2(output2) > MAX_SECURE_MESSAGE_BYTES) {
+        throw new RpcError("RESPONSE_TOO_LARGE", "The Grind upload response exceeds the bounded remote limit.");
+      }
+      return output2;
+    } finally {
+      signal.removeEventListener("abort", onAbort);
+    }
+  }
+};
+
 // packages/plugin/src/grind-route-bridge.ts
 var GRIND_ROUTE_PREFIX = "/diagnostic-tutor";
 var MAX_GRIND_PICTURE_BYTES = 2 * 1024 * 1024;
 var MAX_GRIND_BOOK_PAGE_BASE64_BYTES = 3 * 1024 * 1024;
 var GRIND_ROUTE_TIMEOUT_MS = 3e4;
+var MAX_GRIND_VOICE_SPEAK_TEXT_LENGTH = 4e3;
 var GRIND_ALLOWED_GET_PATHS = /* @__PURE__ */ new Set([
   // 1. /diagnostic-tutor/study
   "/diagnostic-tutor/study/topics",
@@ -148196,7 +148453,6 @@ var GRIND_ALLOWED_POST_PATHS = /* @__PURE__ */ new Set([
   "/diagnostic-tutor/study/arrange",
   "/diagnostic-tutor/study/remove",
   "/diagnostic-tutor/study/restore",
-  "/diagnostic-tutor/study/erase",
   "/diagnostic-tutor/study/recall",
   "/diagnostic-tutor/study/model",
   // 2. /diagnostic-tutor/course
@@ -148235,6 +148491,10 @@ var GRIND_ALLOWED_POST_PATHS = /* @__PURE__ */ new Set([
   "/diagnostic-tutor/course/work/switch",
   "/diagnostic-tutor/course/ask",
   "/diagnostic-tutor/course/nudge",
+  "/diagnostic-tutor/course/share",
+  "/diagnostic-tutor/course/import",
+  "/diagnostic-tutor/course/import/level",
+  "/diagnostic-tutor/course/import/books",
   // 3. /diagnostic-tutor/lecture
   "/diagnostic-tutor/lecture/start",
   "/diagnostic-tutor/lecture/cursor",
@@ -148260,13 +148520,19 @@ var GRIND_ALLOWED_POST_PATHS = /* @__PURE__ */ new Set([
   "/diagnostic-tutor/picture/wiki",
   "/diagnostic-tutor/picture/web",
   // 6. /diagnostic-tutor/book
+  "/diagnostic-tutor/book/check",
+  "/diagnostic-tutor/book/chunk",
+  "/diagnostic-tutor/book/scan",
   "/diagnostic-tutor/book/progress",
   "/diagnostic-tutor/book/halt",
   "/diagnostic-tutor/book/forget",
-  // 7. /diagnostic-tutor/voice (optional speak)
+  // 7. /diagnostic-tutor/share (returns HTML string for native save dialog; never executed in WebView)
+  "/diagnostic-tutor/share/lesson",
+  "/diagnostic-tutor/share/notes",
+  // 8. /diagnostic-tutor/voice (strictly validated speak)
   "/diagnostic-tutor/voice/speak"
 ]);
-var PICTURE_ONE_ALLOWED_QUERY_KEYS = /* @__PURE__ */ new Set(["pick", "PICK", "topic", "w", "width", "size"]);
+var PICTURE_ONE_ALLOWED_QUERY_KEYS = /* @__PURE__ */ new Set(["pick", "PICK", "topic", "sessionId", "w", "width", "size"]);
 var FORBIDDEN_URL_PARAM_KEYS = /* @__PURE__ */ new Set([
   "url",
   "src",
@@ -148281,47 +148547,72 @@ var FORBIDDEN_URL_PARAM_KEYS = /* @__PURE__ */ new Set([
 ]);
 var SAFE_PICK_VALUE_PATTERN = /^[A-Za-z0-9._:\-(), /\u4e00-\u9fff]{1,256}$/u;
 var FORBIDDEN_URL_SCHEME_PREFIX = /^(?:https?|file|ftp|data|javascript|vbscript|blob|ws|wss):/iu;
-var VOICE_STATE_SENSITIVE_KEYS = /* @__PURE__ */ new Set([
-  "apikey",
-  "api_key",
-  "token",
-  "accesstoken",
-  "access_token",
-  "refreshtoken",
-  "refresh_token",
-  "secret",
-  "password",
-  "passwd",
-  "credential",
-  "credentials",
-  "authorization",
-  "headers",
-  "cookie",
-  "endpoint",
-  "baseurl",
-  "base_url",
-  "url",
-  "key",
-  "privatekey",
-  "private_key",
-  "gptsovits",
-  "community",
-  "openai",
-  "sapi",
-  "voices",
-  "localpath",
-  "local_path",
-  "binarypath",
-  "binary_path",
-  "modelpath",
-  "model_path",
-  "filepath",
-  "file_path",
-  "dir",
-  "directory",
-  "execpath",
-  "exec_path"
-]);
+var SAFE_VOICE_ID_PATTERN = /^[A-Za-z0-9._:@/-]{1,128}$/u;
+var SAFE_LOCALE_PATTERN = /^[A-Za-z0-9_-]{1,32}$/u;
+var sessionIdOnlyBodySchema = external_exports.object({
+  sessionId: external_exports.string().trim().min(1).max(256)
+}).strict();
+var studyModelOwnSchema = external_exports.object({
+  provider: external_exports.string().trim().min(1).max(128),
+  model: external_exports.string().trim().min(1).max(256),
+  reasoningEffort: external_exports.string().trim().min(1).max(64).nullable().optional(),
+  answerEffort: external_exports.string().trim().min(1).max(64).nullable().optional()
+}).strict();
+var studyModelBodySchema = external_exports.object({
+  own: studyModelOwnSchema.nullable()
+}).strict();
+var shareLessonBodySchema = external_exports.object({
+  key: external_exports.string().trim().min(1).max(256),
+  cover: external_exports.boolean().optional()
+}).strict();
+var shareNotesBodySchema = external_exports.object({
+  key: external_exports.string().trim().min(1).max(256),
+  look: external_exports.string().trim().min(1).max(64),
+  points: external_exports.array(external_exports.string().max(512)).max(200).optional()
+}).strict();
+var bookCheckBodySchema = external_exports.object({
+  name: external_exports.string().trim().min(1).max(256).refine(isValidGrindMaterialFileName, {
+    message: "Invalid material file name."
+  }),
+  size: external_exports.number().int().min(0).max(MAX_GRIND_UPLOAD_TOTAL_BYTES)
+}).strict();
+var bookScanBodySchema = external_exports.object({
+  id: external_exports.string().trim().min(1).max(256).optional(),
+  bookId: external_exports.string().trim().min(1).max(256).optional(),
+  sessionId: external_exports.string().trim().min(1).max(256).optional()
+}).strict();
+var courseImportBodySchema = external_exports.object({
+  course: external_exports.record(external_exports.string().min(1).max(128), external_exports.unknown()).optional(),
+  data: external_exports.record(external_exports.string().min(1).max(128), external_exports.unknown()).optional(),
+  json: external_exports.string().min(1).max(MAX_SECURE_MESSAGE_BYTES).optional(),
+  workspaceId: external_exports.string().trim().min(1).max(256).optional(),
+  sessionId: external_exports.string().trim().min(1).max(256).optional(),
+  title: external_exports.string().trim().min(1).max(256).optional()
+}).strict().refine(
+  (value) => value.course !== void 0 || value.data !== void 0 || value.json !== void 0,
+  { message: "Course import requires course, data, or json payload." }
+);
+var courseImportLevelBodySchema = external_exports.object({
+  sessionId: external_exports.string().trim().min(1).max(256),
+  level: external_exports.union([external_exports.string().trim().min(1).max(64), external_exports.number().int().min(0).max(100)])
+}).strict();
+var courseImportBooksBodySchema = external_exports.object({
+  sessionId: external_exports.string().trim().min(1).max(256),
+  books: external_exports.array(external_exports.union([
+    external_exports.string().trim().min(1).max(256),
+    external_exports.object({
+      id: external_exports.string().trim().min(1).max(256).optional(),
+      bookId: external_exports.string().trim().min(1).max(256).optional(),
+      name: external_exports.string().trim().min(1).max(256).optional()
+    }).strict()
+  ])).max(64)
+}).strict();
+var voiceSpeakBodySchema = external_exports.object({
+  text: external_exports.string().trim().min(1).max(MAX_GRIND_VOICE_SPEAK_TEXT_LENGTH),
+  voice: external_exports.string().regex(SAFE_VOICE_ID_PATTERN).optional(),
+  locale: external_exports.string().regex(SAFE_LOCALE_PATTERN).optional(),
+  priority: external_exports.union([external_exports.number().int().min(0).max(10), external_exports.enum(["low", "normal", "high"])]).optional()
+}).strict();
 function isPlainRecord6(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -148369,6 +148660,44 @@ function assertNoNestedRequestAliasShadowing(value, depth = 0) {
     assertNoNestedRequestAliasShadowing(child, depth + 1);
   }
 }
+function validateStrictPostBody(normalizedPath, body) {
+  const parseWith = (schema, label) => {
+    try {
+      return schema.parse(body ?? {});
+    } catch (error62) {
+      if (error62 instanceof external_exports.ZodError) {
+        throw new RpcError("INVALID_MESSAGE", `Invalid payload for ${label}.`);
+      }
+      throw error62;
+    }
+  };
+  switch (normalizedPath) {
+    case "/diagnostic-tutor/study/remove":
+    case "/diagnostic-tutor/study/restore":
+    case "/diagnostic-tutor/course/share":
+      return parseWith(sessionIdOnlyBodySchema, normalizedPath);
+    case "/diagnostic-tutor/study/model":
+      return parseWith(studyModelBodySchema, normalizedPath);
+    case "/diagnostic-tutor/share/lesson":
+      return parseWith(shareLessonBodySchema, normalizedPath);
+    case "/diagnostic-tutor/share/notes":
+      return parseWith(shareNotesBodySchema, normalizedPath);
+    case "/diagnostic-tutor/book/check":
+      return parseWith(bookCheckBodySchema, normalizedPath);
+    case "/diagnostic-tutor/book/scan":
+      return parseWith(bookScanBodySchema, normalizedPath);
+    case "/diagnostic-tutor/course/import":
+      return parseWith(courseImportBodySchema, normalizedPath);
+    case "/diagnostic-tutor/course/import/level":
+      return parseWith(courseImportLevelBodySchema, normalizedPath);
+    case "/diagnostic-tutor/course/import/books":
+      return parseWith(courseImportBooksBodySchema, normalizedPath);
+    case "/diagnostic-tutor/voice/speak":
+      return parseWith(voiceSpeakBodySchema, normalizedPath);
+    default:
+      return body;
+  }
+}
 function validatePictureRouteParams(params, normalizedPath) {
   if (params.query !== void 0) {
     for (const [key, value] of Object.entries(params.query)) {
@@ -148410,23 +148739,82 @@ function validatePictureRouteParams(params, normalizedPath) {
     throw new RpcError("INVALID_MESSAGE", "The Grind picture PICK parameter is invalid.");
   }
 }
-function isSensitiveVoiceStateKey(key) {
-  const lower = key.toLowerCase();
-  if (VOICE_STATE_SENSITIVE_KEYS.has(lower)) return true;
-  return lower.includes("secret") || lower.includes("token") || lower.includes("apikey") || lower.includes("api_key") || lower.includes("endpoint") || lower.includes("password") || lower.includes("passwd") || lower.includes("credential") || lower.includes("localpath") || lower.includes("local_path");
+function readSafeLabel(value, maxLen = 128) {
+  if (typeof value !== "string") return void 0;
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.length > maxLen) return void 0;
+  if (FORBIDDEN_URL_SCHEME_PREFIX.test(trimmed) || trimmed.includes("://") || /^[A-Za-z]:[\\/]/.test(trimmed) || trimmed.startsWith("/") || trimmed.includes("\\")) {
+    return void 0;
+  }
+  return trimmed;
 }
-function sanitizeGrindVoiceState(value, depth = 0) {
-  if (depth > 16 || value === null || value === void 0 || typeof value !== "object") return value;
-  if (Array.isArray(value)) {
-    return value.map((item) => sanitizeGrindVoiceState(item, depth + 1));
+function sanitizeVoiceEntries(rawVoices) {
+  if (!Array.isArray(rawVoices)) return [];
+  const result = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const item of rawVoices) {
+    if (result.length >= 128) break;
+    if (typeof item === "string") {
+      const id8 = readSafeLabel(item);
+      if (id8 !== void 0 && !seen.has(id8)) {
+        seen.add(id8);
+        result.push({ id: id8, name: id8 });
+      }
+      continue;
+    }
+    if (!isPlainRecord6(item)) continue;
+    const id7 = readSafeLabel(item.id ?? item.voice ?? item.name);
+    if (id7 === void 0 || seen.has(id7)) continue;
+    const name2 = readSafeLabel(item.name ?? item.label) ?? id7;
+    seen.add(id7);
+    result.push({ id: id7, name: name2 });
   }
-  const source = value;
-  const cleaned = {};
-  for (const [key, entry2] of Object.entries(source)) {
-    if (isSensitiveVoiceStateKey(key)) continue;
-    cleaned[key] = sanitizeGrindVoiceState(entry2, depth + 1);
+  return result;
+}
+function sanitizeGrindVoiceState(value) {
+  if (!isPlainRecord6(value)) {
+    return { ok: false, ready: false };
   }
-  return cleaned;
+  const ok4 = typeof value.ok === "boolean" ? value.ok : true;
+  let deepseek;
+  if (isPlainRecord6(value.deepseek)) {
+    deepseek = { ready: value.deepseek.ready === true };
+  }
+  let openai;
+  if (Array.isArray(value.openai)) {
+    const providers = [];
+    const seenIds = /* @__PURE__ */ new Set();
+    for (const item of value.openai) {
+      if (providers.length >= 32) break;
+      if (!isPlainRecord6(item)) continue;
+      const id7 = readSafeLabel(item.id ?? item.name);
+      if (id7 === void 0 || seenIds.has(id7)) continue;
+      const name2 = readSafeLabel(item.name ?? item.label) ?? id7;
+      seenIds.add(id7);
+      providers.push({
+        id: id7,
+        name: name2,
+        voices: sanitizeVoiceEntries(item.voices)
+      });
+    }
+    openai = providers;
+  }
+  let gptsovits;
+  if (isPlainRecord6(value.gptsovits)) {
+    const version3 = readSafeLabel(value.gptsovits.version, 64);
+    gptsovits = {
+      ...version3 === void 0 ? {} : { version: version3 },
+      voices: sanitizeVoiceEntries(value.gptsovits.voices)
+    };
+  }
+  const inferredReady = value.ready === true || value.enabled === true || deepseek?.ready === true || openai !== void 0 && openai.some((p) => p.voices.length > 0) || gptsovits !== void 0 && gptsovits.voices.length > 0;
+  return {
+    ok: ok4,
+    ready: typeof value.ready === "boolean" ? value.ready : inferredReady,
+    ...deepseek === void 0 ? {} : { deepseek },
+    ...openai === void 0 ? {} : { openai },
+    ...gptsovits === void 0 ? {} : { gptsovits }
+  };
 }
 function assertBoundedBookPageBase64(value, depth = 0) {
   if (depth > 12 || value === null || value === void 0) return;
@@ -148446,16 +148834,35 @@ function assertBoundedBookPageBase64(value, depth = 0) {
     }
   }
 }
-function serializedBytes2(value) {
+function serializedBytes3(value) {
   return new TextEncoder().encode(JSON.stringify(value)).byteLength;
 }
 function routeGroupForLog(normalizedPath) {
   const parts = normalizedPath.split("/");
   return parts.length >= 3 ? `${parts[1]}/${parts[2]}` : "diagnostic-tutor";
 }
+var nextBridgeOwnerSeq = 0;
 var GrindRouteBridge = class {
   constructor(options) {
     this.options = options;
+    this.owner = options.owner ?? `grind-bridge-${++nextBridgeOwnerSeq}`;
+    this.upload = new GrindUpload({
+      owner: this.owner,
+      dispatch: options.dispatch,
+      isGrindEnabled: options.isGrindEnabled,
+      verifyPrefixOwnership: options.verifyPrefixOwnership,
+      idleTimeoutMs: options.uploadIdleTimeoutMs,
+      logger: options.logger
+    });
+  }
+  owner;
+  connectionController = new AbortController();
+  upload;
+  closeAll() {
+    if (!this.connectionController.signal.aborted) {
+      this.connectionController.abort(new Error("Grind bridge closed."));
+    }
+    this.upload.closeAll();
   }
   assertLiveAccess(normalizedPath, signal) {
     signal.throwIfAborted();
@@ -148476,7 +148883,7 @@ var GrindRouteBridge = class {
       }
       throw error62;
     }
-    if (serializedBytes2(params) > MAX_SECURE_MESSAGE_BYTES) {
+    if (serializedBytes3(params) > MAX_SECURE_MESSAGE_BYTES) {
       throw new RpcError("INVALID_MESSAGE", `The Grind route call exceeds the ${MAX_SECURE_MESSAGE_BYTES}-byte remote limit.`);
     }
     const normalizedPath = normalizeGrindRoutePath(params.path);
@@ -148490,7 +148897,13 @@ var GrindRouteBridge = class {
       validatePictureRouteParams(params, normalizedPath);
     }
     const timeoutSignal = AbortSignal.timeout(GRIND_ROUTE_TIMEOUT_MS);
-    const signal = callerSignal === void 0 ? timeoutSignal : AbortSignal.any([callerSignal, timeoutSignal]);
+    const signals = [this.connectionController.signal, timeoutSignal];
+    if (callerSignal !== void 0) signals.push(callerSignal);
+    const signal = AbortSignal.any(signals);
+    if (params.method === "POST" && normalizedPath === "/diagnostic-tutor/book/chunk") {
+      return await this.upload.handleChunk(this.owner, params.body, signal);
+    }
+    const validatedBody = params.method === "POST" ? validateStrictPostBody(normalizedPath, params.body) : params.body;
     this.assertLiveAccess(normalizedPath, signal);
     const maxResponseBytes = normalizedPath === "/diagnostic-tutor/picture/one" ? MAX_GRIND_PICTURE_BYTES : MAX_SECURE_MESSAGE_BYTES;
     const startedAt = performance.now();
@@ -148501,7 +148914,7 @@ var GrindRouteBridge = class {
         method: params.method,
         path: normalizedPath,
         ...params.query === void 0 ? {} : { query: params.query },
-        ...params.body === void 0 ? {} : { body: params.body },
+        ...validatedBody === void 0 ? {} : { body: validatedBody },
         maxResponseBytes
       }, signal);
     } catch (error62) {
@@ -148517,6 +148930,7 @@ var GrindRouteBridge = class {
     this.assertLiveAccess(normalizedPath, signal);
     const contentType2 = rawResponse.contentType;
     const isBinaryImage = contentType2 !== void 0 && /^image\//i.test(contentType2);
+    const isBinaryAudio = contentType2 !== void 0 && /^audio\//i.test(contentType2);
     let output2;
     if (isBinaryImage) {
       if (normalizedPath === "/diagnostic-tutor/picture/one" && rawResponse.bodyBytes.byteLength > MAX_GRIND_PICTURE_BYTES) {
@@ -148529,6 +148943,13 @@ var GrindRouteBridge = class {
       output2 = {
         status: rawResponse.status,
         data: data2,
+        contentType: contentType2
+      };
+    } else if (isBinaryAudio && normalizedPath === "/diagnostic-tutor/voice/speak") {
+      const audio = Buffer.from(rawResponse.bodyBytes).toString("base64");
+      output2 = {
+        status: rawResponse.status,
+        json: { audio, mime: contentType2.split(";")[0]?.trim() || "audio/mpeg" },
         contentType: contentType2
       };
     } else {
@@ -148551,7 +148972,7 @@ var GrindRouteBridge = class {
         ...contentType2 === void 0 ? {} : { contentType: contentType2 }
       };
     }
-    if (serializedBytes2(output2) > MAX_SECURE_MESSAGE_BYTES) {
+    if (serializedBytes3(output2) > MAX_SECURE_MESSAGE_BYTES) {
       throw new RpcError("RESPONSE_TOO_LARGE", "The Grind route response exceeds the bounded remote limit.");
     }
     this.options.logger?.debug("grind route call ok", {
@@ -150193,7 +150614,7 @@ async function activate(ctx, readConfig, entryId, requireRemoteEvents = false, p
         },
         entryId,
         new RemoteRpcCatalog(ctx),
-        (isGrindEnabled) => {
+        (isGrindEnabled, owner) => {
           const verifyOwnership = (path) => webRouteObserver.verifyPrefixOwner(path, isGrindPrefixOwner);
           const grindDispatcher = createGrindHttpDispatcher({
             readWebServer: () => safeGetService3(ctx, "webServer") ?? safeGetService3(rootContext(ctx), "webServer"),
@@ -150214,6 +150635,7 @@ async function activate(ctx, readConfig, entryId, requireRemoteEvents = false, p
             dispatch: grindDispatcher,
             isGrindEnabled,
             verifyPrefixOwnership: verifyOwnership,
+            ...owner === void 0 ? {} : { owner },
             logger: logger2
           });
         },

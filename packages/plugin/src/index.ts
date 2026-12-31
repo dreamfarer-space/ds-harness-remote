@@ -546,7 +546,7 @@ async function activate(
         },
         entryId,
         new RemoteRpcCatalog(ctx),
-        isGrindEnabled => {
+        (isGrindEnabled, owner) => {
           const verifyOwnership = (path: string) => webRouteObserver.verifyPrefixOwner(path, isGrindPrefixOwner)
           const grindDispatcher = createGrindHttpDispatcher({
             readWebServer: () => (safeGetService(ctx, 'webServer') ?? safeGetService(rootContext(ctx), 'webServer')) as ObservableWebServerLike | undefined,
@@ -567,6 +567,7 @@ async function activate(
             dispatch: grindDispatcher,
             isGrindEnabled,
             verifyPrefixOwnership: verifyOwnership,
+            ...(owner === undefined ? {} : { owner }),
             logger,
           })
         },

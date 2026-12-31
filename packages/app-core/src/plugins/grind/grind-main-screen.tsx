@@ -17,12 +17,15 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Compass,
+  Download,
   Eye,
   FileText,
   HelpCircle,
+  Image as ImageIcon,
   Layers,
   Lightbulb,
   Menu,
+  MessageSquare,
   Play,
   Puzzle,
   RefreshCw,
@@ -30,10 +33,16 @@ import {
   Settings,
   SkipForward,
   Sparkles,
+  Upload,
+  X,
 } from 'lucide-react-native'
+import * as DocumentPicker from 'expo-document-picker'
+import * as ImagePicker from 'expo-image-picker'
+import { File as LocalFile } from 'expo-file-system'
 import { strings } from '../../locales/i18n'
+import { saveBotDownloadedFile } from '../../services/bot-media'
 import { browseScope } from '../../services/browse-memory'
-import type { GrindCourseState } from '../../services/grind-catalog'
+import { GRIND_UPLOAD_MAX_BYTES, type GrindCourseState } from '../../services/grind-catalog'
 import { GRIND_RECALL_ITEM_ID, useGrindStore } from '../../state/grind-store'
 import { useAppStore } from '../../state/store'
 import {
@@ -95,6 +104,7 @@ export function GrindMainScreen({
   const loading = useGrindStore(state => state.loading)
   const topicLoading = useGrindStore(state => state.topicLoading)
   const busy = useGrindStore(state => state.busy)
+  const uploadProgress = useGrindStore(state => state.uploadProgress)
   const error = useGrindStore(state => state.error)
   const actionError = useGrindStore(state => state.actionError)
 
@@ -189,6 +199,93 @@ export function GrindMainScreen({
       setRecallAnswer('')
     }
   }, [recallAnswer])
+
+  const handleOpenCourseSession = useCallback(async () => {
+    if (effectiveItemId === undefined || effectiveItemId === GRIND_RECALL_ITEM_ID || busy) return
+    await useGrindStore.getState().openCourseSession(effectiveItemId, onBackToAgent)
+  }, [effectiveItemId, busy, onBackToAgent])
+
+  const handleUploadDocument = useCallback(async () => {
+    if (busy) return
+    try {
+      const picked = await DocumentPicker.getDocumentAsync({ copyToCacheDirectory: true, multiple: false })
+      if (picked.canceled || picked.assets.length === 0) return
+      const asset = picked.assets[0]
+      if (asset === undefined) return
+      if (asset.size !== undefined && asset.size > GRIND_UPLOAD_MAX_BYTES) {
+        useGrindStore.setState({ actionError: strings.grind.uploadTooLarge })
+        return
+      }
+      const bytes = await new LocalFile(asset.uri).bytes()
+      await useGrindStore.getState().uploadMaterial({
+        name: asset.name || 'material.pdf',
+        bytes,
+        mime: asset.mimeType ?? undefined,
+        target: 'book/add',
+        sessionId: effectiveItemId !== undefined && effectiveItemId !== GRIND_RECALL_ITEM_ID ? effectiveItemId : undefined,
+      })
+    } catch (cause) {
+      useGrindStore.setState({
+        actionError: cause instanceof Error ? cause.message : strings.grind.uploadFailed,
+      })
+    }
+  }, [busy, effectiveItemId])
+
+  const handleUploadPhoto = useCallback(async () => {
+    if (busy) return
+    try {
+      const picked = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: false,
+        quality: 0.9,
+      })
+      if (picked.canceled || picked.assets.length === 0) return
+      const asset = picked.assets[0]
+      if (asset === undefined) return
+      if (asset.fileSize !== undefined && asset.fileSize > GRIND_UPLOAD_MAX_BYTES) {
+        useGrindStore.setState({ actionError: strings.grind.uploadTooLarge })
+        return
+      }
+      const bytes = await new LocalFile(asset.uri).bytes()
+      await useGrindStore.getState().uploadMaterial({
+        name: asset.fileName ?? `photo-${Date.now()}.jpg`,
+        bytes,
+        mime: asset.mimeType ?? 'image/jpeg',
+        target: 'book/photos',
+        sessionId: effectiveItemId !== undefined && effectiveItemId !== GRIND_RECALL_ITEM_ID ? effectiveItemId : undefined,
+      })
+    } catch (cause) {
+      useGrindStore.setState({
+        actionError: cause instanceof Error ? cause.message : strings.grind.uploadFailed,
+      })
+    }
+  }, [busy, effectiveItemId])
+
+  const handleExportCourse = useCallback(async () => {
+    if (effectiveItemId === undefined || effectiveItemId === GRIND_RECALL_ITEM_ID || busy) return
+    const file = await useGrindStore.getState().exportCourse(effectiveItemId)
+    if (file !== undefined) {
+      await saveBotDownloadedFile(file)
+    }
+  }, [effectiveItemId, busy])
+
+  const handleExportLesson = useCallback(async () => {
+    if (effectiveItemId === undefined || effectiveItemId === GRIND_RECALL_ITEM_ID || busy) return
+    const key = courseState?.shareKey ?? effectiveItemId
+    const file = await useGrindStore.getState().exportLessonHtml(key, true)
+    if (file !== undefined) {
+      await saveBotDownloadedFile(file)
+    }
+  }, [effectiveItemId, courseState?.shareKey, busy])
+
+  const handleExportNotes = useCallback(async () => {
+    if (effectiveItemId === undefined || effectiveItemId === GRIND_RECALL_ITEM_ID || busy) return
+    const key = courseState?.shareKey ?? effectiveItemId
+    const file = await useGrindStore.getState().exportNotesHtml(key, 'clean')
+    if (file !== undefined) {
+      await saveBotDownloadedFile(file)
+    }
+  }, [effectiveItemId, courseState?.shareKey, busy])
 
   const selectedTopicSummary = useMemo(
     () => topics.find(item => item.id === effectiveItemId),
@@ -289,6 +386,15 @@ export function GrindMainScreen({
           onBack={!splitView ? onOpenDrawer : undefined}
           action={
             <View style={styles.topBarActions}>
+              {!isOverview && effectiveItemId !== undefined && (
+                <IconButton
+                  dense
+                  label={strings.grind.openCourseSession}
+                  icon={MessageSquare}
+                  disabled={busy}
+                  onPress={() => void handleOpenCourseSession()}
+                />
+              )}
               <RefreshAction refreshing={loading || topicLoading} onPress={() => void handleRefresh()} />
               {onOpenSettings !== undefined && (
                 <IconButton
@@ -320,6 +426,25 @@ export function GrindMainScreen({
             message={actionError ?? error ?? ''}
             onDismiss={() => useGrindStore.getState().clearErrors()}
           />
+        )}
+
+        {uploadProgress !== undefined && (
+          <View style={styles.uploadBanner}>
+            <View style={styles.uploadBannerCopy}>
+              <Text style={styles.uploadBannerTitle} numberOfLines={1}>
+                {strings.grind.uploadingMaterial(uploadProgress.name)}
+              </Text>
+              <Text style={styles.metaCaption}>
+                {strings.grind.uploadProgress(uploadProgress.sentChunks, uploadProgress.totalChunks)}
+              </Text>
+            </View>
+            <IconButton
+              dense
+              label={strings.common.cancel}
+              icon={X}
+              onPress={() => useGrindStore.getState().cancelUpload()}
+            />
+          </View>
         )}
 
         {isOverview ? (
@@ -454,6 +579,51 @@ export function GrindMainScreen({
           </View>
         ) : (
           <View style={styles.column}>
+            <View style={styles.rowWrap}>
+              <Button
+                label={strings.grind.openCourseSession}
+                icon={MessageSquare}
+                variant="secondary"
+                disabled={busy}
+                onPress={() => void handleOpenCourseSession()}
+              />
+              <Button
+                label={strings.grind.uploadMaterial}
+                icon={Upload}
+                variant="quiet"
+                disabled={busy}
+                onPress={() => void handleUploadDocument()}
+              />
+              <Button
+                label={strings.grind.uploadPhotos}
+                icon={ImageIcon}
+                variant="quiet"
+                disabled={busy}
+                onPress={() => void handleUploadPhoto()}
+              />
+              <Button
+                label={strings.grind.exportCourse}
+                icon={Download}
+                variant="quiet"
+                disabled={busy}
+                onPress={() => void handleExportCourse()}
+              />
+              <Button
+                label={strings.grind.exportLesson}
+                icon={Download}
+                variant="quiet"
+                disabled={busy}
+                onPress={() => void handleExportLesson()}
+              />
+              <Button
+                label={strings.grind.exportNotes}
+                icon={Download}
+                variant="quiet"
+                disabled={busy}
+                onPress={() => void handleExportNotes()}
+              />
+            </View>
+
             <View style={styles.tabBar}>
               {([
                 ['course', strings.grind.courseTab, BookOpen],
@@ -721,6 +891,20 @@ function createStyles(colors: ThemeColors) {
     },
     column: { gap: spacing.md, width: '100%', maxWidth: 760, alignSelf: 'center' },
     topBarActions: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+    uploadBanner: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      backgroundColor: colors.card,
+      borderRadius: radius.md,
+      borderWidth: colors.outlineWidth > 0 ? colors.outlineWidth : StyleSheet.hairlineWidth,
+      borderColor: colors.outlineWidth > 0 ? colors.outline : colors.border,
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.sm,
+      gap: spacing.sm,
+    },
+    uploadBannerCopy: { flex: 1, gap: 2 },
+    uploadBannerTitle: { ...type.caption, fontWeight: '600', color: colors.ink },
     unreadyCard: {
       width: '100%',
       maxWidth: 440,

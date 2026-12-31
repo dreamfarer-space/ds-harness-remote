@@ -173,7 +173,7 @@ export class HostPluginRuntime {
     readArchivedSessionIds?: ReadArchivedSessionIds,
     remoteSettingsEntryId?: string,
     private readonly rpcCatalog?: RemoteRpcCatalog,
-    private readonly grindBridgeFactory?: (isGrindEnabled: () => boolean) => GrindRouteBridge | undefined,
+    private readonly grindBridgeFactory?: (isGrindEnabled: () => boolean, owner?: string) => GrindRouteBridge | undefined,
     private readonly pluginAccessProvider?: (isGrindEnabled: () => boolean) => Promise<RemotePluginAccessSummary | undefined> | RemotePluginAccessSummary | undefined,
   ) {
     this.terminalEnabled = config.terminal.enabled
@@ -439,7 +439,7 @@ export class HostPluginRuntime {
         catalog && this.identity ? new PluginStreamPeer(catalog, () => this.remoteRpcAllowlist,
           this.identity.deviceId, context.peerDeviceId, frame => send(createEvent('plugin.stream.frame', frame)),
           () => !!context.peerIdentityKey && this.identities.isTrusted(context.peerDeviceId, context.peerIdentityKey)) : undefined,
-        this.grindBridgeFactory?.(() => this.grindEnabled),
+        this.grindBridgeFactory?.(() => this.grindEnabled, context.connectionId),
         this.pluginAccessProvider === undefined
           ? undefined
           : () => this.pluginAccessProvider!(() => this.grindEnabled),

@@ -2748,8 +2748,10 @@ A Host that exposes read-only Git change inspection advertises `workspace.git.re
 - **fail-closed 边界**：
   - Host 本地开关 `grind.enabled` 默认 `false`，仅可在本机设置页修改（经 `settings.development.set` 的 `grindEnabled`），远端无法打开。
   - 实时校验 Cordis `webServer` `kind: 'prefix'` 路由表中的真实 fiber 归属（`webPrefixOwners` 必须指向活跃的 `dsh-grind` / `dsh-diagnostic-tutor` / `diagnostic-tutor`），未注册、已销毁或被其他插件占用时返回 `PERMISSION_DENIED`。
-  - 仅放行经审计的 11 组 `/diagnostic-tutor/*` 白名单路由；拒绝 `POST /study/update`、`POST /course/notes/save`、`POST /book/import`、本地/社区/OpenAI/SAPI TTS 配置与合成、`POST /hear/text`、`POST /web/search|add`、`/obsidian/*` 与 `/share/*`，拒绝路径穿越与方法错配。
-  - `/diagnostic-tutor/picture/one` 线性时间校验 `PICK` 并禁止任意 URL 透传，响应硬上限 2 MiB（`RESPONSE_TOO_LARGE`）；`/diagnostic-tutor/book/page` 单页 base64 硬上限 3 MiB；`/diagnostic-tutor/voice/state` 递归脱敏敏感键（API Key、Token、Endpoint、本地路径、TTS 配置）。
+  - 仅放行经审计的 `/diagnostic-tutor/*` 白名单路由，包含课程/白板/复习主流程，以及严格校验参数的导出/导入（`course/share`、`course/import`、`course/import/level`、`course/import/books`、`share/lesson`、`share/notes`）、教材预检/扫描与纯内存分片上传（`book/check`、`book/scan`、`book/chunk`）与安全语音播报（`voice/speak`）。
+  - 明确移除并拒绝 `POST /study/erase`（`study/remove` 与 `study/restore` 仅接受 `{ sessionId }` 并拒绝 `permanent: true`）；`study/model` 仅接受 `{ own: { provider, model, reasoningEffort?, answerEffort? } | null }`，拒绝 `apiKey`、`baseUrl` 与未知键；继续拒绝 `POST /study/update`、`POST /course/notes/save`、`POST /book/add|photos|import`（上传仅经 `book/chunk` 由 Host 侧纯内存拼装后内部转发）、TTS 配置写接口、`POST /hear/text`、`POST /web/search|add`、`/obsidian/*`、路径穿越与方法错配。
+  - 纯内存有界分片上传（`POST /diagnostic-tutor/book/chunk`）：单分片解码上限 768 KiB、整文件上限 32 MiB、单认证连接最多 1 个活跃上传、60 秒空闲超时自动销毁、严禁落盘；绑定当前连接与调用级 `AbortSignal`，连接断开或取消时立即释放内存缓冲区并中止在途转发，且转发前后复检 `AbortSignal`、本地 `grindEnabled` 开关与路由归属。
+  - `/diagnostic-tutor/picture/one` 线性时间校验 `PICK`（允许 `sessionId`、`topic`、`PICK`、`pick` 查询键）并禁止任意 URL 透传，响应硬上限 2 MiB（`RESPONSE_TOO_LARGE`）；`/diagnostic-tutor/book/page` 单页 base64 硬上限 3 MiB；`/diagnostic-tutor/voice/state` 采用严格白名单清洗，仅透传 `{ ok, ready, deepseek?: { ready }, openai?: [{ id, name, voices: [{ id, name }] }], gptsovits?: { version?, voices: [{ id, name }] } }`，绝不暴露 API Key、Token、URL、本地目录或参考音频路径。
   - 仅经 `127.0.0.1` loopback + `browserCookie` 转发，每次 `await` 后复检 `AbortSignal`、本地开关与路由归属；`GET` 遇 401 最多刷新一次 cookie，`POST` 绝不重放。
-  - 客户端（`app-core` 与 HarmonyOS）消费 `pluginAccess` 决定插件就绪态，不主动探测未授权路由；Grind 客户端对所有 `POST` 变更保持单次提交（不自动重试），白板仅使用原生视图（Tier 1 原生渲染，Tier 2 交互仿真降级为只读概要与桌面提示卡，不引入 WebView）。
+  - 客户端（`app-core` 与 HarmonyOS）消费 `pluginAccess` 决定插件就绪态，不主动探测未授权路由；Grind 客户端统一使用 `sessionId`（新建主题自动附带当前活跃 Harness `workspaceId`），课堂跳转原生 Harness 会话前经 `GET /study/topic?sessionId=<id>`（确认未软删除）与 `proxy.sessionList()`（确认存在且未归档、同 Host 同连接代次）双重校验；对所有 `POST` 变更保持单次提交（不自动重试），白板仅使用原生视图（Tier 1 原生渲染，Tier 2 交互仿真降级为只读概要与桌面提示卡，不引入 WebView）。
 

@@ -13,7 +13,7 @@ export type GrindPictureMode = 'off' | 'wiki' | 'web'
 
 export type GrindWhiteboardTier = 'tier1' | 'tier2'
 
-export type GrindTopicAction = 'open' | 'arrange' | 'remove' | 'restore' | 'erase'
+export type GrindTopicAction = 'open' | 'arrange' | 'remove' | 'restore'
 
 export interface GrindTopicSummary {
   readonly id: string
@@ -88,6 +88,7 @@ export interface GrindCourseState {
   readonly canStartLecture: boolean
   readonly feedback?: string
   readonly rawStage?: string
+  readonly shareKey?: string
 }
 
 export interface GrindLectureNode {
@@ -155,6 +156,7 @@ export interface GrindModelSettings {
   readonly model: string
   readonly provider?: string
   readonly reasoningEffort?: string
+  readonly answerEffort?: string
   readonly choices: readonly GrindModelChoice[]
 }
 
@@ -167,6 +169,50 @@ export interface GrindReadonlyMediaState {
   readonly provider?: string
   readonly statusLabel?: string
 }
+
+export interface GrindVoiceEntry {
+  readonly id: string
+  readonly name: string
+}
+
+export interface GrindOpenAiVoiceProvider {
+  readonly id: string
+  readonly name: string
+  readonly voices: readonly GrindVoiceEntry[]
+}
+
+export interface GrindVoiceState {
+  readonly ok: boolean
+  readonly ready: boolean
+  readonly deepseek?: { readonly ready: boolean }
+  readonly openai?: readonly GrindOpenAiVoiceProvider[]
+  readonly gptsovits?: {
+    readonly version?: string
+    readonly voices: readonly GrindVoiceEntry[]
+  }
+}
+
+export interface GrindUploadProgress {
+  readonly name: string
+  readonly sentChunks: number
+  readonly totalChunks: number
+  readonly sentBytes: number
+  readonly totalBytes: number
+}
+
+export type GrindCourseSessionJumpFailureReason =
+  | 'topic-not-found'
+  | 'topic-deleted'
+  | 'session-missing-or-archived'
+  | 'host-changed'
+  | 'aborted'
+
+export type GrindCourseSessionJumpResult<TSession = { readonly sessionId: string }> =
+  | { readonly ok: true; readonly session: TSession }
+  | { readonly ok: false; readonly reason: GrindCourseSessionJumpFailureReason }
+
+export const GRIND_UPLOAD_CHUNK_BYTES = 768 * 1024
+export const GRIND_UPLOAD_MAX_BYTES = 32 * 1024 * 1024
 
 export interface GrindTransportLike {
   get(
@@ -334,7 +380,7 @@ export function parseGrindTopics(raw: unknown): {
 
   const pushTopic = (item: unknown, forceArchived: boolean) => {
     const rec = safeRecord(item)
-    const id = readString(rec, 'id', 'topicId', 'roomId', 'slug')
+    const id = readString(rec, 'sessionId', 'id', 'topicId', 'roomId', 'slug')
     if (id === undefined || seen.has(id)) return
     seen.add(id)
     const title = readString(rec, 'title', 'name', 'topic', 'goal') ?? id
@@ -343,7 +389,7 @@ export function parseGrindTopics(raw: unknown): {
     const progressLabel = readString(rec, 'progressLabel', 'stepLabel', 'summary')
     const dueCount = Math.max(0, Math.floor(readNumber(rec, 'dueCount', 'recallDue', 'due') ?? 0))
     const pendingQuizCount = Math.max(0, Math.floor(readNumber(rec, 'pendingQuizCount', 'pendingCount', 'quizDue') ?? 0))
-    const isArchived = forceArchived || readBool(rec, 'archived', 'removed') === true
+    const isArchived = forceArchived || readBool(rec, 'archived', 'removed') === true || rec.deletedAt !== undefined
     const entry: GrindTopicSummary = {
       id,
       title,
@@ -440,7 +486,7 @@ export function parseGrindCourseState(raw: unknown, fallbackTopicId: string): Gr
   const course = isPlainObject(root.course) ? safeRecord(root.course) : root
   const rawStage = readString(course, 'stage', 'phase', 'status', 'state') ?? readString(root, 'stage', 'phase')
   const stage = parseGrindCourseStage(rawStage)
-  const topicId = readString(course, 'topicId', 'id', 'roomId') ?? fallbackTopicId
+  const topicId = readString(course, 'sessionId', 'topicId', 'id', 'roomId') ?? fallbackTopicId
   const title = readString(course, 'title', 'topicTitle', 'name', 'topic') ?? topicId
 
   const gauge = safeRecord(course.gauge ?? root.gauge)
@@ -507,6 +553,7 @@ export function parseGrindCourseState(raw: unknown, fallbackTopicId: string): Gr
     canStartLecture: readBool(course, 'canStartLecture', 'hasLecture') ?? (stage === 'learning' || stage === 'finished'),
     feedback: readString(course, 'feedback', 'lastFeedback') ?? readString(quiz, 'feedback'),
     rawStage,
+    shareKey: readString(course, 'key', 'lessonKey', 'shareKey') ?? readString(lesson, 'key', 'id'),
   }
 }
 
@@ -694,7 +741,8 @@ export function parseGrindLabArt(raw: unknown): GrindLabArtSummary | undefined {
 }
 
 export function parseGrindModelSettings(modelRaw: unknown, choicesRaw: unknown): GrindModelSettings {
-  const m = safeRecord(modelRaw)
+  const mRoot = safeRecord(modelRaw)
+  const m = isPlainObject(mRoot.own) ? safeRecord(mRoot.own) : mRoot
   const cRoot = safeRecord(choicesRaw)
   const rawChoices = Array.isArray(choicesRaw)
     ? choicesRaw
@@ -719,8 +767,214 @@ export function parseGrindModelSettings(modelRaw: unknown, choicesRaw: unknown):
     model: readString(m, 'model', 'id', 'current', 'selected') ?? choices[0]?.id ?? '',
     provider: readString(m, 'provider'),
     reasoningEffort: readString(m, 'reasoningEffort', 'effort', 'reasoning', 'level'),
+    answerEffort: readString(m, 'answerEffort'),
     choices,
   }
+}
+
+export function buildGrindStudyModelPayload(own: {
+  readonly provider: string
+  readonly model: string
+  readonly reasoningEffort?: string | null
+  readonly answerEffort?: string | null
+} | null): { readonly own: Record<string, unknown> | null } {
+  if (own === null) return { own: null }
+  return {
+    own: {
+      provider: own.provider,
+      model: own.model,
+      ...(own.reasoningEffort !== undefined ? { reasoningEffort: own.reasoningEffort } : {}),
+      ...(own.answerEffort !== undefined ? { answerEffort: own.answerEffort } : {}),
+    },
+  }
+}
+
+function parseVoiceEntries(raw: unknown): GrindVoiceEntry[] {
+  if (!Array.isArray(raw)) return []
+  const out: GrindVoiceEntry[] = []
+  for (const item of raw) {
+    if (!isPlainObject(item)) continue
+    const rec = safeRecord(item)
+    const id = readString(rec, 'id')
+    if (id === undefined) continue
+    out.push({ id, name: readString(rec, 'name') ?? id })
+  }
+  return out
+}
+
+export function parseGrindVoiceState(raw: unknown): GrindVoiceState {
+  const rec = safeRecord(raw)
+  const ok = readBool(rec, 'ok') ?? true
+  const ready = readBool(rec, 'ready', 'enabled') === true
+
+  let deepseek: { readonly ready: boolean } | undefined
+  if (isPlainObject(rec.deepseek)) {
+    deepseek = { ready: readBool(safeRecord(rec.deepseek), 'ready') === true }
+  }
+
+  let openai: GrindOpenAiVoiceProvider[] | undefined
+  if (Array.isArray(rec.openai)) {
+    const providers: GrindOpenAiVoiceProvider[] = []
+    for (const item of rec.openai) {
+      if (!isPlainObject(item)) continue
+      const pRec = safeRecord(item)
+      const id = readString(pRec, 'id', 'name')
+      if (id === undefined) continue
+      providers.push({
+        id,
+        name: readString(pRec, 'name') ?? id,
+        voices: parseVoiceEntries(pRec.voices),
+      })
+    }
+    openai = providers
+  }
+
+  let gptsovits: { readonly version?: string; readonly voices: readonly GrindVoiceEntry[] } | undefined
+  if (isPlainObject(rec.gptsovits)) {
+    const gRec = safeRecord(rec.gptsovits)
+    gptsovits = {
+      version: readString(gRec, 'version'),
+      voices: parseVoiceEntries(gRec.voices),
+    }
+  }
+
+  return {
+    ok,
+    ready,
+    ...(deepseek === undefined ? {} : { deepseek }),
+    ...(openai === undefined ? {} : { openai }),
+    ...(gptsovits === undefined ? {} : { gptsovits }),
+  }
+}
+
+export async function verifyGrindCourseSessionJump<TSession extends { readonly sessionId: string; readonly archived?: boolean }>(params: {
+  readonly sessionId: string
+  readonly expectedHostId: string
+  readonly getCurrentHostId: () => string | undefined
+  readonly client: GrindTransportLike
+  readonly listSessions: () => Promise<readonly TSession[]>
+  readonly archivedSessionIds?: readonly string[]
+  readonly signal?: AbortSignal
+}): Promise<GrindCourseSessionJumpResult<TSession>> {
+  if (params.signal?.aborted) return { ok: false, reason: 'aborted' }
+  if (params.getCurrentHostId() !== params.expectedHostId) return { ok: false, reason: 'host-changed' }
+
+  const topicRes = await params.client.get(
+    '/diagnostic-tutor/study/topic',
+    { sessionId: params.sessionId },
+    params.signal,
+  )
+  if (params.signal?.aborted) return { ok: false, reason: 'aborted' }
+  if (params.getCurrentHostId() !== params.expectedHostId) return { ok: false, reason: 'host-changed' }
+  if (topicRes.status !== 200) return { ok: false, reason: 'topic-not-found' }
+
+  const payload = extractGrindPayload(topicRes)
+  const root = safeRecord(payload)
+  const topicRec = isPlainObject(root.topic) ? safeRecord(root.topic) : root
+  const returnedSessionId = readString(topicRec, 'sessionId', 'id')
+  if (returnedSessionId !== params.sessionId) return { ok: false, reason: 'topic-not-found' }
+  if (Object.hasOwn(topicRec, 'deletedAt') && topicRec.deletedAt !== undefined) {
+    return { ok: false, reason: 'topic-deleted' }
+  }
+
+  const sessions = await params.listSessions()
+  if (params.signal?.aborted) return { ok: false, reason: 'aborted' }
+  if (params.getCurrentHostId() !== params.expectedHostId) return { ok: false, reason: 'host-changed' }
+
+  const archivedSet = new Set(params.archivedSessionIds ?? [])
+  const matched = sessions.find(s => s.sessionId === params.sessionId)
+  if (matched === undefined || matched.archived === true || archivedSet.has(matched.sessionId)) {
+    return { ok: false, reason: 'session-missing-or-archived' }
+  }
+  return { ok: true, session: matched }
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+  let out = ''
+  const len = bytes.length
+  for (let i = 0; i < len; i += 3) {
+    const b0 = bytes[i] ?? 0
+    const b1 = bytes[i + 1] ?? 0
+    const b2 = bytes[i + 2] ?? 0
+    const triplet = (b0 << 16) | (b1 << 8) | b2
+    out += chars[(triplet >> 18) & 0x3f]
+    out += chars[(triplet >> 12) & 0x3f]
+    out += i + 1 < len ? chars[(triplet >> 6) & 0x3f] : '='
+    out += i + 2 < len ? chars[triplet & 0x3f] : '='
+  }
+  return out
+}
+
+export async function uploadGrindMaterialChunked(params: {
+  readonly client: GrindTransportLike
+  readonly name: string
+  readonly bytes: Uint8Array
+  readonly mime?: string
+  readonly target?: 'book/add' | 'book/photos'
+  readonly sessionId?: string
+  readonly uploadId?: string
+  readonly onProgress?: (progress: GrindUploadProgress) => void
+  readonly signal?: AbortSignal
+}): Promise<unknown> {
+  if (params.bytes.byteLength === 0) {
+    throw new Error('Selected file is empty.')
+  }
+  if (params.bytes.byteLength > GRIND_UPLOAD_MAX_BYTES) {
+    throw new Error('Selected file exceeds the 32 MiB upload limit.')
+  }
+  if (params.signal?.aborted) {
+    throw new Error('Upload cancelled.')
+  }
+
+  // 1. Pre-check file name and size on Host before sending chunks.
+  const checkRes = await params.client.post(
+    '/diagnostic-tutor/book/check',
+    { name: params.name, size: params.bytes.byteLength },
+    undefined,
+    params.signal,
+  )
+  assertGrindOk(checkRes, 'Material pre-check failed')
+
+  // 2. Upload in 768 KiB chunks.
+  const totalBytes = params.bytes.byteLength
+  const totalChunks = Math.ceil(totalBytes / GRIND_UPLOAD_CHUNK_BYTES)
+  const uploadId = params.uploadId ?? `grind-up-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+  let lastPayload: unknown
+
+  for (let index = 0; index < totalChunks; index += 1) {
+    if (params.signal?.aborted) {
+      throw new Error('Upload cancelled.')
+    }
+    const start = index * GRIND_UPLOAD_CHUNK_BYTES
+    const end = Math.min(totalBytes, start + GRIND_UPLOAD_CHUNK_BYTES)
+    const slice = params.bytes.subarray(start, end)
+    const chunkRes = await params.client.post(
+      '/diagnostic-tutor/book/chunk',
+      {
+        uploadId,
+        target: params.target ?? 'book/add',
+        name: params.name,
+        ...(params.mime === undefined ? {} : { mime: params.mime }),
+        totalBytes,
+        totalChunks,
+        index,
+        data: bytesToBase64(slice),
+        ...(params.sessionId === undefined ? {} : { sessionId: params.sessionId }),
+      },
+      undefined,
+      params.signal,
+    )
+    lastPayload = assertGrindOk(chunkRes, 'Material chunk upload failed')
+    params.onProgress?.({
+      name: params.name,
+      sentChunks: index + 1,
+      totalChunks,
+      sentBytes: end,
+      totalBytes,
+    })
+  }
+  return lastPayload
 }
 
 export function parseGrindPictureSettings(raw: unknown): GrindPictureSettings {
