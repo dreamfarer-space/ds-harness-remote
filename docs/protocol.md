@@ -2729,3 +2729,53 @@ A Host that exposes read-only Git change inspection advertises `workspace.git.re
 - **`workspace.git.diff`**: `{ sessionId, path?, scope?: 'all' | 'staged' | 'unstaged', contextLines?: 0..20, turnId?: string }` (default `scope: 'all'`, `contextLines: 3`). Validates `path` lexically (POSIX relative path without `..`, drive/ADS colons, backslashes, control chars, or leading `-`) and physically (non-symlink ancestor chain and non-symlink target inside the canonical root). Untracked non-ignored regular files are bounded-read directly without following symlinks and returned as standard Unified Diff text (or `isBinary: true`); ignored files return an empty diff. Responses are capped at 256 KiB (`WORKSPACE_GIT_MAX_DIFF_BYTES`) and 2,500 lines (`WORKSPACE_GIT_MAX_DIFF_LINES`) with `truncated: true` and `truncatedReason: 'max-bytes' | 'max-lines'`. When `turnId` is provided, computes the bounded unified diff for that turn without mutating `.git` or writing workspace temporary files.
 - **`workspace.git.turns`** (`workspace.git.turn.v1`): `{ sessionId }`. Returns `{ isGitRepo, branch?, headShortSha?, turns }` listing Host-captured per-turn change summaries (`turnId`, optional `nativeTurnId`, `turnIndex`, `startedAt`, `endedAt`, `outcome`, `files`, `totalFiles`, `truncated`, `totalAdditions`, `totalDeletions`), capped at 32 turns (`WORKSPACE_GIT_MAX_TURNS`).
 - **Execution & error boundaries**: Per-connection concurrency is bounded to 4 (`RATE_LIMITED`, `retryable: true`). Each RPC invocation shares a single 10 s call-level deadline (`RPC_TIMEOUT`, `retryable: true`) and active child processes are killed on peer disconnect (`WORKSPACE_GIT_CLOSED`). Errors use stable sanitized codes (`WORKSPACE_UNAVAILABLE`, `WORKSPACE_PATH_DENIED`, `WORKSPACE_GIT_UNAVAILABLE`, `WORKSPACE_GIT_UNSAFE_REPO`, `WORKSPACE_GIT_FAILED`, `WORKSPACE_GIT_CLOSED`, `RPC_TIMEOUT`, `RATE_LIMITED`) and never echo host paths or raw Git stderr.
+
+### Universal Third-Party Plugin Platform (`plugin.platform.v1`)
+
+支持通用第三方插件发现、声明式原生 UI 与受控桥接 RPC 的 Host 在已认证 Noise 加密通道内的 `harness.transport.describe` 中宣告能力 `plugin.platform.v1`，并可附带可选只读摘要字段 `pluginCatalog`。未宣告 `plugin.platform.v1` 且缺省 `pluginCatalog` 的旧版 Host 保持完全向后兼容：客户端仅展示既有内置能力，不主动发起 `plugin.platform.v1` RPC。
+
+#### 1. 发现与插件清单（`PluginCatalogSummary` / `PluginManifest`）
+
+- `harness.transport.describe` 可选只读字段 `pluginCatalog`：`{ version: 1, revision?, updatedAt?, plugins }`。
+- `plugins` 最多 32 项（`MAX_PLUGIN_CATALOG_ENTRIES = 32`），`pluginId` 在目录内必须唯一。
+- 每条 `PluginManifest` 严格校验（`.strict()`，拒绝未知字段与原型污染键 `__proto__` / `constructor` / `prototype`）：
+  - `pluginId`：严格 slug，匹配 `/^[a-z0-9][a-z0-9._-]{0,63}$/`。
+  - `displayName`（1..80 字符，非纯空白）、可选 `description`（≤240 字符）、`version`（匹配 `/^[a-zA-Z0-9][a-zA-Z0-9.+_-]{0,63}$/`）。
+  - `icon`（可选）：仅接受受控图标 token（`/^[a-z0-9][a-z0-9_-]{0,47}$/`），严禁外部 URL、`data:`、`javascript:` 或内联 SVG/脚本。
+  - `category`（可选）：`'productivity' | 'learning' | 'developer' | 'media' | 'automation' | 'communication' | 'utility' | 'other'`。
+  - `status`：`'ready' | 'disabled-on-host' | 'unavailable' | 'host-upgrade-required' | 'error'`。
+  - `uiMode`：`'declarative-native' | 'custom-native' | 'hybrid'`。
+  - `capabilities`：去重字符串数组（最多 16 项），标准能力如 `declarative-ui.v1`、`plugin.rpc.v1`、`plugin.events.v1`。
+  - `permissionsSummary`：只读权限/路由白名单摘要（`readOnly?`、`allowedMethods?`、`allowedPathPrefixes?`、`scopes?`、`notes?`），严禁包含任何密钥、token、cookie 或宿主机本地绝对路径。
+  - `badge`（可选：`{ count?: 0..9999, text?: 1..24, tone? }`）与 `entryScreen`（可选 slug）。
+
+#### 2. 声明式原生 UI Schema（`DeclarativeUiDocument`, version `1`）
+
+用于跨平台（PC、Android、iOS、HarmonyOS）原生渲染第三方插件界面，绝不承载任意 HTML、JavaScript 或可执行脚本：
+
+- **页面结构**：`version: 1`、`screenId`、`title`、`subtitle?`、`refreshable?`、`headerActions?`（≤4）、`nodes?`、`sections?`、`footerActions?`（≤4）。
+- **原语节点集合（`DeclarativeUiNode`）**：
+  - 展示类：`text`、`markdown`、`badge`、`metric`、`key-value`、`banner`（`info | warning | error | success`）、`progress`、`empty-state`、`divider`。
+  - 容器/集合类：`section`、`card`、`list`（含条目点击动作与副标题/角标）、`tabs`（≤8）。
+  - 交互/表单类：`action-button`（`variant: primary | secondary | danger`、可选 `confirm` 二次确认文案）、`form`（字段支持 `text`、`textarea`、`number`、`select`、`toggle` 及必填/长度/数值范围约束，最多 32 字段且字段名唯一）。
+  - 安全降级：`unknown`（`{ type: 'unknown', id?, originalType, fallbackText? }`）。客户端解析到未识别的合法 slug 节点类型时安全降级为 `unknown`，避免整页崩溃；已知节点类型非法时 fail-closed 拒绝。
+- **边界与安全约束**：单文档总节点数上限 `256`（`MAX_DECLARATIVE_UI_NODES`），最大嵌套深度 `6`（`MAX_DECLARATIVE_UI_DEPTH`）；拒绝原型污染键、控制字符以及 `<script` / `<iframe>` / `javascript:` / 内联事件属性等危险标记。
+
+#### 3. 生命周期与受控桥接 RPC（仅限已认证 Noise 通道）
+
+所有方法仅在已认证 Noise 加密隧道内执行，授权策略完全由 Host 本地 fail-closed 判定，远端不可提权：
+
+- **`plugin.catalog.list`**：入参 `{ includeUnavailable?: boolean }`，返回 `{ version: 1, revision, updatedAt, plugins }`。
+- **`plugin.ui.describe`**：入参 `{ pluginId, screenId?, params? }`，返回 `{ pluginId, document, updatedAt? }`。
+- **`plugin.ui.action`**：入参 `{ pluginId, screenId, actionId, payload?, idempotencyKey? }`，返回 `PluginUiActionResult` 联合体：
+  - `document`（整页替换，可选 `toast`）
+  - `patch`（局部更新，可选 `toast`）
+  - `navigate`（跳转子页面 `screenId` + `params?` + `replace?`）
+  - `toast`（短提示）
+  - `open-harness-session`（跳转到受校验的 Harness/CodeX/ACP 会话 `sessionId`）
+  - `noop`（无视图变更，可选 `toast`）
+- **`plugin.rpc.call`**：入参 `{ pluginId, method: 'GET' | 'POST' | 'PUT' | 'DELETE', path, query?, body? }`，返回 `{ status, data?, truncated? }`。
+  - `path` 必须为以 `/` 开头的规范相对路径（1..256 字符、1..12 段），严格拒绝 `..`、`.`、`//`、`\`、控制字符、协议前缀（`:`）、内嵌查询/片段（`?`/`#`）及编码穿越（`%2e`/`%2f`/`%5c`/`%00`）。
+  - `GET` 禁止携带 `body`；`body` 上限 `256 KiB`、`data` 上限 `1 MiB`、最大 JSON 深度 `12`，全程拒绝原型污染键。
+- **禁重放与防重入**：`plugin.ui.action` 以及 `POST`/`PUT`/`DELETE` 类型的 `plugin.rpc.call` 属于写操作，客户端必须实施单次提交防重入守卫，严禁在超时、断线或连接代次变更时静默重放。
+

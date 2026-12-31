@@ -73,6 +73,11 @@ import {
 export * from './attention.js'
 import { WORKSPACE_GIT_METHODS } from './workspace-git.js'
 import { MODEL_SHARE_METHODS } from './model-share.js'
+import {
+  PLUGIN_PLATFORM_METHODS,
+  pluginCatalogSummarySchema,
+  type PluginCatalogSummary,
+} from './plugin-platform.js'
 import { z } from 'zod'
 
 export const FAST_LAN_CAPABILITY = 'transport.lan.fast.v1'
@@ -283,6 +288,7 @@ export const rpcMethods = [
   ...attentionRpcMethods,
   ...WORKSPACE_GIT_METHODS,
   ...MODEL_SHARE_METHODS,
+  ...PLUGIN_PLATFORM_METHODS,
   'workspace.upload.lan.open',
   'workspace.upload.open',
   'workspace.upload.chunk',
@@ -1124,6 +1130,7 @@ export interface HarnessTransportDescription {
   workspaceTypes?: RemoteWorkspaceTypeDescription[]
   sameLinkIpv6Endpoints?: string[]
   sameLinkIpv6PairProbe?: true
+  pluginCatalog?: PluginCatalogSummary
 }
 
 export type CodexPermissionPreset = 'workspace-write' | 'danger-full-access'
@@ -1481,6 +1488,7 @@ export const harnessTransportDescriptionSchema = z.object({
   workspaceTypes: z.array(z.unknown()).max(MAX_WORKSPACE_TYPE_ENTRIES).pipe(
     z.array(remoteWorkspaceTypeDescriptionSchema),
   ).optional(),
+  pluginCatalog: pluginCatalogSummarySchema.optional(),
 })
 
 export function parseRemoteWorkspaceTypes(value: unknown): RemoteWorkspaceTypeDescription[] {
@@ -1957,6 +1965,8 @@ function cryptoRandomId(): string {
 export * from './dsh-web.js'
 export * from './workspace-git.js'
 export * from './model-share.js'
+export * from './plugin-declarative-ui.js'
+export * from './plugin-platform.js'
 export * from './base64.js'
 export * from './base64url.js'
 export * from './ice-servers.js'

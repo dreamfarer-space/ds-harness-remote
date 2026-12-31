@@ -65389,6 +65389,572 @@ var modelShareChunkResponseSchema = external_exports.object({
 }).strict();
 var modelShareCloseResponseSchema = external_exports.object({ closed: external_exports.boolean() }).strict();
 
+// packages/protocol/dist/plugin-declarative-ui.js
+var DECLARATIVE_UI_SCHEMA_VERSION = 1;
+var MAX_DECLARATIVE_UI_HEADER_ACTIONS = 4;
+var MAX_DECLARATIVE_UI_FOOTER_ACTIONS = 4;
+var MAX_DECLARATIVE_UI_LIST_ITEMS = 100;
+var MAX_DECLARATIVE_UI_FORM_FIELDS = 32;
+var MAX_DECLARATIVE_UI_SELECT_OPTIONS = 64;
+var MAX_DECLARATIVE_UI_KEY_VALUE_ITEMS = 32;
+var MAX_DECLARATIVE_UI_TEXT_LENGTH = 8192;
+var MAX_DECLARATIVE_UI_SHORT_TEXT_LENGTH = 256;
+var MAX_DECLARATIVE_UI_TITLE_LENGTH = 120;
+var MAX_DECLARATIVE_UI_SUBTITLE_LENGTH = 240;
+var MAX_DECLARATIVE_UI_PAYLOAD_BYTES = 64 * 1024;
+var MAX_DECLARATIVE_UI_PAYLOAD_DEPTH = 8;
+var MAX_DECLARATIVE_UI_PARAMS_ENTRIES = 32;
+var MAX_DECLARATIVE_UI_PARAM_KEY_LENGTH = 64;
+var MAX_DECLARATIVE_UI_PARAM_VALUE_LENGTH = 512;
+var PLUGIN_SLUG_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+var PLUGIN_ICON_TOKEN_PATTERN = /^[a-z0-9][a-z0-9_-]{0,47}$/;
+var PLUGIN_ACTION_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
+var PLUGIN_NODE_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
+var PLUGIN_IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
+var FORBIDDEN_OBJECT_KEYS = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype"]);
+var UNSAFE_MARKUP_SUBSTRINGS = [
+  "<script",
+  "</script",
+  "<iframe",
+  "<object",
+  "<embed",
+  "javascript:",
+  "vbscript:",
+  "data:text/html"
+];
+var CONTROL_CHAR_PATTERN = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/;
+var INLINE_HTML_EVENT_PATTERN = /<[a-z][^>]{0,200}\bon[a-z]{1,24}\s*=/i;
+var utf8Encoder = new TextEncoder();
+function utf8ByteLength(value) {
+  return utf8Encoder.encode(value).byteLength;
+}
+function hasPrototypePollutionKey(value, maxDepth = 16) {
+  const walk = (current, depth) => {
+    if (depth > maxDepth)
+      return true;
+    if (current === null || typeof current !== "object")
+      return false;
+    if (Array.isArray(current)) {
+      for (const item of current) {
+        if (walk(item, depth + 1))
+          return true;
+      }
+      return false;
+    }
+    const keys = Object.getOwnPropertyNames(current);
+    for (const key of keys) {
+      if (FORBIDDEN_OBJECT_KEYS.has(key))
+        return true;
+      const descriptor2 = Object.getOwnPropertyDescriptor(current, key);
+      if (descriptor2 && "value" in descriptor2 && walk(descriptor2.value, depth + 1)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  return walk(value, 0);
+}
+function isSafeUiText(value) {
+  if (CONTROL_CHAR_PATTERN.test(value))
+    return false;
+  const lower = value.toLowerCase();
+  for (const needle of UNSAFE_MARKUP_SUBSTRINGS) {
+    if (lower.includes(needle))
+      return false;
+  }
+  if (INLINE_HTML_EVENT_PATTERN.test(value))
+    return false;
+  return true;
+}
+function isSafeJsonValue(value, options = {}) {
+  const maxDepth = options.maxDepth ?? MAX_DECLARATIVE_UI_PAYLOAD_DEPTH;
+  const maxBytes2 = options.maxBytes ?? MAX_DECLARATIVE_UI_PAYLOAD_BYTES;
+  if (hasPrototypePollutionKey(value, maxDepth))
+    return false;
+  const checkTypes = (current, depth) => {
+    if (depth > maxDepth)
+      return false;
+    if (current === null || typeof current === "string" || typeof current === "boolean")
+      return true;
+    if (typeof current === "number")
+      return Number.isFinite(current);
+    if (Array.isArray(current)) {
+      for (const item of current) {
+        if (!checkTypes(item, depth + 1))
+          return false;
+      }
+      return true;
+    }
+    if (typeof current === "object") {
+      for (const key of Object.keys(current)) {
+        if (FORBIDDEN_OBJECT_KEYS.has(key))
+          return false;
+        if (!checkTypes(current[key], depth + 1))
+          return false;
+      }
+      return true;
+    }
+    return false;
+  };
+  if (!checkTypes(value, 0))
+    return false;
+  try {
+    const serialized = JSON.stringify(value);
+    if (serialized === void 0)
+      return false;
+    return utf8ByteLength(serialized) <= maxBytes2;
+  } catch {
+    return false;
+  }
+}
+var pluginSlugSchema = external_exports.string().regex(PLUGIN_SLUG_PATTERN);
+var pluginIconTokenSchema = external_exports.string().regex(PLUGIN_ICON_TOKEN_PATTERN);
+var pluginActionIdSchema = external_exports.string().regex(PLUGIN_ACTION_ID_PATTERN);
+var pluginNodeIdSchema = external_exports.string().regex(PLUGIN_NODE_ID_PATTERN);
+var pluginIdempotencyKeySchema = external_exports.string().regex(PLUGIN_IDEMPOTENCY_KEY_PATTERN);
+var safeTextSchema = (min, max) => external_exports.string().min(min).max(max).refine(isSafeUiText, "Text contains forbidden control characters or executable markup.");
+var safeTrimmedTextSchema = (min, max) => safeTextSchema(min, max).refine((value) => value.trim().length > 0, "Text must contain visible characters.");
+var declarativeUiTones = ["neutral", "info", "success", "warning", "danger"];
+var declarativeUiTextTones = ["default", "muted", "info", "success", "warning", "danger"];
+var declarativeUiBannerVariants = ["info", "warning", "error", "success"];
+var declarativeUiButtonVariants = ["primary", "secondary", "danger"];
+var declarativeUiParamValueSchema = external_exports.union([
+  safeTextSchema(0, MAX_DECLARATIVE_UI_PARAM_VALUE_LENGTH),
+  external_exports.number().finite(),
+  external_exports.boolean()
+]);
+var declarativeUiParamsSchema = external_exports.record(external_exports.string().min(1).max(MAX_DECLARATIVE_UI_PARAM_KEY_LENGTH).refine((key) => !FORBIDDEN_OBJECT_KEYS.has(key) && !CONTROL_CHAR_PATTERN.test(key), "Invalid parameter key."), declarativeUiParamValueSchema).refine((record15) => Object.keys(record15).length <= MAX_DECLARATIVE_UI_PARAMS_ENTRIES, `At most ${MAX_DECLARATIVE_UI_PARAMS_ENTRIES} params are allowed.`);
+var declarativeUiConfirmSchema = external_exports.object({
+  title: safeTrimmedTextSchema(1, MAX_DECLARATIVE_UI_TITLE_LENGTH),
+  message: safeTrimmedTextSchema(1, 512),
+  confirmLabel: safeTrimmedTextSchema(1, 48).optional(),
+  cancelLabel: safeTrimmedTextSchema(1, 48).optional()
+}).strict();
+var boundedPayloadObjectSchema = external_exports.record(external_exports.string(), external_exports.unknown()).refine((value) => isSafeJsonValue(value, {
+  maxDepth: MAX_DECLARATIVE_UI_PAYLOAD_DEPTH,
+  maxBytes: MAX_DECLARATIVE_UI_PAYLOAD_BYTES
+}), "Payload must be a bounded JSON object without prototype pollution keys.");
+var declarativeUiActionBindingSchema = external_exports.object({
+  actionId: pluginActionIdSchema,
+  label: safeTrimmedTextSchema(1, 64).optional(),
+  payload: boundedPayloadObjectSchema.optional(),
+  confirm: declarativeUiConfirmSchema.optional()
+}).strict();
+var declarativeUiInlineBadgeSchema = external_exports.object({
+  label: safeTrimmedTextSchema(1, 48),
+  tone: external_exports.enum(declarativeUiTones).optional()
+}).strict();
+var KNOWN_DECLARATIVE_UI_NODE_TYPES = [
+  "text",
+  "markdown",
+  "badge",
+  "metric",
+  "key-value",
+  "banner",
+  "progress",
+  "empty-state",
+  "divider",
+  "section",
+  "card",
+  "list",
+  "tabs",
+  "action-button",
+  "form",
+  "unknown"
+];
+var KNOWN_NODE_TYPE_SET = new Set(KNOWN_DECLARATIVE_UI_NODE_TYPES);
+var formFieldNameSchema = external_exports.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/);
+var declarativeUiFormTextFieldSchema = external_exports.object({
+  name: formFieldNameSchema,
+  type: external_exports.literal("text"),
+  label: safeTrimmedTextSchema(1, MAX_DECLARATIVE_UI_TITLE_LENGTH),
+  placeholder: safeTextSchema(0, MAX_DECLARATIVE_UI_SHORT_TEXT_LENGTH).optional(),
+  helpText: safeTextSchema(0, MAX_DECLARATIVE_UI_SHORT_TEXT_LENGTH).optional(),
+  defaultValue: safeTextSchema(0, 2048).optional(),
+  required: external_exports.boolean().optional(),
+  minLength: external_exports.number().int().min(0).max(2048).optional(),
+  maxLength: external_exports.number().int().min(1).max(2048).optional(),
+  disabled: external_exports.boolean().optional()
+}).strict().refine((field) => field.minLength === void 0 || field.maxLength === void 0 || field.minLength <= field.maxLength, "Field minLength must be less than or equal to maxLength.");
+var declarativeUiFormTextareaFieldSchema = external_exports.object({
+  name: formFieldNameSchema,
+  type: external_exports.literal("textarea"),
+  label: safeTrimmedTextSchema(1, MAX_DECLARATIVE_UI_TITLE_LENGTH),
+  placeholder: safeTextSchema(0, MAX_DECLARATIVE_UI_SHORT_TEXT_LENGTH).optional(),
+  helpText: safeTextSchema(0, MAX_DECLARATIVE_UI_SHORT_TEXT_LENGTH).optional(),
+  defaultValue: safeTextSchema(0, MAX_DECLARATIVE_UI_TEXT_LENGTH).optional(),
+  required: external_exports.boolean().optional(),
+  minLength: external_exports.number().int().min(0).max(MAX_DECLARATIVE_UI_TEXT_LENGTH).optional(),
+  maxLength: external_exports.number().int().min(1).max(MAX_DECLARATIVE_UI_TEXT_LENGTH).optional(),
+  rows: external_exports.number().int().min(1).max(12).optional(),
+  disabled: external_exports.boolean().optional()
+}).strict().refine((field) => field.minLength === void 0 || field.maxLength === void 0 || field.minLength <= field.maxLength, "Field minLength must be less than or equal to maxLength.");
+var declarativeUiFormNumberFieldSchema = external_exports.object({
+  name: formFieldNameSchema,
+  type: external_exports.literal("number"),
+  label: safeTrimmedTextSchema(1, MAX_DECLARATIVE_UI_TITLE_LENGTH),
+  placeholder: safeTextSchema(0, MAX_DECLARATIVE_UI_SHORT_TEXT_LENGTH).optional(),
+  helpText: safeTextSchema(0, MAX_DECLARATIVE_UI_SHORT_TEXT_LENGTH).optional(),
+  defaultValue: external_exports.number().finite().optional(),
+  required: external_exports.boolean().optional(),
+  min: external_exports.number().finite().optional(),
+  max: external_exports.number().finite().optional(),
+  step: external_exports.number().finite().positive().optional(),
+  disabled: external_exports.boolean().optional()
+}).strict().refine((field) => field.min === void 0 || field.max === void 0 || field.min <= field.max, "Field min must be less than or equal to max.");
+var declarativeUiFormSelectOptionSchema = external_exports.object({
+  value: safeTextSchema(0, 128),
+  label: safeTrimmedTextSchema(1, MAX_DECLARATIVE_UI_TITLE_LENGTH),
+  disabled: external_exports.boolean().optional()
+}).strict();
+var declarativeUiFormSelectFieldSchema = external_exports.object({
+  name: formFieldNameSchema,
+  type: external_exports.literal("select"),
+  label: safeTrimmedTextSchema(1, MAX_DECLARATIVE_UI_TITLE_LENGTH),
+  helpText: safeTextSchema(0, MAX_DECLARATIVE_UI_SHORT_TEXT_LENGTH).optional(),
+  defaultValue: safeTextSchema(0, 128).optional(),
+  required: external_exports.boolean().optional(),
+  options: external_exports.array(declarativeUiFormSelectOptionSchema).min(1).max(MAX_DECLARATIVE_UI_SELECT_OPTIONS),
+  disabled: external_exports.boolean().optional()
+}).strict();
+var declarativeUiFormToggleFieldSchema = external_exports.object({
+  name: formFieldNameSchema,
+  type: external_exports.literal("toggle"),
+  label: safeTrimmedTextSchema(1, MAX_DECLARATIVE_UI_TITLE_LENGTH),
+  helpText: safeTextSchema(0, MAX_DECLARATIVE_UI_SHORT_TEXT_LENGTH).optional(),
+  defaultValue: external_exports.boolean().optional(),
+  required: external_exports.boolean().optional(),
+  disabled: external_exports.boolean().optional()
+}).strict();
+var declarativeUiFormFieldSchema = external_exports.discriminatedUnion("type", [
+  declarativeUiFormTextFieldSchema,
+  declarativeUiFormTextareaFieldSchema,
+  declarativeUiFormNumberFieldSchema,
+  declarativeUiFormSelectFieldSchema,
+  declarativeUiFormToggleFieldSchema
+]);
+var declarativeUiTextNodeSchema = external_exports.object({
+  type: external_exports.literal("text"),
+  id: pluginNodeIdSchema.optional(),
+  content: safeTextSchema(0, 4096),
+  tone: external_exports.enum(declarativeUiTextTones).optional(),
+  size: external_exports.enum(["sm", "md", "lg"]).optional(),
+  weight: external_exports.enum(["regular", "medium", "semibold", "bold"]).optional()
+}).strict();
+var declarativeUiMarkdownNodeSchema = external_exports.object({
+  type: external_exports.literal("markdown"),
+  id: pluginNodeIdSchema.optional(),
+  content: safeTextSchema(0, MAX_DECLARATIVE_UI_TEXT_LENGTH)
+}).strict();
+var declarativeUiBadgeNodeSchema = external_exports.object({
+  type: external_exports.literal("badge"),
+  id: pluginNodeIdSchema.optional(),
+  label: safeTrimmedTextSchema(1, 48),
+  tone: external_exports.enum(declarativeUiTones).optional()
+}).strict();
+var declarativeUiMetricNodeSchema = external_exports.object({
+  type: external_exports.literal("metric"),
+  id: pluginNodeIdSchema.optional(),
+  label: safeTrimmedTextSchema(1, 80),
+  value: safeTrimmedTextSchema(1, 80),
+  delta: safeTextSchema(1, 48).optional(),
+  tone: external_exports.enum(declarativeUiTones).optional(),
+  hint: safeTextSchema(0, MAX_DECLARATIVE_UI_SHORT_TEXT_LENGTH).optional()
+}).strict();
+var declarativeUiKeyValueNodeSchema = external_exports.object({
+  type: external_exports.literal("key-value"),
+  id: pluginNodeIdSchema.optional(),
+  items: external_exports.array(external_exports.object({
+    key: safeTrimmedTextSchema(1, 80),
+    value: safeTextSchema(0, 512),
+    tone: external_exports.enum(declarativeUiTextTones).optional(),
+    monospace: external_exports.boolean().optional()
+  }).strict()).max(MAX_DECLARATIVE_UI_KEY_VALUE_ITEMS)
+}).strict();
+var declarativeUiBannerNodeSchema = external_exports.object({
+  type: external_exports.literal("banner"),
+  id: pluginNodeIdSchema.optional(),
+  variant: external_exports.enum(declarativeUiBannerVariants),
+  title: safeTrimmedTextSchema(1, MAX_DECLARATIVE_UI_TITLE_LENGTH).optional(),
+  message: safeTrimmedTextSchema(1, 1024),
+  action: declarativeUiActionBindingSchema.optional()
+}).strict();
+var declarativeUiProgressNodeSchema = external_exports.object({
+  type: external_exports.literal("progress"),
+  id: pluginNodeIdSchema.optional(),
+  label: safeTrimmedTextSchema(1, MAX_DECLARATIVE_UI_TITLE_LENGTH).optional(),
+  value: external_exports.number().finite().min(0),
+  max: external_exports.number().finite().positive().optional(),
+  indeterminate: external_exports.boolean().optional(),
+  hint: safeTextSchema(0, MAX_DECLARATIVE_UI_SHORT_TEXT_LENGTH).optional()
+}).strict().refine((node2) => node2.indeterminate === true || node2.value <= (node2.max ?? 100), "Progress value must not exceed max.");
+var declarativeUiEmptyStateNodeSchema = external_exports.object({
+  type: external_exports.literal("empty-state"),
+  id: pluginNodeIdSchema.optional(),
+  icon: pluginIconTokenSchema.optional(),
+  title: safeTrimmedTextSchema(1, MAX_DECLARATIVE_UI_TITLE_LENGTH),
+  description: safeTextSchema(0, 512).optional(),
+  action: declarativeUiActionBindingSchema.optional()
+}).strict();
+var declarativeUiDividerNodeSchema = external_exports.object({
+  type: external_exports.literal("divider"),
+  id: pluginNodeIdSchema.optional(),
+  label: safeTrimmedTextSchema(1, 64).optional()
+}).strict();
+var declarativeUiListItemSchema = external_exports.object({
+  id: pluginNodeIdSchema,
+  title: safeTrimmedTextSchema(1, MAX_DECLARATIVE_UI_TITLE_LENGTH),
+  subtitle: safeTextSchema(0, MAX_DECLARATIVE_UI_SUBTITLE_LENGTH).optional(),
+  icon: pluginIconTokenSchema.optional(),
+  badge: declarativeUiInlineBadgeSchema.optional(),
+  trailingText: safeTextSchema(0, 64).optional(),
+  disabled: external_exports.boolean().optional(),
+  action: declarativeUiActionBindingSchema.optional()
+}).strict();
+var declarativeUiListNodeSchema = external_exports.object({
+  type: external_exports.literal("list"),
+  id: pluginNodeIdSchema.optional(),
+  emptyText: safeTextSchema(0, MAX_DECLARATIVE_UI_SHORT_TEXT_LENGTH).optional(),
+  items: external_exports.array(declarativeUiListItemSchema).max(MAX_DECLARATIVE_UI_LIST_ITEMS)
+}).strict();
+var declarativeUiActionButtonNodeSchema = external_exports.object({
+  type: external_exports.literal("action-button"),
+  id: pluginNodeIdSchema.optional(),
+  label: safeTrimmedTextSchema(1, 64),
+  actionId: pluginActionIdSchema,
+  variant: external_exports.enum(declarativeUiButtonVariants).optional(),
+  icon: pluginIconTokenSchema.optional(),
+  disabled: external_exports.boolean().optional(),
+  confirm: declarativeUiConfirmSchema.optional(),
+  payload: boundedPayloadObjectSchema.optional()
+}).strict();
+var declarativeUiFormNodeSchema = external_exports.object({
+  type: external_exports.literal("form"),
+  id: pluginNodeIdSchema.optional(),
+  formId: pluginNodeIdSchema,
+  title: safeTrimmedTextSchema(1, MAX_DECLARATIVE_UI_TITLE_LENGTH).optional(),
+  description: safeTextSchema(0, 512).optional(),
+  submitActionId: pluginActionIdSchema,
+  submitLabel: safeTrimmedTextSchema(1, 64).optional(),
+  submitVariant: external_exports.enum(declarativeUiButtonVariants).optional(),
+  confirm: declarativeUiConfirmSchema.optional(),
+  fields: external_exports.array(declarativeUiFormFieldSchema).min(1).max(MAX_DECLARATIVE_UI_FORM_FIELDS).refine((fields) => new Set(fields.map((field) => field.name)).size === fields.length, "Form field names must be unique.")
+}).strict();
+var declarativeUiUnknownNodeSchema = external_exports.object({
+  type: external_exports.literal("unknown"),
+  id: pluginNodeIdSchema.optional(),
+  originalType: pluginSlugSchema,
+  fallbackText: safeTextSchema(0, MAX_DECLARATIVE_UI_SHORT_TEXT_LENGTH).optional()
+}).strict();
+var declarativeUiDocumentShellSchema = external_exports.object({
+  version: external_exports.literal(DECLARATIVE_UI_SCHEMA_VERSION),
+  screenId: pluginSlugSchema,
+  title: safeTrimmedTextSchema(1, MAX_DECLARATIVE_UI_TITLE_LENGTH),
+  subtitle: safeTextSchema(0, MAX_DECLARATIVE_UI_SUBTITLE_LENGTH).optional(),
+  refreshable: external_exports.boolean().optional(),
+  headerActions: external_exports.array(declarativeUiActionButtonNodeSchema).max(MAX_DECLARATIVE_UI_HEADER_ACTIONS).optional(),
+  nodes: external_exports.array(external_exports.unknown()).optional(),
+  sections: external_exports.array(external_exports.unknown()).optional(),
+  footerActions: external_exports.array(declarativeUiActionButtonNodeSchema).max(MAX_DECLARATIVE_UI_FOOTER_ACTIONS).optional()
+}).strict();
+var pluginUiToastSchema = external_exports.object({
+  message: safeTrimmedTextSchema(1, MAX_DECLARATIVE_UI_SHORT_TEXT_LENGTH),
+  tone: external_exports.enum(["info", "success", "warning", "error"]).optional(),
+  durationMs: external_exports.number().int().min(500).max(15e3).optional()
+}).strict();
+var pluginUiActionRequestSchema = external_exports.object({
+  pluginId: pluginSlugSchema,
+  screenId: pluginSlugSchema,
+  actionId: pluginActionIdSchema,
+  payload: boundedPayloadObjectSchema.optional(),
+  idempotencyKey: pluginIdempotencyKeySchema.optional()
+}).strict();
+var patchShellSchema = external_exports.object({
+  kind: external_exports.literal("patch"),
+  screenId: pluginSlugSchema,
+  title: safeTrimmedTextSchema(1, MAX_DECLARATIVE_UI_TITLE_LENGTH).optional(),
+  subtitle: safeTextSchema(0, MAX_DECLARATIVE_UI_SUBTITLE_LENGTH).optional(),
+  headerActions: external_exports.array(declarativeUiActionButtonNodeSchema).max(MAX_DECLARATIVE_UI_HEADER_ACTIONS).optional(),
+  nodes: external_exports.array(external_exports.unknown()).optional(),
+  sections: external_exports.array(external_exports.unknown()).optional(),
+  footerActions: external_exports.array(declarativeUiActionButtonNodeSchema).max(MAX_DECLARATIVE_UI_FOOTER_ACTIONS).optional(),
+  toast: pluginUiToastSchema.optional()
+}).strict();
+var navigateResultSchema = external_exports.object({
+  kind: external_exports.literal("navigate"),
+  screenId: pluginSlugSchema,
+  params: declarativeUiParamsSchema.optional(),
+  replace: external_exports.boolean().optional(),
+  toast: pluginUiToastSchema.optional()
+}).strict();
+var toastResultSchema = external_exports.object({
+  kind: external_exports.literal("toast"),
+  toast: pluginUiToastSchema
+}).strict();
+var openHarnessSessionResultSchema = external_exports.object({
+  kind: external_exports.literal("open-harness-session"),
+  sessionId: external_exports.string().min(1).max(256).refine((value) => !CONTROL_CHAR_PATTERN.test(value) && value.trim() === value),
+  workspaceId: external_exports.string().min(1).max(256).refine((value) => !CONTROL_CHAR_PATTERN.test(value) && value.trim() === value).optional(),
+  backend: external_exports.enum(["harness", "codex", "acp"]).optional(),
+  toast: pluginUiToastSchema.optional()
+}).strict();
+var noopResultSchema = external_exports.object({
+  kind: external_exports.literal("noop"),
+  toast: pluginUiToastSchema.optional()
+}).strict();
+
+// packages/protocol/dist/plugin-platform.js
+var PLUGIN_CATALOG_SCHEMA_VERSION = 1;
+var MAX_PLUGIN_CATALOG_ENTRIES = 32;
+var MAX_PLUGIN_CAPABILITIES = 16;
+var MAX_PLUGIN_ALLOWED_PATH_PREFIXES = 16;
+var MAX_PLUGIN_PERMISSION_SCOPES = 16;
+var MAX_PLUGIN_RPC_PATH_LENGTH = 256;
+var MAX_PLUGIN_RPC_PATH_SEGMENTS = 12;
+var MAX_PLUGIN_RPC_QUERY_ENTRIES = 32;
+var MAX_PLUGIN_RPC_BODY_BYTES = 256 * 1024;
+var MAX_PLUGIN_RPC_RESPONSE_BYTES = 1024 * 1024;
+var MAX_PLUGIN_RPC_JSON_DEPTH = 12;
+var PLUGIN_PLATFORM_METHODS = [
+  "plugin.catalog.list",
+  "plugin.ui.describe",
+  "plugin.ui.action",
+  "plugin.rpc.call"
+];
+var pluginStatuses = [
+  "ready",
+  "disabled-on-host",
+  "unavailable",
+  "host-upgrade-required",
+  "error"
+];
+var pluginUiModes = [
+  "declarative-native",
+  "custom-native",
+  "hybrid"
+];
+var pluginCategories = [
+  "productivity",
+  "learning",
+  "developer",
+  "media",
+  "automation",
+  "communication",
+  "utility",
+  "other"
+];
+var pluginRpcHttpMethods = ["GET", "POST", "PUT", "DELETE"];
+var PLUGIN_RPC_SEGMENT_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+var PLUGIN_VERSION_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9.+_-]{0,63}$/;
+var CONTROL_CHAR_PATTERN2 = /[\u0000-\u001F\u007F]/;
+var SENSITIVE_VALUE_PATTERNS = [
+  /\bbearer\s+\S/i,
+  /\b(?:sk|pk|ghp|gho|xoxb|xoxp|eyJ)[A-Za-z0-9_-]{8,}/,
+  /file:\/\//i,
+  /[a-zA-Z]:\\/,
+  /\\\\[^\\]+\\/,
+  /(?:^|\s)\/(?:Users|home|etc|var|root|opt|private|Volumes|proc)\//
+];
+function containsSensitiveLeak(value) {
+  if (CONTROL_CHAR_PATTERN2.test(value))
+    return true;
+  for (const pattern2 of SENSITIVE_VALUE_PATTERNS) {
+    if (pattern2.test(value))
+      return true;
+  }
+  return false;
+}
+function isSafePluginRpcPath(value) {
+  if (value.length === 0 || value.length > MAX_PLUGIN_RPC_PATH_LENGTH)
+    return false;
+  if (!value.startsWith("/"))
+    return false;
+  if (CONTROL_CHAR_PATTERN2.test(value))
+    return false;
+  if (value.includes("\\") || value.includes("?") || value.includes("#") || value.includes(":"))
+    return false;
+  if (value.includes("//"))
+    return false;
+  const lower = value.toLowerCase();
+  if (lower.includes("%2e") || lower.includes("%2f") || lower.includes("%5c") || lower.includes("%00"))
+    return false;
+  const segments = value.slice(1).split("/");
+  if (segments.length === 0 || segments.length > MAX_PLUGIN_RPC_PATH_SEGMENTS)
+    return false;
+  for (const segment of segments) {
+    if (segment.length === 0 || segment === "." || segment === "..")
+      return false;
+    if (!PLUGIN_RPC_SEGMENT_PATTERN.test(segment))
+      return false;
+  }
+  return true;
+}
+var pluginPermissionsSummarySchema = external_exports.object({
+  readOnly: external_exports.boolean().optional(),
+  allowedMethods: external_exports.array(external_exports.enum(pluginRpcHttpMethods)).max(pluginRpcHttpMethods.length).refine((methods2) => new Set(methods2).size === methods2.length, "allowedMethods must be unique.").optional(),
+  allowedPathPrefixes: external_exports.array(external_exports.string().refine(isSafePluginRpcPath, "allowedPathPrefixes entries must be safe normalized API paths.")).max(MAX_PLUGIN_ALLOWED_PATH_PREFIXES).refine((prefixes) => new Set(prefixes).size === prefixes.length, "allowedPathPrefixes must be unique.").optional(),
+  scopes: external_exports.array(pluginSlugSchema).max(MAX_PLUGIN_PERMISSION_SCOPES).refine((scopes) => new Set(scopes).size === scopes.length, "scopes must be unique.").optional(),
+  notes: external_exports.string().max(200).refine((value) => isSafeUiText(value) && !containsSensitiveLeak(value), "permissionsSummary.notes must not contain secrets or host paths.").optional()
+}).strict();
+var pluginBadgeSchema = external_exports.object({
+  count: external_exports.number().int().min(0).max(9999).optional(),
+  text: external_exports.string().min(1).max(24).refine((value) => isSafeUiText(value) && value.trim().length > 0).optional(),
+  tone: external_exports.enum(["neutral", "info", "success", "warning", "danger"]).optional()
+}).strict().refine((badge) => badge.count !== void 0 || badge.text !== void 0, "Plugin badge must specify count or text.");
+var pluginManifestSchema = external_exports.object({
+  pluginId: pluginSlugSchema,
+  displayName: external_exports.string().min(1).max(80).refine((value) => isSafeUiText(value) && value.trim().length > 0),
+  description: external_exports.string().max(240).refine((value) => isSafeUiText(value) && !containsSensitiveLeak(value)).optional(),
+  version: external_exports.string().regex(PLUGIN_VERSION_PATTERN),
+  icon: pluginIconTokenSchema.optional(),
+  category: external_exports.enum(pluginCategories).optional(),
+  status: external_exports.enum(pluginStatuses),
+  uiMode: external_exports.enum(pluginUiModes),
+  capabilities: external_exports.array(pluginSlugSchema).max(MAX_PLUGIN_CAPABILITIES).refine((caps) => new Set(caps).size === caps.length, "Plugin capabilities must be unique."),
+  permissionsSummary: pluginPermissionsSummarySchema,
+  badge: pluginBadgeSchema.optional(),
+  entryScreen: pluginSlugSchema.optional()
+}).strict();
+var nonNegativeSafeIntSchema2 = external_exports.number().int().min(0).safe();
+var pluginCatalogSummarySchema = external_exports.object({
+  version: external_exports.literal(PLUGIN_CATALOG_SCHEMA_VERSION),
+  revision: nonNegativeSafeIntSchema2.optional(),
+  updatedAt: nonNegativeSafeIntSchema2.optional(),
+  plugins: external_exports.array(pluginManifestSchema).max(MAX_PLUGIN_CATALOG_ENTRIES).refine((plugins) => new Set(plugins.map((plugin) => plugin.pluginId)).size === plugins.length, "Plugin IDs in catalog must be unique.")
+}).strict();
+var pluginCatalogListRequestSchema = external_exports.object({
+  includeUnavailable: external_exports.boolean().optional()
+}).strict();
+var pluginCatalogListResultSchema = external_exports.object({
+  version: external_exports.literal(PLUGIN_CATALOG_SCHEMA_VERSION),
+  revision: nonNegativeSafeIntSchema2,
+  updatedAt: nonNegativeSafeIntSchema2,
+  plugins: external_exports.array(pluginManifestSchema).max(MAX_PLUGIN_CATALOG_ENTRIES).refine((plugins) => new Set(plugins.map((plugin) => plugin.pluginId)).size === plugins.length, "Plugin IDs in catalog must be unique.")
+}).strict();
+var pluginUiDescribeRequestSchema = external_exports.object({
+  pluginId: pluginSlugSchema,
+  screenId: pluginSlugSchema.optional(),
+  params: declarativeUiParamsSchema.optional()
+}).strict();
+var pluginRpcCallRequestSchema = external_exports.object({
+  pluginId: pluginSlugSchema,
+  method: external_exports.enum(pluginRpcHttpMethods),
+  path: external_exports.string().refine(isSafePluginRpcPath, "Plugin RPC path must be a safe normalized relative path."),
+  query: declarativeUiParamsSchema.refine((query) => Object.keys(query).length <= MAX_PLUGIN_RPC_QUERY_ENTRIES, `At most ${MAX_PLUGIN_RPC_QUERY_ENTRIES} query entries are allowed.`).optional(),
+  body: external_exports.unknown().optional()
+}).strict().refine((request2) => request2.method !== "GET" || request2.body === void 0, "GET plugin RPC calls must not carry a request body.").refine((request2) => request2.body === void 0 || isSafeJsonValue(request2.body, {
+  maxDepth: MAX_PLUGIN_RPC_JSON_DEPTH,
+  maxBytes: MAX_PLUGIN_RPC_BODY_BYTES
+}), "Plugin RPC body must be a bounded JSON value without prototype pollution keys.");
+var pluginRpcCallResultSchema = external_exports.object({
+  status: external_exports.number().int().min(100).max(599),
+  data: external_exports.unknown().optional(),
+  truncated: external_exports.boolean().optional()
+}).strict().refine((result) => result.data === void 0 || isSafeJsonValue(result.data, {
+  maxDepth: MAX_PLUGIN_RPC_JSON_DEPTH,
+  maxBytes: MAX_PLUGIN_RPC_RESPONSE_BYTES
+}), "Plugin RPC response data must be a bounded JSON value without prototype pollution keys.");
+
 // packages/protocol/dist/close-semantics.js
 var SERVER_SHUTDOWN_REASON = "server shutdown";
 var SERVER_SHUTDOWN_CLOSE_CODES = [4009, 4001, 1013];
@@ -65725,6 +66291,7 @@ var rpcMethods = [
   ...attentionRpcMethods,
   ...WORKSPACE_GIT_METHODS,
   ...MODEL_SHARE_METHODS,
+  ...PLUGIN_PLATFORM_METHODS,
   "workspace.upload.lan.open",
   "workspace.upload.open",
   "workspace.upload.chunk",
@@ -66129,7 +66696,8 @@ var remoteWorkspaceTypeDescriptionSchema = external_exports.object({
 });
 var harnessTransportDescriptionSchema = external_exports.object({
   capabilities: external_exports.array(external_exports.unknown()).max(MAX_CAPABILITY_ENTRIES).pipe(external_exports.array(external_exports.string().min(1)).refine(uniqueStrings)),
-  workspaceTypes: external_exports.array(external_exports.unknown()).max(MAX_WORKSPACE_TYPE_ENTRIES).pipe(external_exports.array(remoteWorkspaceTypeDescriptionSchema)).optional()
+  workspaceTypes: external_exports.array(external_exports.unknown()).max(MAX_WORKSPACE_TYPE_ENTRIES).pipe(external_exports.array(remoteWorkspaceTypeDescriptionSchema)).optional(),
+  pluginCatalog: pluginCatalogSummarySchema.optional()
 });
 function parseRemoteWorkspaceTypes(value) {
   if (!Array.isArray(value))
@@ -86364,15 +86932,15 @@ var VirtualHistoryResponseTooLargeError = class extends Error {
   code = "RESPONSE_TOO_LARGE";
   retryable = false;
 };
-var utf8Encoder = new TextEncoder();
+var utf8Encoder2 = new TextEncoder();
 function isPlainRecord2(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function isSafeScalar(value) {
   return typeof value === "string" || typeof value === "number" || typeof value === "boolean" || value === null;
 }
-function utf8ByteLength(value) {
-  return utf8Encoder.encode(value).byteLength;
+function utf8ByteLength2(value) {
+  return utf8Encoder2.encode(value).byteLength;
 }
 function sliceUtf8BytesSafe(value, maxBytes2) {
   if (maxBytes2 <= 0 || value.length === 0) return "";
@@ -86391,10 +86959,10 @@ function truncateStringUtf8(value, maxBytes2) {
   if (value.length <= Math.floor(maxBytes2 / 3)) {
     return { text: value, truncated: false };
   }
-  if (value.length <= maxBytes2 && utf8ByteLength(value) <= maxBytes2) {
+  if (value.length <= maxBytes2 && utf8ByteLength2(value) <= maxBytes2) {
     return { text: value, truncated: false };
   }
-  const markerBytes = utf8ByteLength(TRUNCATED_STRING_MARKER);
+  const markerBytes = utf8ByteLength2(TRUNCATED_STRING_MARKER);
   const prefixBudget = Math.max(0, maxBytes2 - markerBytes);
   return {
     text: `${sliceUtf8BytesSafe(value, prefixBudget)}${TRUNCATED_STRING_MARKER}`,
@@ -86669,7 +87237,7 @@ function isSurfaceAppendEvent(entry2) {
 }
 function utf8JsonByteLength(value) {
   const serialized = JSON.stringify(value);
-  return serialized === void 0 ? 0 : utf8Encoder.encode(serialized).byteLength;
+  return serialized === void 0 ? 0 : utf8Encoder2.encode(serialized).byteLength;
 }
 function normalizeVirtualHistoryTurnWindow(value) {
   if (value === void 0 || value === null) return void 0;

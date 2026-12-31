@@ -3,6 +3,7 @@ import {
   DSH_GO_AGENTS_CAPABILITY,
   DSH_GO_AGENTS_ONLY_CAPABILITY,
   LARGE_SECURE_MESSAGES_CAPABILITY,
+  PLUGIN_PLATFORM_CAPABILITY,
   base64ToBytes as decodeCanonicalBase64,
   bytesToBase64,
   HARNESS_API_TRANSFER_CHUNK_BYTES,
@@ -10,8 +11,10 @@ import {
   MAX_REMOTE_CAPABILITY_ENTRIES,
   REMOTE_SESSION_EVENTS_CAPABILITY,
   REMOTE_SESSION_LIST_ARCHIVE_FILTER_CAPABILITY,
+  parsePluginCatalogSummary,
   parseRemoteWorkspaceTypes,
   parseWorkspaceUploadRelayMaxBytes,
+  type PluginCatalogSummary,
   type SessionListArchivedFilter,
   type EventPayload,
   type HarnessRemoteFrameData,
@@ -90,6 +93,8 @@ export interface RemoteHostFeatures {
   sessionEvents: boolean
   sessionListArchiveFilter: boolean
   pluginRoute: boolean
+  pluginPlatform?: true
+  pluginCatalog?: PluginCatalogSummary
   agentBackends?: true
   agentsOnly?: true
   capabilities: readonly string[]
@@ -202,6 +207,7 @@ export async function probeRemoteHostFeatures(
     throw new RemoteGatewayError('FEATURE_NOT_SUPPORTED', 'The remote Host exposes no supported Harness transport.')
   }
   const workspaceTypes = isRecord(value) && 'workspaceTypes' in value ? parseRemoteWorkspaceTypes(value.workspaceTypes) : undefined
+  const pluginCatalog = isRecord(value) && 'pluginCatalog' in value ? parsePluginCatalogSummary(value.pluginCatalog) : undefined
   const endpoints = value.sameLinkIpv6Endpoints
   const sameLinkIpv6Endpoints = Array.isArray(endpoints) && endpoints.length <= 8
     ? endpoints.filter((endpoint): endpoint is string => typeof endpoint === 'string' &&
@@ -221,6 +227,8 @@ export async function probeRemoteHostFeatures(
     sessionEvents: capabilities.has(REMOTE_SESSION_EVENTS_CAPABILITY),
     sessionListArchiveFilter: capabilities.has(REMOTE_SESSION_LIST_ARCHIVE_FILTER_CAPABILITY),
     pluginRoute: capabilities.has('plugin.route.v1'),
+    ...(capabilities.has(PLUGIN_PLATFORM_CAPABILITY) ? { pluginPlatform: true as const } : {}),
+    ...(pluginCatalog === undefined ? {} : { pluginCatalog }),
     ...(agentBackends ? { agentBackends: true as const } : {}),
     ...(agentsOnly || agentsOnlyCap ? { agentsOnly: true as const } : {}),
     capabilities: description.capabilities,
