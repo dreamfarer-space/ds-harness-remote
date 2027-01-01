@@ -1,11 +1,14 @@
 import { z } from 'zod'
 import {
+  DECLARATIVE_UI_SCHEMA_VERSION,
   MAX_DECLARATIVE_UI_PAYLOAD_DEPTH,
+  PLUGIN_ACTION_ID_PATTERN,
+  PLUGIN_SLUG_PATTERN,
   assertNoPrototypePollution,
   declarativeUiParamsSchema,
-  isSafeJsonValue,
   isSafeUiText,
   parseDeclarativeUiDocument,
+  pluginActionIdSchema,
   pluginIconTokenSchema,
   pluginSlugSchema,
   type DeclarativeUiDocument,
@@ -15,26 +18,24 @@ import {
 
 export const PLUGIN_PLATFORM_CAPABILITY = 'plugin.platform.v1' as const
 export const PLUGIN_DECLARATIVE_UI_CAPABILITY = 'declarative-ui.v1' as const
-export const PLUGIN_RPC_BRIDGE_CAPABILITY = 'plugin.rpc.v1' as const
 export const PLUGIN_EVENTS_CAPABILITY = 'plugin.events.v1' as const
 
 export const PLUGIN_CATALOG_SCHEMA_VERSION = 1 as const
 export const MAX_PLUGIN_CATALOG_ENTRIES = 32
 export const MAX_PLUGIN_CAPABILITIES = 16
-export const MAX_PLUGIN_ALLOWED_PATH_PREFIXES = 16
+export const MAX_PLUGIN_DECLARED_ACTIONS = 32
+export const MAX_PLUGIN_PERMISSION_ENDPOINTS = 64
 export const MAX_PLUGIN_PERMISSION_SCOPES = 16
-export const MAX_PLUGIN_RPC_PATH_LENGTH = 256
-export const MAX_PLUGIN_RPC_PATH_SEGMENTS = 12
-export const MAX_PLUGIN_RPC_QUERY_ENTRIES = 32
-export const MAX_PLUGIN_RPC_BODY_BYTES = 256 * 1024
-export const MAX_PLUGIN_RPC_RESPONSE_BYTES = 1024 * 1024
-export const MAX_PLUGIN_RPC_JSON_DEPTH = 12
 
+/**
+ * Minimal RPC surface for the declarative UI extension layer.
+ * Underlying third-party RPC, HTTP, and binary Stream transport reuse upstream
+ * `harness.remote.call`, `plugin.route.call` (`plugin.http`), and `plugin.stream.v1`.
+ */
 export const PLUGIN_PLATFORM_METHODS = [
   'plugin.catalog.list',
   'plugin.ui.describe',
   'plugin.ui.action',
-  'plugin.rpc.call',
 ] as const
 
 export type PluginPlatformMethod = typeof PLUGIN_PLATFORM_METHODS[number]
@@ -67,12 +68,10 @@ export const pluginCategories = [
 ] as const
 export type PluginCategory = typeof pluginCategories[number]
 
-export const pluginRpcHttpMethods = ['GET', 'POST', 'PUT', 'DELETE'] as const
-export type PluginRpcHttpMethod = typeof pluginRpcHttpMethods[number]
-
-const PLUGIN_RPC_SEGMENT_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/
 const PLUGIN_VERSION_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9.+_-]{0,63}$/
+const PLUGIN_PACKAGE_NAME_PATTERN = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001F\u007F]/
+const FORBIDDEN_SEGMENT_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 
 const SENSITIVE_VALUE_PATTERNS = [
   /\bbearer\s+\S/i,
@@ -91,48 +90,70 @@ function containsSensitiveLeak(value: string): boolean {
   return false
 }
 
-/**
- * Strictly validates a normalized relative API path for `plugin.rpc.call` or
- * `permissionsSummary.allowedPathPrefixes`.
- *
- * Rejects `..`, `.`, `//`, backslashes, control characters, scheme prefixes,
- * embedded query/fragment strings, and percent-encoded path traversal.
- */
-export function isSafePluginRpcPath(value: string): boolean {
-  if (value.length === 0 || value.length > MAX_PLUGIN_RPC_PATH_LENGTH) return false
-  if (!value.startsWith('/')) return false
-  if (CONTROL_CHAR_PATTERN.test(value)) return false
-  if (value.includes('\\') || value.includes('?') || value.includes('#') || value.includes(':')) return false
-  if (value.includes('//')) return false
-  const lower = value.toLowerCase()
-  if (lower.includes('%2e') || lower.includes('%2f') || lower.includes('%5c') || lower.includes('%00')) return false
+export type ParsedPluginUiEndpoint =
+  | { kind: 'describe'; pluginId: string }
+  | { kind: 'action'; pluginId: string; actionId: string }
 
-  const segments = value.slice(1).split('/')
-  if (segments.length === 0 || segments.length > MAX_PLUGIN_RPC_PATH_SEGMENTS) return false
-  for (const segment of segments) {
-    if (segment.length === 0 || segment === '.' || segment === '..') return false
-    if (!PLUGIN_RPC_SEGMENT_PATTERN.test(segment)) return false
+/** Formats the exact Host snapshot grant key for reading a plugin's declarative UI. */
+export function formatPluginUiDescribeEndpoint(pluginId: string): string {
+  return `ui ${pluginId}/describe`
+}
+
+/** Formats the exact Host snapshot grant key for executing a specific declarative UI action. */
+export function formatPluginUiActionEndpoint(pluginId: string, actionId: string): string {
+  return `ui ${pluginId}/action/${actionId}`
+}
+
+/**
+ * Parses an exact declarative UI endpoint key stored in `remoteRpcPluginGrants`:
+ * - `ui <pluginId>/describe`
+ * - `ui <pluginId>/action/<actionId>`
+ */
+export function parsePluginUiEndpoint(key: string): ParsedPluginUiEndpoint | undefined {
+  if (typeof key !== 'string' || !key.startsWith('ui ') || key.length > 160) return undefined
+  const body = key.slice(3)
+  const parts = body.split('/')
+  if (parts.length === 2 && parts[1] === 'describe') {
+    const pluginId = parts[0]!
+    if (!PLUGIN_SLUG_PATTERN.test(pluginId) || FORBIDDEN_SEGMENT_KEYS.has(pluginId)) return undefined
+    return { kind: 'describe', pluginId }
   }
-  return true
+  if (parts.length === 3 && parts[1] === 'action') {
+    const pluginId = parts[0]!
+    const actionId = parts[2]!
+    if (!PLUGIN_SLUG_PATTERN.test(pluginId) || FORBIDDEN_SEGMENT_KEYS.has(pluginId)) return undefined
+    if (!PLUGIN_ACTION_ID_PATTERN.test(actionId) || FORBIDDEN_SEGMENT_KEYS.has(actionId)) return undefined
+    return { kind: 'action', pluginId, actionId }
+  }
+  return undefined
+}
+
+export function isValidPluginUiEndpoint(key: string): boolean {
+  return parsePluginUiEndpoint(key) !== undefined
 }
 
 export interface PluginPermissionsSummary {
   readOnly?: boolean
-  allowedMethods?: PluginRpcHttpMethod[]
-  allowedPathPrefixes?: string[]
+  declaredActions?: string[]
+  grantedEndpoints?: string[]
+  pendingEndpoints?: string[]
   scopes?: string[]
   notes?: string
 }
 
+const safeEndpointSummarySchema = z.string().min(1).max(160)
+  .refine(value => isSafeUiText(value) && !containsSensitiveLeak(value), 'Endpoint summary must not contain secrets or host paths.')
+
 export const pluginPermissionsSummarySchema: z.ZodType<PluginPermissionsSummary> = z.object({
   readOnly: z.boolean().optional(),
-  allowedMethods: z.array(z.enum(pluginRpcHttpMethods)).max(pluginRpcHttpMethods.length)
-    .refine(methods => new Set(methods).size === methods.length, 'allowedMethods must be unique.')
+  declaredActions: z.array(pluginActionIdSchema).max(MAX_PLUGIN_DECLARED_ACTIONS)
+    .refine(actions => new Set(actions).size === actions.length, 'declaredActions must be unique.')
     .optional(),
-  allowedPathPrefixes: z.array(
-    z.string().refine(isSafePluginRpcPath, 'allowedPathPrefixes entries must be safe normalized API paths.'),
-  ).max(MAX_PLUGIN_ALLOWED_PATH_PREFIXES)
-    .refine(prefixes => new Set(prefixes).size === prefixes.length, 'allowedPathPrefixes must be unique.')
+  grantedEndpoints: z.array(safeEndpointSummarySchema).max(MAX_PLUGIN_PERMISSION_ENDPOINTS)
+    .refine(endpoints => new Set(endpoints).size === endpoints.length, 'grantedEndpoints must be unique.')
+    .optional(),
+  pendingEndpoints: z.array(safeEndpointSummarySchema).max(MAX_PLUGIN_PERMISSION_ENDPOINTS)
+    .refine(endpoints => new Set(endpoints).size === endpoints.length, 'pendingEndpoints must be unique.')
     .optional(),
   scopes: z.array(pluginSlugSchema).max(MAX_PLUGIN_PERMISSION_SCOPES)
     .refine(scopes => new Set(scopes).size === scopes.length, 'scopes must be unique.')
@@ -157,11 +178,25 @@ export const pluginBadgeSchema: z.ZodType<PluginBadge> = z.object({
   'Plugin badge must specify count or text.',
 )
 
+export interface PluginCompatibilityInfo {
+  minProtocolVersion?: number
+  minClientVersion?: string
+}
+
+export const pluginCompatibilityInfoSchema: z.ZodType<PluginCompatibilityInfo> = z.object({
+  minProtocolVersion: z.number().int().min(1).max(99).optional(),
+  minClientVersion: z.string().regex(PLUGIN_VERSION_PATTERN).optional(),
+}).strict()
+
 export interface PluginManifest {
   pluginId: string
+  /** Verified Cordis Loader package name on the Host. */
+  packageName?: string
   displayName: string
   description?: string
   version: string
+  /** Supported declarative UI schema version (defaults to 1). */
+  uiProtocolVersion?: number
   icon?: string
   category?: PluginCategory
   status: PluginStatus
@@ -170,13 +205,18 @@ export interface PluginManifest {
   permissionsSummary: PluginPermissionsSummary
   badge?: PluginBadge
   entryScreen?: string
+  compatibility?: PluginCompatibilityInfo
 }
+
+export const pluginPackageNameSchema = z.string().max(214).regex(PLUGIN_PACKAGE_NAME_PATTERN)
 
 export const pluginManifestSchema: z.ZodType<PluginManifest> = z.object({
   pluginId: pluginSlugSchema,
+  packageName: pluginPackageNameSchema.optional(),
   displayName: z.string().min(1).max(80).refine(value => isSafeUiText(value) && value.trim().length > 0),
   description: z.string().max(240).refine(value => isSafeUiText(value) && !containsSensitiveLeak(value)).optional(),
   version: z.string().regex(PLUGIN_VERSION_PATTERN),
+  uiProtocolVersion: z.number().int().min(DECLARATIVE_UI_SCHEMA_VERSION).max(99).optional(),
   icon: pluginIconTokenSchema.optional(),
   category: z.enum(pluginCategories).optional(),
   status: z.enum(pluginStatuses),
@@ -186,6 +226,7 @@ export const pluginManifestSchema: z.ZodType<PluginManifest> = z.object({
   permissionsSummary: pluginPermissionsSummarySchema,
   badge: pluginBadgeSchema.optional(),
   entryScreen: pluginSlugSchema.optional(),
+  compatibility: pluginCompatibilityInfoSchema.optional(),
 }).strict()
 
 export interface PluginCatalogSummary {
@@ -222,7 +263,7 @@ export function parsePluginCatalogSummary(input: unknown): PluginCatalogSummary 
 }
 
 // ────────────────────────────────────────────────────────────────────────────
-// RPC Contracts: plugin.catalog.list / plugin.ui.describe / plugin.rpc.call
+// RPC Contracts: plugin.catalog.list / plugin.ui.describe
 // ────────────────────────────────────────────────────────────────────────────
 
 export interface PluginCatalogListRequest {
@@ -296,60 +337,4 @@ export function parsePluginUiDescribeResult(
     document: parseDeclarativeUiDocument(shell.document, options),
     ...(shell.updatedAt === undefined ? {} : { updatedAt: shell.updatedAt }),
   }
-}
-
-export interface PluginRpcCallRequest {
-  pluginId: string
-  method: PluginRpcHttpMethod
-  path: string
-  query?: DeclarativeUiParams
-  body?: unknown
-}
-
-export const pluginRpcCallRequestSchema: z.ZodType<PluginRpcCallRequest> = z.object({
-  pluginId: pluginSlugSchema,
-  method: z.enum(pluginRpcHttpMethods),
-  path: z.string().refine(isSafePluginRpcPath, 'Plugin RPC path must be a safe normalized relative path.'),
-  query: declarativeUiParamsSchema.refine(
-    query => Object.keys(query).length <= MAX_PLUGIN_RPC_QUERY_ENTRIES,
-    `At most ${MAX_PLUGIN_RPC_QUERY_ENTRIES} query entries are allowed.`,
-  ).optional(),
-  body: z.unknown().optional(),
-}).strict().refine(
-  request => request.method !== 'GET' || request.body === undefined,
-  'GET plugin RPC calls must not carry a request body.',
-).refine(
-  request => request.body === undefined || isSafeJsonValue(request.body, {
-    maxDepth: MAX_PLUGIN_RPC_JSON_DEPTH,
-    maxBytes: MAX_PLUGIN_RPC_BODY_BYTES,
-  }),
-  'Plugin RPC body must be a bounded JSON value without prototype pollution keys.',
-)
-
-export interface PluginRpcCallResult {
-  status: number
-  data?: unknown
-  truncated?: boolean
-}
-
-export const pluginRpcCallResultSchema: z.ZodType<PluginRpcCallResult> = z.object({
-  status: z.number().int().min(100).max(599),
-  data: z.unknown().optional(),
-  truncated: z.boolean().optional(),
-}).strict().refine(
-  result => result.data === undefined || isSafeJsonValue(result.data, {
-    maxDepth: MAX_PLUGIN_RPC_JSON_DEPTH,
-    maxBytes: MAX_PLUGIN_RPC_RESPONSE_BYTES,
-  }),
-  'Plugin RPC response data must be a bounded JSON value without prototype pollution keys.',
-)
-
-export function parsePluginRpcCallRequest(input: unknown): PluginRpcCallRequest {
-  assertNoPrototypePollution(input, MAX_PLUGIN_RPC_JSON_DEPTH + 2)
-  return pluginRpcCallRequestSchema.parse(input)
-}
-
-export function parsePluginRpcCallResult(input: unknown): PluginRpcCallResult {
-  assertNoPrototypePollution(input, MAX_PLUGIN_RPC_JSON_DEPTH + 2)
-  return pluginRpcCallResultSchema.parse(input)
 }

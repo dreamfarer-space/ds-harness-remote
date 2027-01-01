@@ -61,7 +61,6 @@ import { PluginRouteBridge } from './plugin-route-bridge.js'
 import {
   PluginPlatformBridge,
   PluginPlatformRegistry,
-  type LocalPluginPlatformEntry,
   type RemotePluginContribution,
 } from './plugin-platform/index.js'
 import { guardWorktreeRoute } from './worktree-route-guard.js'
@@ -212,10 +211,7 @@ export class HostPluginRuntime {
     private readonly resolveWorkspaceFileScopes?: () => WorkspaceFileScopeService | undefined,
     /** Lazily reads DSH 0.4 `execHosts`; absent on older Hosts or compositions without it. */
     private readonly resolveExecHosts?: () => ExecHostRegistryLike | undefined,
-    private readonly pluginPlatform: PluginPlatformRegistry = new PluginPlatformRegistry(undefined, {
-      authorizedPlugins: config.authorizedPlugins,
-      dsBotEnabled: config.dsBotEnabled,
-    }),
+    private readonly pluginPlatform: PluginPlatformRegistry = new PluginPlatformRegistry(),
   ) {
     this.execHostWorkspace = resolveExecHosts === undefined
       ? undefined
@@ -223,8 +219,7 @@ export class HostPluginRuntime {
     this.terminalEnabled = config.terminal.enabled
     this.loopbackPorts = [...config.loopback.ports]
     this.remoteRpcAllowlist = new RemoteRpcPolicy(config.remoteRpcAllowlist, config.remoteRpcPluginGrants, rpcCatalog, config.dsBotEnabled, config.agentShareEnabled)
-    this.pluginPlatform.setAuthorizedPlugins(config.authorizedPlugins ?? [])
-    this.pluginPlatform.setDsBotEnabled(config.dsBotEnabled !== false)
+    this.pluginPlatform.bindPolicy(rpcCatalog, () => this.remoteRpcAllowlist)
     for (const port of this.loopbackPorts) this.webServicePolicies.set(port, new AbortController())
     this.readArchivedSessionIds = () => (
       readArchivedSessionIdsSafe(readArchivedSessionIds)
@@ -537,15 +532,6 @@ export class HostPluginRuntime {
     return this.rpcCatalog?.list() ?? []
   }
 
-  pluginPlatformPlugins(): LocalPluginPlatformEntry[] {
-    return this.pluginPlatform.listLocalSettingsPlugins()
-  }
-
-  setAuthorizedPlugins(pluginIds: readonly string[]): void {
-    this.config.authorizedPlugins = [...pluginIds]
-    this.pluginPlatform.setAuthorizedPlugins(pluginIds)
-  }
-
   registerRemotePlugin(ctx: import('@deepseek-ai/cordis').Context, contribution: RemotePluginContribution): () => Promise<void> {
     return this.pluginPlatform.register(ctx, contribution)
   }
@@ -556,8 +542,8 @@ export class HostPluginRuntime {
     this.config.dsBotEnabled = dsBotEnabled
     this.config.agentShareEnabled = agentShareEnabled
     this.remoteRpcAllowlist = new RemoteRpcPolicy(endpoints, grants, this.rpcCatalog, dsBotEnabled, agentShareEnabled)
-    this.pluginPlatform.setDsBotEnabled(dsBotEnabled !== false)
     this.rpcCatalog?.revalidateStreams()
+    this.rpcCatalog?.revalidateUi()
   }
 
   setLoopbackPorts(ports: readonly number[]): void {

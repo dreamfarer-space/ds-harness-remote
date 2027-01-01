@@ -4,43 +4,38 @@ import {
   MAX_PLUGIN_CATALOG_ENTRIES,
   PLUGIN_CATALOG_SCHEMA_VERSION,
   PLUGIN_DECLARATIVE_UI_CAPABILITY,
-  PLUGIN_RPC_BRIDGE_CAPABILITY,
-  isSafePluginRpcPath,
+  formatPluginUiActionEndpoint,
+  formatPluginUiDescribeEndpoint,
+  isValidPluginUiEndpoint,
   parsePluginCatalogSummary,
   parsePluginManifest,
-  pluginRpcHttpMethods,
   pluginSlugSchema,
-  type DeclarativeUiDocument,
-  type DeclarativeUiParams,
   type PluginCatalogListRequest,
   type PluginCatalogListResult,
   type PluginCatalogSummary,
   type PluginManifest,
-  type PluginRpcHttpMethod,
   type PluginStatus,
-  type PluginUiActionRequest,
-  type PluginUiActionResult,
 } from '@ds-harness-remote/protocol'
-import { httpOwners, isObservedPrefixRouteActive, listObservedPrefixRoutes, type ObservedPrefixWebRoute } from '../plugin-http.js'
-import { BOT_ENDPOINT, isBuiltInPluginPackage } from '../plugin-http-policy.js'
+import { isBuiltInPluginPackage } from '../plugin-http-policy.js'
+import type { RemoteRpcCatalog, RemoteRpcPolicy } from '../remote-rpc-plugins.js'
 import { sanitizePluginText } from './sanitize.js'
 import {
   REMOTE_PLUGIN_CONTRIBUTION_SYMBOL,
-  type LocalPluginPlatformEntry,
-  type RemotePluginCallContext,
   type RemotePluginContribution,
   type RemotePluginManifestInput,
-  type RemotePluginRpcRoute,
 } from './types.js'
 
-const VALID_HTTP_METHOD_SET = new Set<string>(pluginRpcHttpMethods)
-const GRIND_PACKAGE_PATTERN = /^(?:@[a-z0-9][a-z0-9._-]*\/)?(?:dsh-grind|dsh-diagnostic-tutor)$/i
-const DS_BOT_PACKAGE_NAMES = new Set(['ds-bot', 'dsbot-engine'])
+const PACKAGE_NAME_RE = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/
+const RESERVED_PLUGIN_IDS = new Set([
+  'ds-bot',
+  'dsh-grind',
+  'dsh-diagnostic-tutor',
+  'usage-quota',
+])
 
 interface LoaderLike {
   locate?(fiber: unknown): string | undefined
   resolve?(id: string): { options: { name?: string; disabled?: boolean } }
-  entries?(): Iterable<{ options?: { name?: string; disabled?: boolean | null } }>
 }
 
 interface CordisReflectImplLike {
@@ -51,126 +46,136 @@ interface CordisReflectImplLike {
 
 interface RegisteredPluginRecord {
   readonly pluginId: string
+  readonly packageName: string
   readonly fiber: Context['fiber']
   readonly contribution: RemotePluginContribution
 }
 
+interface DiscoveredPluginCandidate {
+  readonly pluginId: string
+  readonly packageName: string
+  readonly contribution: RemotePluginContribution
+  readonly declaredActions: readonly string[]
+  readonly describeEndpoint: string
+  readonly allEndpoints: readonly string[]
+  readonly isLive: () => boolean
+}
+
 export interface ResolvedExecutablePlugin {
   readonly pluginId: string
+  readonly packageName: string
   readonly manifest: PluginManifest
-  readonly builtIn: boolean
+  readonly describeEndpoint: string
+  readonly declaredActions: readonly string[]
   readonly isLive: () => boolean
-  readonly isAuthorized: () => boolean
-  readonly describeUi?: RemotePluginContribution['describeUi']
+  readonly isDescribeAuthorized: () => boolean
+  readonly isActionAuthorized: (actionId: string) => boolean
+  readonly isEndpointAuthorized: (endpoint: string) => boolean
+  readonly describeUi: NonNullable<RemotePluginContribution['describeUi']>
   readonly handleAction?: RemotePluginContribution['handleAction']
-  readonly rpcRoutes: readonly RemotePluginRpcRoute[]
-  readonly httpPrefix?: string
 }
 
 export interface PluginPlatformRegistryOptions {
-  authorizedPlugins?: readonly string[]
-  dsBotEnabled?: boolean
   now?: () => number
-}
-
-/** Normalize persisted Host-local authorized plugin IDs (fail-closed on invalid entries). */
-export function storedAuthorizedPlugins(input: unknown): string[] {
-  if (!Array.isArray(input)) return []
-  const unique = new Set<string>()
-  for (const item of input) {
-    if (typeof item !== 'string') continue
-    const trimmed = item.trim()
-    if (!pluginSlugSchema.safeParse(trimmed).success) continue
-    unique.add(trimmed)
-    if (unique.size >= MAX_PLUGIN_CATALOG_ENTRIES) break
-  }
-  return [...unique].sort((a, b) => a.localeCompare(b))
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function isFiberActive(fiber: Context['fiber'] | undefined): boolean {
-  return fiber !== undefined && fiber.uid !== null && fiber.state === 2
+function isKnownCordisFiber(ctx: Context | undefined, fiber: Context['fiber'] | undefined): boolean {
+  if (!ctx || !fiber) return false
+  try {
+    return [...ctx.registry.values()].some(runtime => [...runtime.fibers].includes(fiber))
+  } catch {
+    return false
+  }
 }
 
-function resolveFiberLoaderPackage(ctx: Context | undefined, fiber: Context['fiber'] | undefined): { name?: string; disabled: boolean } {
-  if (!ctx || !fiber) return { disabled: false }
+function isFiberLive(fiber: Context['fiber'] | undefined, allowStarting = false): boolean {
+  if (!fiber || fiber.uid === null) return false
+  return allowStarting ? (fiber.state === 1 || fiber.state === 2) : fiber.state === 2
+}
+
+function resolveVerifiedPackageName(
+  ctx: Context | undefined,
+  fiber: Context['fiber'] | undefined,
+  allowStarting = false,
+): string | undefined {
+  if (!ctx || !fiber || !isFiberLive(fiber, allowStarting) || !isKnownCordisFiber(ctx, fiber)) {
+    return undefined
+  }
   const loader = ctx.get('loader', false) as LoaderLike | undefined
   if (!loader || typeof loader.locate !== 'function' || typeof loader.resolve !== 'function') {
-    return { disabled: false }
+    return undefined
   }
   try {
     const id = loader.locate(fiber)
-    if (!id) return { disabled: false }
+    if (!id) return undefined
     const resolved = loader.resolve(id)
-    return {
-      name: typeof resolved?.options?.name === 'string' ? resolved.options.name : undefined,
-      disabled: resolved?.options?.disabled === true,
-    }
+    if (resolved?.options?.disabled === true) return undefined
+    const name = resolved?.options?.name
+    if (typeof name !== 'string' || name.length > 214 || !PACKAGE_NAME_RE.test(name)) return undefined
+    if (isBuiltInPluginPackage(name)) return undefined
+    return name
   } catch {
-    return { disabled: true }
+    return undefined
   }
 }
 
-function normalizeRpcRoutes(
-  routes: readonly RemotePluginRpcRoute[] | undefined,
-  requiredPrefix?: string,
-): RemotePluginRpcRoute[] {
-  if (!Array.isArray(routes)) return []
-  const normalized: RemotePluginRpcRoute[] = []
-  for (const route of routes) {
-    if (!isPlainRecord(route)) continue
-    if (typeof route.pathPrefix !== 'string' || !isSafePluginRpcPath(route.pathPrefix)) continue
-    if (requiredPrefix !== undefined
-      && route.pathPrefix !== requiredPrefix
-      && !route.pathPrefix.startsWith(`${requiredPrefix}/`)) {
-      continue
-    }
-    if (!Array.isArray(route.methods)) continue
-    const methods = [...new Set(route.methods.filter(
-      (method): method is PluginRpcHttpMethod => typeof method === 'string' && VALID_HTTP_METHOD_SET.has(method),
-    ))]
-    if (methods.length === 0) continue
-    normalized.push({
-      methods,
-      pathPrefix: route.pathPrefix,
-      ...(typeof route.handler === 'function'
-        ? { handler: route.handler as RemotePluginRpcRoute['handler'] }
-        : {}),
-    })
+function extractTaggedContribution(candidate: unknown): RemotePluginContribution | undefined {
+  if (!isPlainRecord(candidate) && typeof candidate !== 'function') return undefined
+  const record = candidate as Record<string | symbol, unknown>
+  const tagged = record[REMOTE_PLUGIN_CONTRIBUTION_SYMBOL]
+  if (!isPlainRecord(tagged) || !isPlainRecord(tagged.manifest)) return undefined
+  if (typeof tagged.describeUi !== 'function') return undefined
+  return tagged as unknown as RemotePluginContribution
+}
+
+function normalizeDeclaredActions(pluginId: string, actions: readonly string[] | undefined): string[] {
+  if (!Array.isArray(actions)) return []
+  const unique = new Set<string>()
+  for (const actionId of actions) {
+    if (typeof actionId !== 'string') continue
+    const trimmed = actionId.trim()
+    if (!pluginSlugSchema.safeParse(trimmed).success) continue
+    if (!isValidPluginUiEndpoint(formatPluginUiActionEndpoint(pluginId, trimmed))) continue
+    unique.add(trimmed)
   }
-  return normalized
+  return [...unique].sort((a, b) => a.localeCompare(b))
 }
 
 function normalizeManifest(
   input: RemotePluginManifestInput,
+  packageName: string,
   status: PluginStatus,
-  rpcRoutes: readonly RemotePluginRpcRoute[],
+  declaredActions: readonly string[],
+  grantedEndpoints: readonly string[],
+  pendingEndpoints: readonly string[],
 ): PluginManifest | undefined {
   try {
-    const allowedMethods = input.permissionsSummary?.allowedMethods
-      ?? [...new Set(rpcRoutes.flatMap(route => route.methods))]
-    const allowedPathPrefixes = input.permissionsSummary?.allowedPathPrefixes
-      ?? [...new Set(rpcRoutes.map(route => route.pathPrefix))]
-    const readOnly = input.permissionsSummary?.readOnly
-      ?? (allowedMethods.length > 0 && allowedMethods.every(method => method === 'GET'))
+    const readOnly = declaredActions.length === 0
+      ? true
+      : (input.permissionsSummary?.readOnly ?? false)
+    const capabilities = [...new Set([...input.capabilities, PLUGIN_DECLARATIVE_UI_CAPABILITY])]
 
     const candidate: PluginManifest = {
       pluginId: input.pluginId,
+      packageName,
       displayName: sanitizePluginText(input.displayName, 80),
       ...(input.description === undefined ? {} : { description: sanitizePluginText(input.description, 240) }),
       version: input.version,
+      uiProtocolVersion: DECLARATIVE_UI_SCHEMA_VERSION,
       ...(input.icon === undefined ? {} : { icon: input.icon }),
       ...(input.category === undefined ? {} : { category: input.category }),
       status,
       uiMode: input.uiMode,
-      capabilities: [...new Set(input.capabilities)],
+      capabilities,
       permissionsSummary: {
         readOnly,
-        ...(allowedMethods.length > 0 ? { allowedMethods } : {}),
-        ...(allowedPathPrefixes.length > 0 ? { allowedPathPrefixes } : {}),
+        ...(declaredActions.length > 0 ? { declaredActions: [...declaredActions] } : {}),
+        ...(grantedEndpoints.length > 0 ? { grantedEndpoints: [...grantedEndpoints] } : {}),
+        ...(pendingEndpoints.length > 0 ? { pendingEndpoints: [...pendingEndpoints] } : {}),
         ...(input.permissionsSummary?.scopes ? { scopes: [...new Set(input.permissionsSummary.scopes)] } : {}),
         ...(input.permissionsSummary?.notes === undefined
           ? {}
@@ -185,256 +190,125 @@ function normalizeManifest(
   }
 }
 
-function extractContribution(candidate: unknown): RemotePluginContribution | undefined {
-  if (!isPlainRecord(candidate) && typeof candidate !== 'function') return undefined
-  const record = candidate as Record<string | symbol, unknown>
-  const tagged = record[REMOTE_PLUGIN_CONTRIBUTION_SYMBOL]
-    ?? record.dshRemotePlugin
-    ?? record.remotePlugin
-  const target = isPlainRecord(tagged) ? tagged : (isPlainRecord(candidate) ? candidate : undefined)
-  if (!target || !isPlainRecord(target.manifest)) return undefined
-  const hasSurface = typeof target.describeUi === 'function'
-    || typeof target.handleAction === 'function'
-    || Array.isArray(target.rpcRoutes)
-  if (!hasSurface) return undefined
-  return target as unknown as RemotePluginContribution
-}
-
-function buildGrindDeclarativeDocument(prefix: string): DeclarativeUiDocument {
-  return {
-    version: DECLARATIVE_UI_SCHEMA_VERSION,
-    screenId: 'home',
-    title: 'Grind',
-    subtitle: 'Read-only diagnostic tutor workspace',
-    refreshable: true,
-    nodes: [
-      {
-        type: 'banner',
-        id: 'grind-mode',
-        variant: 'info',
-        title: 'Read-only remote bridge active',
-        message: 'Grind is exposed through the Host whitelisted read-only bridge.',
-      },
-      {
-        type: 'key-value',
-        id: 'grind-summary',
-        items: [
-          { key: 'Plugin ID', value: 'dsh-grind' },
-          { key: 'Route Prefix', value: prefix, monospace: true },
-          { key: 'Access Mode', value: 'GET (read-only)' },
-        ],
-      },
-      {
-        type: 'action-button',
-        id: 'grind-refresh',
-        label: 'Refresh status',
-        actionId: 'refresh',
-        variant: 'secondary',
-      },
-    ],
-  }
-}
-
-function createGrindContribution(observed: ObservedPrefixWebRoute): RemotePluginContribution {
-  const prefix = observed.path
-  return {
-    manifest: {
-      pluginId: 'dsh-grind',
-      displayName: 'Grind',
-      description: 'Diagnostic tutor and practice workspace exposed via read-only whitelisted routes.',
-      version: '1.0.0',
-      icon: 'book',
-      category: 'learning',
-      uiMode: 'hybrid',
-      capabilities: [PLUGIN_DECLARATIVE_UI_CAPABILITY, PLUGIN_RPC_BRIDGE_CAPABILITY],
-      entryScreen: 'home',
-      permissionsSummary: {
-        readOnly: true,
-        allowedMethods: ['GET'],
-        allowedPathPrefixes: [prefix],
-        notes: 'Read-only whitelisted Grind routes.',
-      },
-    },
-    describeUi: (_screenId: string, _params: DeclarativeUiParams | undefined, _ctx: RemotePluginCallContext) =>
-      buildGrindDeclarativeDocument(prefix),
-    handleAction: (request: PluginUiActionRequest): PluginUiActionResult => {
-      if (request.actionId === 'refresh') {
-        return { kind: 'document', document: buildGrindDeclarativeDocument(prefix) }
-      }
-      return { kind: 'toast', toast: { message: 'Unsupported Grind action.', tone: 'warning' } }
-    },
-    rpcRoutes: [{ methods: ['GET'], pathPrefix: prefix }],
-  }
-}
-
-function isDsBotInstalledOrActive(ctx: Context | undefined): { present: boolean; active: boolean } {
-  if (!ctx) return { present: false, active: false }
-  try {
-    if (httpOwners(ctx, BOT_ENDPOINT).get(BOT_ENDPOINT) === 'ds-bot') {
-      return { present: true, active: true }
-    }
-  } catch {
-    // Fall through to fiber/loader inspection.
-  }
-
-  let present = false
-  let active = false
-  try {
-    for (const runtime of ctx.registry.values()) {
-      for (const fiber of runtime.fibers) {
-        const pkg = resolveFiberLoaderPackage(ctx, fiber)
-        const runtimeName = typeof runtime.name === 'string' ? runtime.name : undefined
-        const matches = (pkg.name !== undefined && DS_BOT_PACKAGE_NAMES.has(pkg.name))
-          || (runtimeName !== undefined && DS_BOT_PACKAGE_NAMES.has(runtimeName))
-        if (!matches) continue
-        present = true
-        if (isFiberActive(fiber) && !pkg.disabled) {
-          active = true
-        }
-      }
-    }
-  } catch {
-    // Ignore registry traversal issues on minimal contexts.
-  }
-
-  if (!present) {
-    try {
-      const loader = ctx.get('loader', false) as LoaderLike | undefined
-      if (loader && typeof loader.entries === 'function') {
-        for (const entry of loader.entries()) {
-          if (entry.options?.name && DS_BOT_PACKAGE_NAMES.has(entry.options.name)) {
-            present = true
-            break
-          }
-        }
-      }
-    } catch {
-      // Ignore loader errors.
-    }
-  }
-
-  return { present, active }
-}
-
 /**
- * Host-side universal plugin discovery & local authorization registry.
+ * Host-side universal declarative plugin discovery registry.
  *
  * Security invariants:
- * - All third-party plugins default to `status: 'disabled-on-host'` (fail-closed).
- * - Authorization can ONLY be changed locally on the Host; never exposed to remote RPC.
- * - Live fiber ownership and loader state are re-verified on every snapshot and call.
+ * - Authorization is unified with `RemoteRpcCatalog` + `RemoteRpcPolicy`
+ *   (`remoteRpcPluginGrants`) using exact `(packageName, ui <pluginId>/...)`
+ *   endpoint snapshots. No separate `authorizedPlugins` store exists.
+ * - Every plugin must be backed by a real Cordis fiber in `ctx.registry` and a
+ *   verified, enabled, non-built-in Loader `packageName`.
+ * - Self-declared manifest fields never grant capability; new actions added on
+ *   plugin upgrade remain pending and fail-closed until explicitly granted.
+ * - Duplicate `pluginId` claims across packages fail closed (both excluded).
  */
 export class PluginPlatformRegistry {
   private readonly registered = new Map<string, RegisteredPluginRecord>()
-  private authorizedPlugins: Set<string>
-  private dsBotEnabled: boolean
   private readonly now: () => number
   private revision = 1
   private updatedAt: number
   private lastFingerprint = ''
-  private readonly revocationListeners = new Set<(pluginId: string) => void>()
+  private readonly revocationListeners = new Set<(pluginId?: string) => void>()
+
+  private catalog?: RemoteRpcCatalog
+  private getPolicy?: () => RemoteRpcPolicy
 
   constructor(
     private readonly ctx?: Context,
+    catalog?: RemoteRpcCatalog,
+    getPolicy?: () => RemoteRpcPolicy,
     options: PluginPlatformRegistryOptions = {},
   ) {
-    this.authorizedPlugins = new Set(storedAuthorizedPlugins(options.authorizedPlugins))
-    this.dsBotEnabled = options.dsBotEnabled !== false
     this.now = options.now ?? (() => Date.now())
     this.updatedAt = this.now()
+    this.bindPolicy(catalog, getPolicy)
+  }
+
+  bindPolicy(catalog: RemoteRpcCatalog | undefined, getPolicy: (() => RemoteRpcPolicy) | undefined): void {
+    this.catalog = catalog
+    this.getPolicy = getPolicy
+    this.catalog?.setUiEndpointSource(() => this.collectUiEndpointOwners())
   }
 
   /**
-   * Explicitly register a third-party runtime plugin contribution bound to its
+   * Explicitly register a third-party declarative UI contribution bound to its
    * Cordis fiber lifecycle. Automatically unregisters when the fiber disposes.
    */
   register(pluginCtx: Context, contribution: RemotePluginContribution): () => Promise<void> {
+    if (!this.ctx) {
+      throw new Error('Plugin platform registry requires a Cordis host context.')
+    }
     const fiber = pluginCtx.fiber
-    if (this.ctx !== undefined) {
-      const knownFiber = [...this.ctx.registry.values()].some(runtime => [...runtime.fibers].includes(fiber))
-      if (!knownFiber) {
-        throw new Error('Unknown plugin contribution fiber.')
-      }
+    const packageName = resolveVerifiedPackageName(this.ctx, fiber, true)
+    if (!packageName) {
+      throw new Error('Unknown or unauthorized plugin contribution fiber.')
     }
-    if (!isFiberActive(fiber) && fiber.state !== 1) {
-      throw new Error('Plugin fiber is not active.')
+    if (typeof contribution.describeUi !== 'function') {
+      throw new Error('Remote plugin contribution must provide describeUi.')
     }
-    const rpcRoutes = normalizeRpcRoutes(contribution.rpcRoutes)
-    const preview = normalizeManifest(contribution.manifest, 'disabled-on-host', rpcRoutes)
+    const pluginId = contribution.manifest?.pluginId
+    if (typeof pluginId !== 'string' || !pluginSlugSchema.safeParse(pluginId).success) {
+      throw new Error('Invalid remote pluginId.')
+    }
+    if (RESERVED_PLUGIN_IDS.has(pluginId)) {
+      throw new Error('Reserved built-in pluginId cannot be overridden.')
+    }
+    const describeEndpoint = formatPluginUiDescribeEndpoint(pluginId)
+    if (!isValidPluginUiEndpoint(describeEndpoint)) {
+      throw new Error('Invalid plugin UI describe endpoint.')
+    }
+    const declaredActions = normalizeDeclaredActions(pluginId, contribution.actions)
+    const preview = normalizeManifest(
+      contribution.manifest,
+      packageName,
+      'disabled-on-host',
+      declaredActions,
+      [],
+      [describeEndpoint, ...declaredActions.map(actionId => formatPluginUiActionEndpoint(pluginId, actionId))],
+    )
     if (!preview) {
       throw new Error('Invalid remote plugin manifest.')
-    }
-    if (preview.pluginId === 'ds-bot') {
-      throw new Error('Reserved built-in pluginId cannot be overridden.')
     }
     if (this.registered.has(preview.pluginId)) {
       throw new Error(`Plugin "${preview.pluginId}" is already registered.`)
     }
+
     const record: RegisteredPluginRecord = {
       pluginId: preview.pluginId,
+      packageName,
       fiber,
       contribution,
     }
     return fiber.effect(() => {
       this.registered.set(record.pluginId, record)
       this.bumpRevision()
+      this.catalog?.revalidateUi()
       return () => {
         if (this.registered.get(record.pluginId) === record) {
           this.registered.delete(record.pluginId)
           this.bumpRevision()
           this.notifyRevocation(record.pluginId)
+          this.catalog?.revalidateUi()
         }
       }
     }, `plugin-platform: ${record.pluginId}`)
   }
 
-  getAuthorizedPlugins(): string[] {
-    return [...this.authorizedPlugins].sort((a, b) => a.localeCompare(b))
-  }
-
-  isAuthorized(pluginId: string): boolean {
-    if (pluginId === 'ds-bot') return this.dsBotEnabled
-    return this.authorizedPlugins.has(pluginId)
-  }
-
-  /** Update Host-local authorized third-party plugin IDs. */
-  setAuthorizedPlugins(pluginIds: readonly string[]): void {
-    const next = new Set(storedAuthorizedPlugins(pluginIds))
-    const revoked: string[] = []
-    let changed = next.size !== this.authorizedPlugins.size
-    for (const previous of this.authorizedPlugins) {
-      if (!next.has(previous)) {
-        changed = true
-        revoked.push(previous)
-      }
-    }
-    if (!changed) {
-      for (const candidate of next) {
-        if (!this.authorizedPlugins.has(candidate)) {
-          changed = true
-          break
-        }
-      }
-    }
-    if (!changed) return
-    this.authorizedPlugins = next
-    this.bumpRevision()
-    for (const pluginId of revoked) {
-      this.notifyRevocation(pluginId)
-    }
-  }
-
-  setDsBotEnabled(enabled: boolean): void {
-    if (this.dsBotEnabled === enabled) return
-    this.dsBotEnabled = enabled
-    this.bumpRevision()
-    if (!enabled) this.notifyRevocation('ds-bot')
-  }
-
-  subscribeRevocation(listener: (pluginId: string) => void): () => void {
+  /**
+   * Subscribe to plugin unregister and Host policy revalidation events.
+   * Passing `undefined` as `pluginId` indicates a global policy recheck.
+   */
+  subscribeRevocation(listener: (pluginId?: string) => void): () => void {
     this.revocationListeners.add(listener)
+    const onPolicyChange = () => {
+      this.bumpRevision()
+      listener(undefined)
+    }
+    this.catalog?.uiChecks.add(onPolicyChange)
     return () => {
       this.revocationListeners.delete(listener)
+      this.catalog?.uiChecks.delete(onPolicyChange)
     }
   }
 
@@ -463,20 +337,6 @@ export class PluginPlatformRegistry {
     })
   }
 
-  listLocalSettingsPlugins(): LocalPluginPlatformEntry[] {
-    return this.discoverAll().map(entry => ({
-      pluginId: entry.pluginId,
-      displayName: entry.manifest.displayName,
-      ...(entry.manifest.description === undefined ? {} : { description: entry.manifest.description }),
-      version: entry.manifest.version,
-      uiMode: entry.manifest.uiMode,
-      status: entry.manifest.status,
-      authorized: entry.isAuthorized(),
-      builtIn: entry.builtIn,
-      permissionsSummary: entry.manifest.permissionsSummary,
-    }))
-  }
-
   resolveExecutable(pluginId: string): ResolvedExecutablePlugin | undefined {
     return this.discoverAll().find(entry => entry.pluginId === pluginId)
   }
@@ -490,7 +350,7 @@ export class PluginPlatformRegistry {
     this.updatedAt = this.now()
   }
 
-  private notifyRevocation(pluginId: string): void {
+  private notifyRevocation(pluginId?: string): void {
     for (const listener of this.revocationListeners) {
       try {
         listener(pluginId)
@@ -512,169 +372,155 @@ export class PluginPlatformRegistry {
     }
   }
 
-  private discoverAll(): ResolvedExecutablePlugin[] {
-    const byId = new Map<string, ResolvedExecutablePlugin>()
-    const addEntry = (entry: ResolvedExecutablePlugin) => {
-      if (byId.size >= MAX_PLUGIN_CATALOG_ENTRIES || byId.has(entry.pluginId)) return
-      byId.set(entry.pluginId, entry)
+  /**
+   * Supply exact `ui <pluginId>/... -> packageName` ownership to `RemoteRpcCatalog`
+   * so Host Settings displays and grants declarative plugin endpoints through
+   * the single unified `remoteRpcPluginGrants` snapshot model.
+   */
+  private collectUiEndpointOwners(): Map<string, string> {
+    const owners = new Map<string, string>()
+    for (const candidate of this.discoverCandidates()) {
+      for (const endpoint of candidate.allEndpoints) {
+        owners.set(endpoint, owners.has(endpoint) ? '' : candidate.packageName)
+      }
+    }
+    return owners
+  }
+
+  private discoverCandidates(): DiscoveredPluginCandidate[] {
+    if (!this.ctx) return []
+    const byId = new Map<string, DiscoveredPluginCandidate>()
+    const conflictedIds = new Set<string>()
+
+    const addCandidate = (candidate: DiscoveredPluginCandidate) => {
+      if (RESERVED_PLUGIN_IDS.has(candidate.pluginId)) return
+      if (conflictedIds.has(candidate.pluginId)) return
+      const existing = byId.get(candidate.pluginId)
+      if (existing) {
+        // Fail closed on duplicate pluginId claims across providers/packages.
+        if (existing.packageName !== candidate.packageName) {
+          byId.delete(candidate.pluginId)
+          conflictedIds.add(candidate.pluginId)
+        }
+        return
+      }
+      if (byId.size >= MAX_PLUGIN_CATALOG_ENTRIES) return
+      byId.set(candidate.pluginId, candidate)
     }
 
     // 1. Explicitly registered runtime contributions
     for (const record of this.registered.values()) {
-      const loaderInfo = resolveFiberLoaderPackage(this.ctx, record.fiber)
-      const live = isFiberActive(record.fiber) && !loaderInfo.disabled
-      if (!live) continue
-      const rpcRoutes = normalizeRpcRoutes(record.contribution.rpcRoutes)
-      const authorized = this.isAuthorized(record.pluginId)
-      const status: PluginStatus = authorized ? 'ready' : 'disabled-on-host'
-      const manifest = normalizeManifest(record.contribution.manifest, status, rpcRoutes)
-      if (!manifest) continue
-      addEntry({
-        pluginId: manifest.pluginId,
-        manifest,
-        builtIn: false,
+      const currentPackage = resolveVerifiedPackageName(this.ctx, record.fiber)
+      if (!currentPackage || currentPackage !== record.packageName) continue
+      const describeEndpoint = formatPluginUiDescribeEndpoint(record.pluginId)
+      if (!isValidPluginUiEndpoint(describeEndpoint)) continue
+      const declaredActions = normalizeDeclaredActions(record.pluginId, record.contribution.actions)
+      const allEndpoints = [
+        describeEndpoint,
+        ...declaredActions.map(actionId => formatPluginUiActionEndpoint(record.pluginId, actionId)),
+      ]
+      addCandidate({
+        pluginId: record.pluginId,
+        packageName: record.packageName,
+        contribution: record.contribution,
+        declaredActions,
+        describeEndpoint,
+        allEndpoints,
         isLive: () => {
           if (this.registered.get(record.pluginId) !== record) return false
-          const currentLoader = resolveFiberLoaderPackage(this.ctx, record.fiber)
-          return isFiberActive(record.fiber) && !currentLoader.disabled
+          return resolveVerifiedPackageName(this.ctx, record.fiber) === record.packageName
         },
-        isAuthorized: () => this.isAuthorized(manifest.pluginId),
-        describeUi: record.contribution.describeUi?.bind(record.contribution),
-        handleAction: record.contribution.handleAction?.bind(record.contribution),
-        rpcRoutes,
       })
     }
 
-    // 2. Auto-discovered Cordis runtime service contributions (zero Remote source edits)
-    if (this.ctx) {
-      const store = (this.ctx.reflect as unknown as { store?: Record<symbol, CordisReflectImplLike> }).store
-      if (store && typeof store === 'object') {
-        for (const sym of Object.getOwnPropertySymbols(store)) {
-          const impl = store[sym]
-          if (!impl || !impl.ctx?.fiber) continue
-          const fiber = impl.ctx.fiber
-          const loaderInfo = resolveFiberLoaderPackage(this.ctx, fiber)
-          if (!isFiberActive(fiber) || loaderInfo.disabled) continue
-          if (loaderInfo.name && isBuiltInPluginPackage(loaderInfo.name)) continue
-          const contribution = extractContribution(impl.value)
-          if (!contribution) continue
-          const rpcRoutes = normalizeRpcRoutes(contribution.rpcRoutes)
-          const pluginId = contribution.manifest.pluginId
-          if (pluginId === 'ds-bot' || byId.has(pluginId)) continue
-          const status: PluginStatus = this.isAuthorized(pluginId) ? 'ready' : 'disabled-on-host'
-          const manifest = normalizeManifest(contribution.manifest, status, rpcRoutes)
-          if (!manifest) continue
-          const expectedValue = impl.value
-          addEntry({
-            pluginId: manifest.pluginId,
-            manifest,
-            builtIn: false,
-            isLive: () => {
-              const currentStore = (this.ctx?.reflect as unknown as { store?: Record<symbol, CordisReflectImplLike> }).store
-              const currentImpl = currentStore?.[sym]
-              if (!currentImpl || currentImpl.value !== expectedValue || currentImpl.ctx?.fiber !== fiber) return false
-              const currentLoader = resolveFiberLoaderPackage(this.ctx, fiber)
-              return isFiberActive(fiber) && !currentLoader.disabled
-            },
-            isAuthorized: () => this.isAuthorized(manifest.pluginId),
-            describeUi: contribution.describeUi?.bind(contribution),
-            handleAction: contribution.handleAction?.bind(contribution),
-            rpcRoutes,
-          })
-        }
-      }
-
-      // 3. Auto-discovered Cordis WebServer `kind: 'prefix'` HTTP route plugins & Grind
-      for (const observed of listObservedPrefixRoutes(this.ctx)) {
-        if (isBuiltInPluginPackage(observed.packageName)) continue
-        const routeContribution = extractContribution(observed.route)
-          ?? extractContribution(observed.route.handler)
-          ?? extractContribution(observed.route.resource)
-
-        if (routeContribution) {
-          const rpcRoutes = normalizeRpcRoutes(
-            routeContribution.rpcRoutes ?? (isSafePluginRpcPath(observed.path)
-              ? [{ methods: ['GET'], pathPrefix: observed.path }]
-              : []),
-            observed.path,
-          )
-          const pluginId = routeContribution.manifest.pluginId
-          if (pluginId === 'ds-bot' || byId.has(pluginId)) continue
-          const status: PluginStatus = this.isAuthorized(pluginId) ? 'ready' : 'disabled-on-host'
-          const manifest = normalizeManifest(routeContribution.manifest, status, rpcRoutes)
-          if (!manifest) continue
-          addEntry({
-            pluginId: manifest.pluginId,
-            manifest,
-            builtIn: false,
-            isLive: () => this.ctx !== undefined
-              && isObservedPrefixRouteActive(this.ctx, observed.route, observed.packageName),
-            isAuthorized: () => this.isAuthorized(manifest.pluginId),
-            describeUi: routeContribution.describeUi?.bind(routeContribution),
-            handleAction: routeContribution.handleAction?.bind(routeContribution),
-            rpcRoutes,
-            httpPrefix: observed.path,
-          })
-          continue
-        }
-
-        // Grind (`dsh-grind` / `dsh-diagnostic-tutor`) automatic hybrid compatibility
-        if (GRIND_PACKAGE_PATTERN.test(observed.packageName) && isSafePluginRpcPath(observed.path) && !byId.has('dsh-grind')) {
-          const grindContribution = createGrindContribution(observed)
-          const rpcRoutes = normalizeRpcRoutes(grindContribution.rpcRoutes, observed.path)
-          const status: PluginStatus = this.isAuthorized('dsh-grind') ? 'ready' : 'disabled-on-host'
-          const manifest = normalizeManifest(grindContribution.manifest, status, rpcRoutes)
-          if (!manifest) continue
-          addEntry({
-            pluginId: manifest.pluginId,
-            manifest,
-            builtIn: false,
-            isLive: () => this.ctx !== undefined
-              && isObservedPrefixRouteActive(this.ctx, observed.route, observed.packageName),
-            isAuthorized: () => this.isAuthorized('dsh-grind'),
-            describeUi: grindContribution.describeUi,
-            handleAction: grindContribution.handleAction,
-            rpcRoutes,
-            httpPrefix: observed.path,
-          })
-        }
-      }
-
-      // 4. Built-in DS Bot compatibility entry (`custom-native`, preserves existing channel)
-      const dsBot = isDsBotInstalledOrActive(this.ctx)
-      if (dsBot.present && !byId.has('ds-bot')) {
-        const status: PluginStatus = !this.dsBotEnabled
-          ? 'disabled-on-host'
-          : dsBot.active ? 'ready' : 'unavailable'
-        const manifest = normalizeManifest({
-          pluginId: 'ds-bot',
-          displayName: 'DS Bot',
-          description: 'Built-in DS Bot native workspace and team channel.',
-          version: '1.0.0',
-          icon: 'bot',
-          category: 'communication',
-          uiMode: 'custom-native',
-          capabilities: ['custom-native.v1'],
-          permissionsSummary: {
-            readOnly: false,
-            allowedMethods: ['POST'],
-            allowedPathPrefixes: ['/api/bot'],
-            notes: 'Built-in DS Bot native channel.',
+    // 2. Auto-discovered Cordis runtime service contributions via Symbol.for('dsh.remote.plugin.v1')
+    const store = (this.ctx.reflect as unknown as { store?: Record<symbol, CordisReflectImplLike> }).store
+    if (store && typeof store === 'object') {
+      for (const sym of Object.getOwnPropertySymbols(store)) {
+        const impl = store[sym]
+        const fiber = impl?.ctx?.fiber
+        if (!impl || !fiber) continue
+        const packageName = resolveVerifiedPackageName(this.ctx, fiber)
+        if (!packageName) continue
+        const contribution = extractTaggedContribution(impl.value)
+        if (!contribution) continue
+        const pluginId = contribution.manifest.pluginId
+        if (typeof pluginId !== 'string' || !pluginSlugSchema.safeParse(pluginId).success) continue
+        const describeEndpoint = formatPluginUiDescribeEndpoint(pluginId)
+        if (!isValidPluginUiEndpoint(describeEndpoint)) continue
+        const declaredActions = normalizeDeclaredActions(pluginId, contribution.actions)
+        const allEndpoints = [
+          describeEndpoint,
+          ...declaredActions.map(actionId => formatPluginUiActionEndpoint(pluginId, actionId)),
+        ]
+        const expectedValue = impl.value
+        addCandidate({
+          pluginId,
+          packageName,
+          contribution,
+          declaredActions,
+          describeEndpoint,
+          allEndpoints,
+          isLive: () => {
+            const currentStore = (this.ctx?.reflect as unknown as { store?: Record<symbol, CordisReflectImplLike> }).store
+            const currentImpl = currentStore?.[sym]
+            if (!currentImpl || currentImpl.value !== expectedValue || currentImpl.ctx?.fiber !== fiber) return false
+            return resolveVerifiedPackageName(this.ctx, fiber) === packageName
           },
-        }, status, [])
-        if (manifest) {
-          addEntry({
-            pluginId: 'ds-bot',
-            manifest,
-            builtIn: true,
-            isLive: () => isDsBotInstalledOrActive(this.ctx).active,
-            isAuthorized: () => this.dsBotEnabled,
-            rpcRoutes: [],
-          })
-        }
+        })
       }
     }
 
     return [...byId.values()].sort((a, b) => a.pluginId.localeCompare(b.pluginId))
+  }
+
+  private discoverAll(): ResolvedExecutablePlugin[] {
+    const policy = this.getPolicy?.()
+    const resolved: ResolvedExecutablePlugin[] = []
+
+    for (const candidate of this.discoverCandidates()) {
+      const declaredActionSet = new Set(candidate.declaredActions)
+      const isEndpointAuthorized = (endpoint: string): boolean => {
+        const currentPolicy = this.getPolicy?.()
+        return Boolean(currentPolicy?.allowsUi(candidate.packageName, endpoint))
+      }
+      const isDescribeAuthorized = () => isEndpointAuthorized(candidate.describeEndpoint)
+      const isActionAuthorized = (actionId: string): boolean => {
+        if (!declaredActionSet.has(actionId)) return false
+        return isEndpointAuthorized(formatPluginUiActionEndpoint(candidate.pluginId, actionId))
+      }
+
+      const grantedEndpoints = candidate.allEndpoints.filter(ep => Boolean(policy?.allowsUi(candidate.packageName, ep)))
+      const pendingEndpoints = candidate.allEndpoints.filter(ep => !policy?.allowsUi(candidate.packageName, ep))
+      const status: PluginStatus = Boolean(policy?.allowsUi(candidate.packageName, candidate.describeEndpoint))
+        ? 'ready'
+        : 'disabled-on-host'
+
+      const manifest = normalizeManifest(
+        candidate.contribution.manifest,
+        candidate.packageName,
+        status,
+        candidate.declaredActions,
+        grantedEndpoints,
+        pendingEndpoints,
+      )
+      if (!manifest) continue
+
+      resolved.push({
+        pluginId: manifest.pluginId,
+        packageName: candidate.packageName,
+        manifest,
+        describeEndpoint: candidate.describeEndpoint,
+        declaredActions: candidate.declaredActions,
+        isLive: candidate.isLive,
+        isDescribeAuthorized,
+        isActionAuthorized,
+        isEndpointAuthorized,
+        describeUi: candidate.contribution.describeUi!.bind(candidate.contribution),
+        handleAction: candidate.contribution.handleAction?.bind(candidate.contribution),
+      })
+    }
+
+    return resolved
   }
 }

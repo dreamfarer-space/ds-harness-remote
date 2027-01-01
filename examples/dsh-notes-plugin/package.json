@@ -1,0 +1,10 @@
+{
+  "name": "dsh-notes-plugin",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Standalone Notes & Todo declarative UI plugin example for DS Harness Remote",
+  "license": "MIT",
+  "keywords": ["dsh-plugin"],
+  "main": "./index.js",
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
+}

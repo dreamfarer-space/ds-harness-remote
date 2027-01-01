@@ -17,6 +17,7 @@ import {
   Sliders,
   X,
 } from 'lucide-react-native'
+import type { PluginManifest } from '@ds-harness-remote/protocol'
 import type { AgentBackend } from '../../types'
 import { strings } from '../../locales/i18n'
 import { harnessDisplayName } from '../../lib/handoff-preview'
@@ -38,6 +39,7 @@ export interface DrawerBrandHeaderProps {
   onDismissMembership: () => void
   onGrind?: () => void
   onOpenUsageQuota?: () => void
+  onOpenPlugin?: (plugin: PluginManifest) => void
   onSwitchMode: (nextMode: 'agent' | 'bot') => void
   onOpenAppMenu: () => void
 }
@@ -54,6 +56,7 @@ export function DrawerBrandHeader({
   onSwitchMode,
   onGrind,
   onOpenUsageQuota,
+  onOpenPlugin,
   onOpenAppMenu,
 }: DrawerBrandHeaderProps) {
   const brandName = inline ? 'DSH Remote' : 'DS Harness Remote'
@@ -117,6 +120,7 @@ export function DrawerBrandHeader({
         <ModeSwitchButton
           onGrind={onGrind}
           onOpenUsageQuota={onOpenUsageQuota}
+          onOpenPlugin={onOpenPlugin}
           round
           onPress={() => { Keyboard.dismiss(); onSwitchMode('bot') }}
         />

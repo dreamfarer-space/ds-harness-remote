@@ -2753,23 +2753,29 @@ A Host that reports aggregated subscription quota windows and official account b
 
 ### Universal Third-Party Plugin Platform (`plugin.platform.v1`)
 
-> 第三方 DSH 插件接入指南、声明式原生 UI 示例与安全红线详见 [通用第三方插件平台开发指南](plugin-platform.md)。
+> 第三方 DSH 插件接入指南、声明式原生 UI 示例（[`examples/dsh-notes-plugin/`](../examples/dsh-notes-plugin/)）与安全红线详见 [通用第三方插件平台开发指南](plugin-platform.md)。
 
-支持通用第三方插件发现、声明式原生 UI 与受控桥接 RPC 的 Host 在已认证 Noise 加密通道内的 `harness.transport.describe` 中宣告能力 `plugin.platform.v1`，并可附带可选只读摘要字段 `pluginCatalog`。未宣告 `plugin.platform.v1` 且缺省 `pluginCatalog` 的旧版 Host 保持完全向后兼容：客户端仅展示既有内置能力，不主动发起 `plugin.platform.v1` RPC。
+支持通用第三方插件发现与声明式原生 UI 的 Host 在已认证 Noise 加密通道内的 `harness.transport.describe` 中宣告能力 `plugin.platform.v1`，并可附带可选只读摘要字段 `pluginCatalog`。未宣告 `plugin.platform.v1` 且缺省 `pluginCatalog` 的旧版 Host 保持完全向后兼容：客户端仅展示既有内置能力，不主动发起 `plugin.platform.v1` RPC。
+
+普通第三方插件后端 RPC / HTTP / 流式能力继续复用 `plugin.route.call`、`harness.remote.call`、`plugin.stream.v1`，与声明式 UI 共用 Host 本地 `remoteRpcPluginGrants` 包级精确快照授权模型。
 
 #### 1. 发现与插件清单（`PluginCatalogSummary` / `PluginManifest`）
 
 - `harness.transport.describe` 可选只读字段 `pluginCatalog`：`{ version: 1, revision?, updatedAt?, plugins }`。
 - `plugins` 最多 32 项（`MAX_PLUGIN_CATALOG_ENTRIES = 32`），`pluginId` 在目录内必须唯一。
+- 第三方插件通过公开契约符号 `Symbol.for('dsh.remote.plugin.v1')` 声明贡献，Host 侧必须结合真实 Cordis fiber 与 Loader 校验其 `packageName` 归属。
 - 每条 `PluginManifest` 严格校验（`.strict()`，拒绝未知字段与原型污染键 `__proto__` / `constructor` / `prototype`）：
-  - `pluginId`：严格 slug，匹配 `/^[a-z0-9][a-z0-9._-]{0,63}$/`。
+  - `pluginId`：严格 slug，匹配 `/^[a-z0-9][a-z0-9._-]{0,63}$/`（拒绝内置保留 ID）。
+  - `packageName`（可选）：由 Host Loader 核验后的真实包名。
   - `displayName`（1..80 字符，非纯空白）、可选 `description`（≤240 字符）、`version`（匹配 `/^[a-zA-Z0-9][a-zA-Z0-9.+_-]{0,63}$/`）。
   - `icon`（可选）：仅接受受控图标 token（`/^[a-z0-9][a-z0-9_-]{0,47}$/`），严禁外部 URL、`data:`、`javascript:` 或内联 SVG/脚本。
   - `category`（可选）：`'productivity' | 'learning' | 'developer' | 'media' | 'automation' | 'communication' | 'utility' | 'other'`。
   - `status`：`'ready' | 'disabled-on-host' | 'unavailable' | 'host-upgrade-required' | 'error'`。
   - `uiMode`：`'declarative-native' | 'custom-native' | 'hybrid'`。
-  - `capabilities`：去重字符串数组（最多 16 项），标准能力如 `declarative-ui.v1`、`plugin.rpc.v1`、`plugin.events.v1`。
-  - `permissionsSummary`：只读权限/路由白名单摘要（`readOnly?`、`allowedMethods?`、`allowedPathPrefixes?`、`scopes?`、`notes?`），严禁包含任何密钥、token、cookie 或宿主机本地绝对路径。
+  - `uiProtocolVersion`（可选，当前固定为 `1`）与 `compatibility`（可选版本兼容信息）。
+  - `capabilities`：去重字符串数组（最多 16 项），标准能力如 `declarative-ui.v1`、`plugin.events.v1`。
+  - `declaredActions`（可选）：插件显式声明的交互动作 ID 列表（最多 32 项）；未声明动作在 Host 侧默认拒绝。
+  - `permissionsSummary`：只读权限摘要（`readOnly?`、`grantedEndpoints?`、`pendingEndpoints?`、`scopes?`、`notes?`），其中 UI 端点采用 `ui <pluginId>/describe` 与 `ui <pluginId>/action/<actionId>` 格式，严禁包含任何密钥、token、cookie 或宿主机本地绝对路径。
   - `badge`（可选：`{ count?: 0..9999, text?: 1..24, tone? }`）与 `entryScreen`（可选 slug）。
 
 #### 2. 声明式原生 UI Schema（`DeclarativeUiDocument`, version `1`）
@@ -2784,20 +2790,17 @@ A Host that reports aggregated subscription quota windows and official account b
   - 安全降级：`unknown`（`{ type: 'unknown', id?, originalType, fallbackText? }`）。客户端解析到未识别的合法 slug 节点类型时安全降级为 `unknown`，避免整页崩溃；已知节点类型非法时 fail-closed 拒绝。
 - **边界与安全约束**：单文档总节点数上限 `256`（`MAX_DECLARATIVE_UI_NODES`），最大嵌套深度 `6`（`MAX_DECLARATIVE_UI_DEPTH`）；拒绝原型污染键、控制字符以及 `<script` / `<iframe>` / `javascript:` / 内联事件属性等危险标记。
 
-#### 3. 生命周期与受控桥接 RPC（仅限已认证 Noise 通道）
+#### 3. 生命周期与受控声明式 UI RPC（仅限已认证 Noise 通道）
 
-所有方法仅在已认证 Noise 加密隧道内执行，授权策略完全由 Host 本地 fail-closed 判定，远端不可提权：
+所有方法仅在已认证 Noise 加密隧道内执行，授权策略完全由 Host 本地 `remoteRpcPluginGrants` 精确快照 fail-closed 判定，远端不可提权，亦不可通过手动 `remoteRpcAllowlist` 绕过：
 
 - **`plugin.catalog.list`**：入参 `{ includeUnavailable?: boolean }`，返回 `{ version: 1, revision, updatedAt, plugins }`。
-- **`plugin.ui.describe`**：入参 `{ pluginId, screenId?, params? }`，返回 `{ pluginId, document, updatedAt? }`。
-- **`plugin.ui.action`**：入参 `{ pluginId, screenId, actionId, payload?, idempotencyKey? }`，返回 `PluginUiActionResult` 联合体：
+- **`plugin.ui.describe`**：入参 `{ pluginId, screenId?, params? }`，需授权 `ui <pluginId>/describe`，返回 `{ pluginId, document, updatedAt? }`。
+- **`plugin.ui.action`**：入参 `{ pluginId, screenId, actionId, payload?, idempotencyKey? }`，需 `actionId` 在 `declaredActions` 中声明且已授权 `ui <pluginId>/action/<actionId>`，返回 `PluginUiActionResult` 联合体：
   - `document`（整页替换，可选 `toast`）
   - `patch`（局部更新，可选 `toast`）
   - `navigate`（跳转子页面 `screenId` + `params?` + `replace?`）
   - `toast`（短提示）
   - `open-harness-session`（跳转到受校验的 Harness/CodeX/ACP 会话 `sessionId`）
   - `noop`（无视图变更，可选 `toast`）
-- **`plugin.rpc.call`**：入参 `{ pluginId, method: 'GET' | 'POST' | 'PUT' | 'DELETE', path, query?, body? }`，返回 `{ status, data?, truncated? }`。
-  - `path` 必须为以 `/` 开头的规范相对路径（1..256 字符、1..12 段），严格拒绝 `..`、`.`、`//`、`\`、控制字符、协议前缀（`:`）、内嵌查询/片段（`?`/`#`）及编码穿越（`%2e`/`%2f`/`%5c`/`%00`）。
-  - `GET` 禁止携带 `body`；`body` 上限 `256 KiB`、`data` 上限 `1 MiB`、最大 JSON 深度 `12`，全程拒绝原型污染键。
-- **禁重放与防重入**：`plugin.ui.action` 以及 `POST`/`PUT`/`DELETE` 类型的 `plugin.rpc.call` 属于写操作，客户端必须实施单次提交防重入守卫，严禁在超时、断线或连接代次变更时静默重放。
+- **禁重放与防重入**：`plugin.ui.action` 属于非幂等写操作，客户端必须实施单次提交防重入守卫，严禁在超时、断线或连接代次变更时静默重放。

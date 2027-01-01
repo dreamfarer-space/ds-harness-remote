@@ -20081,11 +20081,10 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
   }).strict();
 
   // packages/protocol/dist/plugin-platform.js
-  var PLUGIN_CATALOG_SCHEMA_VERSION = 1, MAX_PLUGIN_CATALOG_ENTRIES = 32, MAX_PLUGIN_CAPABILITIES = 16, MAX_PLUGIN_ALLOWED_PATH_PREFIXES = 16, MAX_PLUGIN_PERMISSION_SCOPES = 16, MAX_PLUGIN_RPC_PATH_LENGTH = 256, MAX_PLUGIN_RPC_PATH_SEGMENTS = 12, MAX_PLUGIN_RPC_QUERY_ENTRIES = 32, MAX_PLUGIN_RPC_BODY_BYTES = 256 * 1024, MAX_PLUGIN_RPC_RESPONSE_BYTES = 1024 * 1024, MAX_PLUGIN_RPC_JSON_DEPTH = 12, PLUGIN_PLATFORM_METHODS = [
+  var PLUGIN_CATALOG_SCHEMA_VERSION = 1, MAX_PLUGIN_CATALOG_ENTRIES = 32, MAX_PLUGIN_CAPABILITIES = 16, MAX_PLUGIN_DECLARED_ACTIONS = 32, MAX_PLUGIN_PERMISSION_ENDPOINTS = 64, MAX_PLUGIN_PERMISSION_SCOPES = 16, PLUGIN_PLATFORM_METHODS = [
     "plugin.catalog.list",
     "plugin.ui.describe",
-    "plugin.ui.action",
-    "plugin.rpc.call"
+    "plugin.ui.action"
   ], pluginStatuses = [
     "ready",
     "disabled-on-host",
@@ -20105,7 +20104,8 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     "communication",
     "utility",
     "other"
-  ], pluginRpcHttpMethods = ["GET", "POST", "PUT", "DELETE"], PLUGIN_RPC_SEGMENT_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/, PLUGIN_VERSION_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9.+_-]{0,63}$/, CONTROL_CHAR_PATTERN2 = /[\u0000-\u001F\u007F]/, SENSITIVE_VALUE_PATTERNS = [
+  ], PLUGIN_VERSION_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9.+_-]{0,63}$/, PLUGIN_PACKAGE_NAME_PATTERN = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/, CONTROL_CHAR_PATTERN2 = /[\u0000-\u001F\u007F]/;
+  var SENSITIVE_VALUE_PATTERNS = [
     /\bbearer\s+\S/i,
     /\b(?:sk|pk|ghp|gho|xoxb|xoxp|eyJ)[A-Za-z0-9_-]{8,}/,
     /file:\/\//i,
@@ -20121,35 +20121,27 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         return !0;
     return !1;
   }
-  function isSafePluginRpcPath(value) {
-    if (value.length === 0 || value.length > MAX_PLUGIN_RPC_PATH_LENGTH || !value.startsWith("/") || CONTROL_CHAR_PATTERN2.test(value) || value.includes("\\") || value.includes("?") || value.includes("#") || value.includes(":") || value.includes("//"))
-      return !1;
-    let lower = value.toLowerCase();
-    if (lower.includes("%2e") || lower.includes("%2f") || lower.includes("%5c") || lower.includes("%00"))
-      return !1;
-    let segments = value.slice(1).split("/");
-    if (segments.length === 0 || segments.length > MAX_PLUGIN_RPC_PATH_SEGMENTS)
-      return !1;
-    for (let segment of segments)
-      if (segment.length === 0 || segment === "." || segment === ".." || !PLUGIN_RPC_SEGMENT_PATTERN.test(segment))
-        return !1;
-    return !0;
-  }
-  var pluginPermissionsSummarySchema = external_exports.object({
+  var safeEndpointSummarySchema = external_exports.string().min(1).max(160).refine((value) => isSafeUiText(value) && !containsSensitiveLeak(value), "Endpoint summary must not contain secrets or host paths."), pluginPermissionsSummarySchema = external_exports.object({
     readOnly: external_exports.boolean().optional(),
-    allowedMethods: external_exports.array(external_exports.enum(pluginRpcHttpMethods)).max(pluginRpcHttpMethods.length).refine((methods) => new Set(methods).size === methods.length, "allowedMethods must be unique.").optional(),
-    allowedPathPrefixes: external_exports.array(external_exports.string().refine(isSafePluginRpcPath, "allowedPathPrefixes entries must be safe normalized API paths.")).max(MAX_PLUGIN_ALLOWED_PATH_PREFIXES).refine((prefixes) => new Set(prefixes).size === prefixes.length, "allowedPathPrefixes must be unique.").optional(),
+    declaredActions: external_exports.array(pluginActionIdSchema).max(MAX_PLUGIN_DECLARED_ACTIONS).refine((actions) => new Set(actions).size === actions.length, "declaredActions must be unique.").optional(),
+    grantedEndpoints: external_exports.array(safeEndpointSummarySchema).max(MAX_PLUGIN_PERMISSION_ENDPOINTS).refine((endpoints) => new Set(endpoints).size === endpoints.length, "grantedEndpoints must be unique.").optional(),
+    pendingEndpoints: external_exports.array(safeEndpointSummarySchema).max(MAX_PLUGIN_PERMISSION_ENDPOINTS).refine((endpoints) => new Set(endpoints).size === endpoints.length, "pendingEndpoints must be unique.").optional(),
     scopes: external_exports.array(pluginSlugSchema).max(MAX_PLUGIN_PERMISSION_SCOPES).refine((scopes) => new Set(scopes).size === scopes.length, "scopes must be unique.").optional(),
     notes: external_exports.string().max(200).refine((value) => isSafeUiText(value) && !containsSensitiveLeak(value), "permissionsSummary.notes must not contain secrets or host paths.").optional()
   }).strict(), pluginBadgeSchema = external_exports.object({
     count: external_exports.number().int().min(0).max(9999).optional(),
     text: external_exports.string().min(1).max(24).refine((value) => isSafeUiText(value) && value.trim().length > 0).optional(),
     tone: external_exports.enum(["neutral", "info", "success", "warning", "danger"]).optional()
-  }).strict().refine((badge) => badge.count !== void 0 || badge.text !== void 0, "Plugin badge must specify count or text."), pluginManifestSchema = external_exports.object({
+  }).strict().refine((badge) => badge.count !== void 0 || badge.text !== void 0, "Plugin badge must specify count or text."), pluginCompatibilityInfoSchema = external_exports.object({
+    minProtocolVersion: external_exports.number().int().min(1).max(99).optional(),
+    minClientVersion: external_exports.string().regex(PLUGIN_VERSION_PATTERN).optional()
+  }).strict(), pluginPackageNameSchema = external_exports.string().max(214).regex(PLUGIN_PACKAGE_NAME_PATTERN), pluginManifestSchema = external_exports.object({
     pluginId: pluginSlugSchema,
+    packageName: pluginPackageNameSchema.optional(),
     displayName: external_exports.string().min(1).max(80).refine((value) => isSafeUiText(value) && value.trim().length > 0),
     description: external_exports.string().max(240).refine((value) => isSafeUiText(value) && !containsSensitiveLeak(value)).optional(),
     version: external_exports.string().regex(PLUGIN_VERSION_PATTERN),
+    uiProtocolVersion: external_exports.number().int().min(DECLARATIVE_UI_SCHEMA_VERSION).max(99).optional(),
     icon: pluginIconTokenSchema.optional(),
     category: external_exports.enum(pluginCategories).optional(),
     status: external_exports.enum(pluginStatuses),
@@ -20157,7 +20149,8 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     capabilities: external_exports.array(pluginSlugSchema).max(MAX_PLUGIN_CAPABILITIES).refine((caps) => new Set(caps).size === caps.length, "Plugin capabilities must be unique."),
     permissionsSummary: pluginPermissionsSummarySchema,
     badge: pluginBadgeSchema.optional(),
-    entryScreen: pluginSlugSchema.optional()
+    entryScreen: pluginSlugSchema.optional(),
+    compatibility: pluginCompatibilityInfoSchema.optional()
   }).strict(), nonNegativeSafeIntSchema2 = external_exports.number().int().min(0).safe(), pluginCatalogSummarySchema = external_exports.object({
     version: external_exports.literal(PLUGIN_CATALOG_SCHEMA_VERSION),
     revision: nonNegativeSafeIntSchema2.optional(),
@@ -20177,23 +20170,6 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     screenId: pluginSlugSchema.optional(),
     params: declarativeUiParamsSchema.optional()
   }).strict();
-  var pluginRpcCallRequestSchema = external_exports.object({
-    pluginId: pluginSlugSchema,
-    method: external_exports.enum(pluginRpcHttpMethods),
-    path: external_exports.string().refine(isSafePluginRpcPath, "Plugin RPC path must be a safe normalized relative path."),
-    query: declarativeUiParamsSchema.refine((query) => Object.keys(query).length <= MAX_PLUGIN_RPC_QUERY_ENTRIES, `At most ${MAX_PLUGIN_RPC_QUERY_ENTRIES} query entries are allowed.`).optional(),
-    body: external_exports.unknown().optional()
-  }).strict().refine((request) => request.method !== "GET" || request.body === void 0, "GET plugin RPC calls must not carry a request body.").refine((request) => request.body === void 0 || isSafeJsonValue(request.body, {
-    maxDepth: MAX_PLUGIN_RPC_JSON_DEPTH,
-    maxBytes: MAX_PLUGIN_RPC_BODY_BYTES
-  }), "Plugin RPC body must be a bounded JSON value without prototype pollution keys."), pluginRpcCallResultSchema = external_exports.object({
-    status: external_exports.number().int().min(100).max(599),
-    data: external_exports.unknown().optional(),
-    truncated: external_exports.boolean().optional()
-  }).strict().refine((result) => result.data === void 0 || isSafeJsonValue(result.data, {
-    maxDepth: MAX_PLUGIN_RPC_JSON_DEPTH,
-    maxBytes: MAX_PLUGIN_RPC_RESPONSE_BYTES
-  }), "Plugin RPC response data must be a bounded JSON value without prototype pollution keys.");
 
   // packages/protocol/dist/usage-quota.js
   init_page_globals();
@@ -21068,7 +21044,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
           values[field2.name] = field2.defaultValue;
           break;
         case "select": {
-          let defaultOption = field2.defaultValue !== void 0 && field2.options.some((option) => option.value === field2.defaultValue && option.disabled !== !0) ? field2.defaultValue : void 0;
+          let defaultOption = field2.defaultValue !== void 0 && field2.options.some((option) => option.value === field2.defaultValue && option.disabled !== !0) ? field2.defaultValue : field2.options.find((option) => option.disabled !== !0)?.value;
           values[field2.name] = defaultOption;
           break;
         }
@@ -21132,12 +21108,16 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     return plugin.status === "disabled-on-host" ? t("pluginPlatformDisabledHint") : plugin.status === "host-upgrade-required" ? t("pluginPlatformUpgradeHint") : plugin.status === "unavailable" ? t("pluginPlatformUnavailableHint") : t("pluginPlatformErrorHint");
   }
   function permissionSummaryLine(plugin, t) {
-    let perm = plugin.permissionsSummary, mode = perm.readOnly ? t("pluginPlatformReadOnly") : t("pluginPlatformReadWrite"), methods = perm.allowedMethods && perm.allowedMethods.length > 0 ? ` \xB7 ${perm.allowedMethods.join("/")}` : "";
-    return `${mode}${methods}`;
+    let perm = plugin.permissionsSummary, mode = perm.readOnly ? t("pluginPlatformReadOnly") : t("pluginPlatformReadWrite"), grantedCount = perm.grantedEndpoints?.length ?? 0, pendingCount = perm.pendingEndpoints?.length ?? 0, parts = [mode];
+    return plugin.packageName && parts.push(plugin.packageName), grantedCount > 0 && parts.push(`${grantedCount} granted`), pendingCount > 0 && parts.push(`${pendingCount} pending`), parts.join(" \xB7 ");
   }
   function createPluginPlatformAppCenter(React, portal) {
     function PluginPlatformAppCenter(props) {
-      let { open: open2, onClose, control, hostName, initialCatalog, t } = props, [catalog, setCatalog] = React.useState(initialCatalog), [catalogLoading, setCatalogLoading] = React.useState(!1), [catalogError, setCatalogError] = React.useState(void 0), [activePlugin, setActivePlugin] = React.useState(void 0), [screenStack, setScreenStack] = React.useState([]), [doc, setDoc] = React.useState(void 0), [docLoading, setDocLoading] = React.useState(!1), [docError, setDocError] = React.useState(void 0), [inFlightActionId, setInFlightActionId] = React.useState(void 0), [toast, setToast] = React.useState(void 0), [showPermissions, setShowPermissions] = React.useState(!1), [pendingConfirm, setPendingConfirm] = React.useState(void 0), [formStates, setFormStates] = React.useState({}), [formErrors, setFormErrors] = React.useState({}), [selectedTabs, setSelectedTabs] = React.useState({}), generationRef = React.useRef(0), refreshCatalog = async () => {
+      let { open: open2, onClose, control, hostName, initialCatalog, t } = props, [catalog, setCatalog] = React.useState(initialCatalog), [catalogLoading, setCatalogLoading] = React.useState(!1), [catalogError, setCatalogError] = React.useState(void 0), [activePlugin, setActivePlugin] = React.useState(void 0), [screenStack, setScreenStack] = React.useState([]), [doc, setDoc] = React.useState(void 0), [docLoading, setDocLoading] = React.useState(!1), [docError, setDocError] = React.useState(void 0), [inFlightActionId, setInFlightActionId] = React.useState(void 0), [toast, setToast] = React.useState(void 0), [showPermissions, setShowPermissions] = React.useState(!1), [pendingConfirm, setPendingConfirm] = React.useState(void 0), [formStates, setFormStates] = React.useState({}), [formErrors, setFormErrors] = React.useState({}), [selectedTabs, setSelectedTabs] = React.useState({}), generationRef = React.useRef(0), clearScreenTransientState = () => {
+        setDocError(void 0), setInFlightActionId(void 0), setToast(void 0), setPendingConfirm(void 0), setFormStates({}), setFormErrors({}), setSelectedTabs({});
+      }, resetPluginState = () => {
+        generationRef.current += 1, setActivePlugin(void 0), setScreenStack([]), setDoc(void 0), setDocLoading(!1), setShowPermissions(!1), clearScreenTransientState();
+      }, refreshCatalog = async () => {
         let gen = ++generationRef.current;
         setCatalogLoading(!0), setCatalogError(void 0);
         try {
@@ -21152,11 +21132,11 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         }
       };
       React.useEffect(() => {
-        open2 && (setCatalog(initialCatalog), refreshCatalog());
+        resetPluginState(), open2 && (setCatalog(initialCatalog), refreshCatalog());
       }, [open2, hostName]), React.useEffect(() => {
         if (!open2) return;
         let onKeyDown = (event) => {
-          event.key === "Escape" && (pendingConfirm !== void 0 ? setPendingConfirm(void 0) : showPermissions ? setShowPermissions(!1) : activePlugin !== void 0 ? (setActivePlugin(void 0), setScreenStack([]), setDoc(void 0)) : onClose());
+          event.key === "Escape" && (pendingConfirm !== void 0 ? setPendingConfirm(void 0) : showPermissions ? setShowPermissions(!1) : activePlugin !== void 0 ? resetPluginState() : onClose());
         };
         return pageDocument.addEventListener("keydown", onKeyDown), () => pageDocument.removeEventListener("keydown", onKeyDown);
       }, [open2, activePlugin, showPermissions, pendingConfirm, onClose]);
@@ -21180,7 +21160,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       }, openPlugin = (plugin) => {
         if (plugin.status !== "ready") return;
         let initialFrame = { screenId: plugin.entryScreen ?? "home" };
-        setActivePlugin(plugin), setScreenStack([initialFrame]), setDoc(void 0), setDocError(void 0), setToast(void 0), setShowPermissions(!1), setFormStates({}), setFormErrors({}), loadScreen(plugin, initialFrame);
+        setActivePlugin(plugin), setScreenStack([initialFrame]), setDoc(void 0), setShowPermissions(!1), clearScreenTransientState(), loadScreen(plugin, initialFrame);
       }, executeAction = async (actionId, payload) => {
         if (activePlugin === void 0 || inFlightActionId !== void 0) return;
         let screenId = screenStack[screenStack.length - 1]?.screenId ?? activePlugin.entryScreen ?? "home", gen = generationRef.current;
@@ -21508,9 +21488,9 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
               onClick: () => {
                 if (screenStack.length > 1) {
                   let nextStack = screenStack.slice(0, -1);
-                  setScreenStack(nextStack), loadScreen(activePlugin, nextStack[nextStack.length - 1]);
+                  setScreenStack(nextStack), clearScreenTransientState(), loadScreen(activePlugin, nextStack[nextStack.length - 1]);
                 } else
-                  setActivePlugin(void 0), setScreenStack([]), setDoc(void 0), setShowPermissions(!1);
+                  resetPluginState();
               }
             }, "\u2190") : null,
             React.createElement("strong", null, activePlugin !== void 0 ? doc?.title ?? activePlugin.displayName : t("pluginPlatformAppCenter"))
@@ -21518,11 +21498,12 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
           React.createElement(
             "div",
             { className: "dshRemotePageActions" },
+            activePlugin !== void 0 && doc?.headerActions && doc.headerActions.length > 0 ? doc.headerActions.map((action, index) => renderNode(action, index)) : null,
             activePlugin !== void 0 ? React.createElement("button", {
               type: "button",
               onClick: () => setShowPermissions((value) => !value)
             }, t("pluginPlatformPermissions")) : null,
-            React.createElement("button", {
+            activePlugin === void 0 || doc?.refreshable !== !1 ? React.createElement("button", {
               type: "button",
               disabled: activePlugin !== void 0 ? docLoading : catalogLoading,
               onClick: () => {
@@ -21532,7 +21513,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
                 } else
                   refreshCatalog();
               }
-            }, t("refreshRemoteShort")),
+            }, t("refreshRemoteShort")) : null,
             React.createElement("button", {
               type: "button",
               "aria-label": t("close"),
@@ -21574,10 +21555,15 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
             { className: "dshRemoteAppCard" },
             React.createElement("strong", null, t("pluginPlatformPermissions")),
             React.createElement("p", { className: "dshRemoteAppFieldHelp" }, permissionSummaryLine(activePlugin, t)),
-            activePlugin.permissionsSummary.allowedPathPrefixes && activePlugin.permissionsSummary.allowedPathPrefixes.length > 0 ? React.createElement(
+            activePlugin.permissionsSummary.grantedEndpoints && activePlugin.permissionsSummary.grantedEndpoints.length > 0 ? React.createElement(
               "p",
               { className: "dshRemoteAppFieldHelp" },
-              `${t("pluginPlatformPaths")}: ${activePlugin.permissionsSummary.allowedPathPrefixes.join(", ")}`
+              activePlugin.permissionsSummary.grantedEndpoints.join(" \xB7 ")
+            ) : null,
+            activePlugin.permissionsSummary.pendingEndpoints && activePlugin.permissionsSummary.pendingEndpoints.length > 0 ? React.createElement(
+              "p",
+              { className: "dshRemoteAppFieldHelp" },
+              `${t("remoteRpcPending")}: ${activePlugin.permissionsSummary.pendingEndpoints.join(" \xB7 ")}`
             ) : null,
             React.createElement("p", { className: "dshRemoteAppFieldHelp" }, t("pluginPlatformPermissionsReadOnlyNote"))
           ) : null,
@@ -23942,7 +23928,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       }).map(({ item, stream }) => {
         let selected = (key) => stream === void 0 ? !key.startsWith("stream ") : key === stream, plugin = { packageName: item.packageName, endpoints: item.endpoints.filter(selected) }, { packageName, endpoints } = plugin, saved = grants.find((item2) => item2.packageName === packageName)?.endpoints.filter(selected), grant = saved?.length ? { endpoints: saved } : void 0, label2 = stream ? packageName + " \xB7 " + stream : packageName, allowed = endpoints.filter((endpoint) => endpoint === BOT_ENDPOINT && packageName === "ds-bot" && settingsView?.config.dsBotEnabled === !0 || isAgentShareStream(packageName, endpoint) && settingsView?.config.agentShareEnabled === !0 || grant?.endpoints.includes(endpoint) || remoteRpcAllowlist.includes(endpoint)), pending = endpoints.filter((endpoint) => !allowed.includes(endpoint)), inactive = grant?.endpoints.filter((endpoint) => !endpoints.includes(endpoint)) ?? [], enabled = grant !== void 0 || allowed.length > 0, visible = enabled ? allowed : endpoints, counts = /* @__PURE__ */ new Map();
         for (let key of visible) {
-          let kind = stream ? "Stream" : key.startsWith("fetch ") ? "Fetch" : key.startsWith("web ") ? "WebServer" : "RPC";
+          let kind = stream ? "Stream" : key.startsWith("fetch ") ? "Fetch" : key.startsWith("web ") ? "WebServer" : key.startsWith("ui ") ? "UI" : "RPC";
           counts.set(kind, (counts.get(kind) ?? 0) + 1);
         }
         enabled && enabledPlugins++;
@@ -24041,70 +24027,6 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
               onClick: () => void updateRemoteRpc("save")
             }, t(remoteRpcAllowlistBusy ? "saving" : "remoteRpcAllowlistSave"))
           )
-        )
-      ), updatePluginPlatformAuth = async (pluginId, enabled) => {
-        if (!(busy || remoteRpcAllowlistBusy || !writable)) {
-          setRemoteRpcAllowlistBusy(!0), setRpcError(void 0), setNotice(void 0);
-          try {
-            let view = await props.control("settings.pluginPlatform.set", { pluginId, enabled });
-            applyView(view);
-          } catch (reason) {
-            setRpcError(messageOf(reason, t));
-          } finally {
-            setRemoteRpcAllowlistBusy(!1);
-          }
-        }
-      }, platformPlugins = settingsView?.pluginPlatformPlugins ?? [], thirdPartyPlatformPlugins = platformPlugins.filter((item) => !item.builtIn), authorizedPlatformCount = thirdPartyPlatformPlugins.filter((item) => item.authorized).length, platformPluginRows = platformPlugins.map((item) => {
-        let methods = item.permissionsSummary.allowedMethods?.join(", "), prefixes = item.permissionsSummary.allowedPathPrefixes?.join(", "), permissionParts = [
-          item.permissionsSummary.readOnly === !0 ? t("pluginPlatformReadOnly") : t("pluginPlatformReadWrite"),
-          ...methods ? [`${t("pluginPlatformMethods")}: ${methods}`] : [],
-          ...prefixes ? [`${t("pluginPlatformPaths")}: ${prefixes}`] : []
-        ];
-        return React.createElement(
-          "div",
-          { className: "dshRemoteRpcRow", key: `platform-${item.pluginId}` },
-          React.createElement(
-            "div",
-            { className: "dshRemoteRpcMethods" },
-            React.createElement("strong", null, `${item.displayName} v${item.version}`),
-            React.createElement("p", null, permissionParts.join(" \xB7 ")),
-            item.permissionsSummary.notes ? React.createElement("p", null, item.permissionsSummary.notes) : null,
-            item.builtIn ? React.createElement("p", null, t("pluginPlatformBuiltIn")) : item.status === "unavailable" ? React.createElement("p", null, t("pluginPlatformUnavailable")) : null
-          ),
-          item.builtIn ? null : React.createElement("input", {
-            type: "checkbox",
-            role: "switch",
-            className: "dshRemoteSwitch",
-            "aria-label": `${item.displayName} (${item.pluginId})`,
-            checked: item.authorized,
-            disabled: rpcDisabled,
-            onChange: (event) => void updatePluginPlatformAuth(item.pluginId, event.target.checked)
-          })
-        );
-      }), pluginPlatformSetting = React.createElement(
-        "details",
-        { className: "dshRemoteAuthorizationSetting dshRemoteAcpSetting" },
-        settingsSummary(
-          t("pluginPlatformTitle"),
-          t("pluginPlatformHint"),
-          thirdPartyPlatformPlugins.length ? `${authorizedPlatformCount}/${thirdPartyPlatformPlugins.length}` : void 0
-        ),
-        React.createElement(
-          "div",
-          { className: "dshRemoteRpcAccess" },
-          React.createElement(
-            "div",
-            { className: "dshRemoteRpcFooter" },
-            React.createElement("p", { role: "note" }, t("remoteRpcAllowlistRisk")),
-            React.createElement("button", {
-              type: "button",
-              className: "dshRemoteAcpActionBtn",
-              disabled: busy || remoteRpcAllowlistBusy,
-              onClick: () => void updateRemoteRpc("refresh")
-            }, t("refreshRemoteShort"))
-          ),
-          platformPluginRows.length > 0 ? React.createElement("div", { className: "dshRemoteAgentList" }, platformPluginRows) : React.createElement("p", null, t("pluginPlatformEmpty")),
-          rpcError ? React.createElement("div", { role: "alert", className: "dshRemoteError" }, rpcError) : null
         )
       ), remoteRpcAllowlistSetting = React.createElement(
         "details",
@@ -24972,7 +24894,6 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
             sidebarEntrySetting,
             hiveSetting,
             acpSetting,
-            pluginPlatformSetting,
             remoteRpcAllowlistSetting,
             React.createElement(ModelSharingSection, {
               control: props.control,
@@ -25055,7 +24976,6 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
             sidebarEntrySetting,
             hiveSetting,
             acpSetting,
-            pluginPlatformSetting,
             remoteRpcAllowlistSetting,
             React.createElement(ModelSharingSection, {
               control: props.control,

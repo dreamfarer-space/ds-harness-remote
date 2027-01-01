@@ -1,11 +1,12 @@
 import {
-  MAX_PLUGIN_RPC_JSON_DEPTH,
-  MAX_PLUGIN_RPC_RESPONSE_BYTES,
   MAX_SECURE_MESSAGE_BYTES,
   type DeclarativeUiDocument,
   type PluginUiActionResult,
 } from '@ds-harness-remote/protocol'
 import { RpcError } from '../safe-error.js'
+
+const MAX_PLUGIN_RPC_JSON_DEPTH = 10
+const MAX_PLUGIN_RPC_RESPONSE_BYTES = 128 * 1024
 
 const PROTOTYPE_POLLUTION_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 

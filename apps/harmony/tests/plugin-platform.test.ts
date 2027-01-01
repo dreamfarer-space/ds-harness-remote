@@ -43,21 +43,23 @@ describe('HarmonyOS plugin.platform.v1 alignment', () => {
           updatedAt: 1700000000000,
           plugins: [
             {
-              pluginId: 'dsh-grind',
-              name: 'DSH Grind',
-              description: 'Diagnostic tutor',
+              pluginId: 'acme-notes',
+              packageName: 'dsh-notes-plugin',
+              displayName: 'Acme Notes',
+              description: 'Local notes and todos',
               version: '1.2.0',
-              icon: 'graduation-cap',
+              icon: 'file',
               status: 'ready',
-              uiMode: 'hybrid',
+              uiMode: 'declarative-native',
               capabilities: ['declarative-ui.v1'],
-              entryScreenId: 'home',
+              entryScreen: 'home',
+              declaredActions: ['create', 'toggle'],
               permissionsSummary: {
-                readOnly: true,
-                allowedMethods: ['GET'],
-                allowedPathPrefixes: ['/api/grind'],
+                readOnly: false,
+                grantedEndpoints: ['ui acme-notes/describe', 'ui acme-notes/action/create'],
+                pendingEndpoints: [],
                 capabilities: ['declarative-ui.v1'],
-                notes: ['Read-only diagnostics'],
+                notes: 'Local notes storage',
               },
             },
           ],
@@ -69,7 +71,14 @@ describe('HarmonyOS plugin.platform.v1 alignment', () => {
     expect(modernFeatures.pluginPlatform).toBe(true)
     expect(modernFeatures.pluginCatalog?.revision).toBe(3)
     expect(modernFeatures.pluginCatalog?.plugins).toHaveLength(1)
-    expect(modernFeatures.pluginCatalog?.plugins[0].pluginId).toBe('dsh-grind')
+    expect(modernFeatures.pluginCatalog?.plugins[0].pluginId).toBe('acme-notes')
+    expect(modernFeatures.pluginCatalog?.plugins[0].name).toBe('Acme Notes')
+    expect(modernFeatures.pluginCatalog?.plugins[0].packageName).toBe('dsh-notes-plugin')
+    expect(modernFeatures.pluginCatalog?.plugins[0].entryScreenId).toBe('home')
+    expect(modernFeatures.pluginCatalog?.plugins[0].permissionsSummary.grantedEndpoints).toEqual([
+      'ui acme-notes/describe',
+      'ui acme-notes/action/create',
+    ])
 
     // 2. Legacy Host without plugin.platform.v1 or pluginCatalog
     const legacyCore = {
@@ -114,7 +123,7 @@ describe('HarmonyOS plugin.platform.v1 alignment', () => {
           status: 'disabled-on-host',
           statusReason: 'Enable locally on Host A',
           uiMode: 'declarative-native',
-          permissionsSummary: { readOnly: true, allowedMethods: [], allowedPathPrefixes: [] },
+          permissionsSummary: { readOnly: true, grantedEndpoints: [], pendingEndpoints: ['ui locked-plugin/describe'] },
         },
         {
           pluginId: 'ready-plugin',
@@ -122,7 +131,7 @@ describe('HarmonyOS plugin.platform.v1 alignment', () => {
           version: '1.0.0',
           status: 'ready',
           uiMode: 'declarative-native',
-          permissionsSummary: { readOnly: false, allowedMethods: ['GET', 'POST'], allowedPathPrefixes: ['/api'] },
+          permissionsSummary: { readOnly: false, grantedEndpoints: ['ui ready-plugin/describe'] },
         },
       ],
     })
@@ -182,6 +191,9 @@ describe('HarmonyOS plugin.platform.v1 alignment', () => {
           pluginId: 'demo-app',
           screenId,
           title: screenId === 'detail' ? 'Detail Screen' : 'Home Screen',
+          headerActions: [
+            { id: 'ha-1', type: 'action-button', label: 'New', actionId: 'do-toast', variant: 'primary' },
+          ],
           nodes: [
             { id: 'n1', type: 'text', text: 'Hello' },
             { id: 'n2', type: 'future-3d-widget', fallbackText: 'Safe fallback' },
@@ -205,6 +217,9 @@ describe('HarmonyOS plugin.platform.v1 alignment', () => {
         if (actionId === 'do-patch') {
           return Promise.resolve({
             kind: 'patch',
+            headerActions: [
+              { id: 'ha-2', type: 'action-button', label: 'Done', actionId: 'do-toast', variant: 'secondary' },
+            ],
             nodes: [{ id: 'n1', type: 'text', text: 'Patched Hello' }],
           })
         }
@@ -233,7 +248,7 @@ describe('HarmonyOS plugin.platform.v1 alignment', () => {
           version: '1.0.0',
           status: 'ready',
           uiMode: 'declarative-native',
-          permissionsSummary: { readOnly: false, allowedMethods: ['GET', 'POST'], allowedPathPrefixes: ['/api'] },
+          permissionsSummary: { readOnly: false, grantedEndpoints: ['ui demo-app/describe'] },
         },
       ],
     })
@@ -242,6 +257,8 @@ describe('HarmonyOS plugin.platform.v1 alignment', () => {
     const loaded = await state.openPlugin(catalog.plugins[0])
     expect(loaded).toBe(true)
     expect(state.activeDocument?.title).toBe('Home Screen')
+    expect(state.activeDocument?.headerActions).toHaveLength(1)
+    expect(state.activeDocument?.headerActions?.[0].label).toBe('New')
     expect(state.activeDocument?.nodes[1].type).toBe('unknown')
     expect(state.activeDocument?.nodes[1].originalType).toBe('future-3d-widget')
     expect(state.activeDocument?.nodes[1].text).toBe('Safe fallback')
@@ -273,6 +290,7 @@ describe('HarmonyOS plugin.platform.v1 alignment', () => {
     // Patch result
     await state.submitAction('do-patch', {})
     expect(state.activeDocument?.nodes[0].text).toBe('Patched Hello')
+    expect(state.activeDocument?.headerActions?.[0].label).toBe('Done')
 
     // Navigate result + back stack
     await state.submitAction('do-nav', {})
@@ -322,8 +340,8 @@ describe('HarmonyOS plugin.platform.v1 alignment', () => {
         uiMode: 'declarative-native',
         permissionsSummary: {
           readOnly: true,
-          allowedMethods: ['GET'],
-          allowedPathPrefixes: ['/Users/alice/.ssh'],
+          grantedEndpoints: [],
+          notes: ['/Users/alice/.ssh'],
         },
       }],
     })).toThrow(/Host filesystem path/)

@@ -5,7 +5,6 @@ export {
 } from './bridge.js'
 export {
   PluginPlatformRegistry,
-  storedAuthorizedPlugins,
   type PluginPlatformRegistryOptions,
   type ResolvedExecutablePlugin,
 } from './registry.js'
@@ -22,9 +21,7 @@ export {
 } from './sanitize.js'
 export {
   REMOTE_PLUGIN_CONTRIBUTION_SYMBOL,
-  type LocalPluginPlatformEntry,
   type RemotePluginCallContext,
   type RemotePluginContribution,
   type RemotePluginManifestInput,
-  type RemotePluginRpcRoute,
 } from './types.js'

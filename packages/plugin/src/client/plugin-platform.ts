@@ -44,10 +44,13 @@ function readOnlyGuidance(plugin: PluginManifest, t: Translate): string {
 function permissionSummaryLine(plugin: PluginManifest, t: Translate): string {
   const perm = plugin.permissionsSummary
   const mode = perm.readOnly ? t('pluginPlatformReadOnly') : t('pluginPlatformReadWrite')
-  const methods = perm.allowedMethods && perm.allowedMethods.length > 0
-    ? ` · ${perm.allowedMethods.join('/')}`
-    : ''
-  return `${mode}${methods}`
+  const grantedCount = perm.grantedEndpoints?.length ?? 0
+  const pendingCount = perm.pendingEndpoints?.length ?? 0
+  const parts = [mode]
+  if (plugin.packageName) parts.push(plugin.packageName)
+  if (grantedCount > 0) parts.push(`${grantedCount} granted`)
+  if (pendingCount > 0) parts.push(`${pendingCount} pending`)
+  return parts.join(' · ')
 }
 
 export function createPluginPlatformAppCenter(React: ClientReact, portal?: PortalRenderer) {
@@ -83,6 +86,26 @@ export function createPluginPlatformAppCenter(React: ClientReact, portal?: Porta
 
     const generationRef = React.useRef(0)
 
+    const clearScreenTransientState = (): void => {
+      setDocError(undefined)
+      setInFlightActionId(undefined)
+      setToast(undefined)
+      setPendingConfirm(undefined)
+      setFormStates({})
+      setFormErrors({})
+      setSelectedTabs({})
+    }
+
+    const resetPluginState = (): void => {
+      generationRef.current += 1
+      setActivePlugin(undefined)
+      setScreenStack([])
+      setDoc(undefined)
+      setDocLoading(false)
+      setShowPermissions(false)
+      clearScreenTransientState()
+    }
+
     const refreshCatalog = async (): Promise<void> => {
       const gen = ++generationRef.current
       setCatalogLoading(true)
@@ -100,6 +123,7 @@ export function createPluginPlatformAppCenter(React: ClientReact, portal?: Porta
     }
 
     React.useEffect(() => {
+      resetPluginState()
       if (!open) return
       setCatalog(initialCatalog)
       void refreshCatalog()
@@ -112,9 +136,7 @@ export function createPluginPlatformAppCenter(React: ClientReact, portal?: Porta
           if (pendingConfirm !== undefined) setPendingConfirm(undefined)
           else if (showPermissions) setShowPermissions(false)
           else if (activePlugin !== undefined) {
-            setActivePlugin(undefined)
-            setScreenStack([])
-            setDoc(undefined)
+            resetPluginState()
           } else {
             onClose()
           }
@@ -150,11 +172,8 @@ export function createPluginPlatformAppCenter(React: ClientReact, portal?: Porta
       setActivePlugin(plugin)
       setScreenStack([initialFrame])
       setDoc(undefined)
-      setDocError(undefined)
-      setToast(undefined)
       setShowPermissions(false)
-      setFormStates({})
-      setFormErrors({})
+      clearScreenTransientState()
       void loadScreen(plugin, initialFrame)
     }
 
@@ -467,22 +486,23 @@ export function createPluginPlatformAppCenter(React: ClientReact, portal?: Porta
             if (screenStack.length > 1) {
               const nextStack = screenStack.slice(0, -1)
               setScreenStack(nextStack)
+              clearScreenTransientState()
               void loadScreen(activePlugin, nextStack[nextStack.length - 1]!)
             } else {
-              setActivePlugin(undefined)
-              setScreenStack([])
-              setDoc(undefined)
-              setShowPermissions(false)
+              resetPluginState()
             }
           },
         }, '←') : null,
         React.createElement('strong', null, activePlugin !== undefined ? (doc?.title ?? activePlugin.displayName) : t('pluginPlatformAppCenter'))),
       React.createElement('div', { className: 'dshRemotePageActions' },
+        activePlugin !== undefined && doc?.headerActions && doc.headerActions.length > 0
+          ? doc.headerActions.map((action, index) => renderNode(action, index))
+          : null,
         activePlugin !== undefined ? React.createElement('button', {
           type: 'button',
           onClick: () => setShowPermissions(value => !value),
         }, t('pluginPlatformPermissions')) : null,
-        React.createElement('button', {
+        (activePlugin === undefined || doc?.refreshable !== false) ? React.createElement('button', {
           type: 'button',
           disabled: activePlugin !== undefined ? docLoading : catalogLoading,
           onClick: () => {
@@ -493,7 +513,7 @@ export function createPluginPlatformAppCenter(React: ClientReact, portal?: Porta
               void refreshCatalog()
             }
           },
-        }, t('refreshRemoteShort')),
+        }, t('refreshRemoteShort')) : null,
         React.createElement('button', {
           type: 'button',
           'aria-label': t('close'),
@@ -526,9 +546,13 @@ export function createPluginPlatformAppCenter(React: ClientReact, portal?: Porta
       activePlugin !== undefined && showPermissions ? React.createElement('div', { className: 'dshRemoteAppCard' },
         React.createElement('strong', null, t('pluginPlatformPermissions')),
         React.createElement('p', { className: 'dshRemoteAppFieldHelp' }, permissionSummaryLine(activePlugin, t)),
-        activePlugin.permissionsSummary.allowedPathPrefixes && activePlugin.permissionsSummary.allowedPathPrefixes.length > 0
+        activePlugin.permissionsSummary.grantedEndpoints && activePlugin.permissionsSummary.grantedEndpoints.length > 0
           ? React.createElement('p', { className: 'dshRemoteAppFieldHelp' },
-            `${t('pluginPlatformPaths')}: ${activePlugin.permissionsSummary.allowedPathPrefixes.join(', ')}`)
+            activePlugin.permissionsSummary.grantedEndpoints.join(' · '))
+          : null,
+        activePlugin.permissionsSummary.pendingEndpoints && activePlugin.permissionsSummary.pendingEndpoints.length > 0
+          ? React.createElement('p', { className: 'dshRemoteAppFieldHelp' },
+            `${t('remoteRpcPending')}: ${activePlugin.permissionsSummary.pendingEndpoints.join(' · ')}`)
           : null,
         React.createElement('p', { className: 'dshRemoteAppFieldHelp' }, t('pluginPlatformPermissionsReadOnlyNote'))) : null,
 

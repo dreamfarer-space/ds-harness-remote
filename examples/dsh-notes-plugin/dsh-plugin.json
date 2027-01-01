@@ -1,0 +1,9 @@
+{
+  "id": "com.r2049.dsh-notes-plugin",
+  "name": "dsh-notes-plugin",
+  "version": "1.0.0",
+  "manifestVersion": "0.15",
+  "facets": { "host": { "entry": "index.js", "apiVersion": "v1alpha1" } },
+  "subscriptions": [],
+  "license": "MIT"
+}

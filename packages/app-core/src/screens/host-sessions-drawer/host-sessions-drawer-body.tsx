@@ -65,7 +65,7 @@ export const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
   onSelect,
   onHandoffSession,
   onOpenAutomationTasks,
-  onOpenAppCenter,
+  onOpenPlugin,
   onOpenPlugins,
   onOpenUsageQuota,
   onOpenHostSwitcher,
@@ -790,6 +790,7 @@ export const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
         <DrawerBrandHeader
           onGrind={store.connected && workspace ? () => setGrind({ host: store.deviceId, workspaceId: workspace.workspaceId }) : undefined}
           onOpenUsageQuota={onOpenUsageQuota ? openUsageQuotaFromDrawer : undefined}
+          onOpenPlugin={onOpenPlugin}
           inline={inline}
           drawerMode={drawerMode}
           membershipLinkHidden={store.membershipLinkHidden}
@@ -1015,7 +1016,6 @@ export const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
         onForkSession={store.forkSession}
         onArchiveSession={store.archiveSession}
         onUnarchiveSession={store.unarchiveSession}
-        onOpenAppCenter={onOpenAppCenter}
         onOpenPlugins={onOpenPlugins}
         onOpenAutomationTasks={onOpenAutomationTasks}
         onOpenSettings={onOpenSettings}

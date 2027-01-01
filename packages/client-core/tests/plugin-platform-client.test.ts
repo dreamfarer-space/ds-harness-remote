@@ -34,7 +34,7 @@ function makeManifest(overrides: Partial<PluginManifest> = {}): PluginManifest {
     status: 'ready',
     uiMode: 'declarative-native',
     capabilities: [PLUGIN_DECLARATIVE_UI_CAPABILITY],
-    permissionsSummary: { readOnly: true, allowedMethods: ['GET'], allowedPathPrefixes: ['/api/notes'] },
+    permissionsSummary: { readOnly: true, declaredActions: ['refresh'], grantedEndpoints: ['ui notes-helper/describe'] },
     entryScreen: 'home',
     ...overrides,
   }
@@ -86,7 +86,7 @@ function createMockTransport(
 }
 
 describe('PluginPlatformClient RPC operations & guards', () => {
-  it('calls listCatalog, describeUi, dispatchUiAction, and callPluginRpc with strict validation', async () => {
+  it('calls listCatalog, describeUi, and dispatchUiAction with strict validation', async () => {
     const catalogResult: PluginCatalogListResult = {
       version: 1,
       revision: 2,
@@ -110,9 +110,6 @@ describe('PluginPlatformClient RPC operations & guards', () => {
       if (method === 'plugin.ui.action') {
         return { kind: 'toast', toast: { message: 'Saved', tone: 'success' } }
       }
-      if (method === 'plugin.rpc.call') {
-        return { status: 200, data: { ok: true } }
-      }
       throw new Error(`Unexpected method ${method}`)
     })
 
@@ -133,20 +130,13 @@ describe('PluginPlatformClient RPC operations & guards', () => {
       idempotencyKey: 'k-1',
     })
     expect(action).toEqual({ kind: 'toast', toast: { message: 'Saved', tone: 'success' } })
-
-    const rpc = await client.callPluginRpc({
-      pluginId: 'notes-helper',
-      method: 'GET',
-      path: '/api/notes/list',
-    })
-    expect(rpc).toEqual({ status: 200, data: { ok: true } })
-    expect(mock.call).toHaveBeenCalledTimes(4)
+    expect(mock.call).toHaveBeenCalledTimes(3)
   })
 
   it('prevents concurrent duplicate submissions and never silently replays mutations', async () => {
     let releaseFirst!: (value: unknown) => void
     const mock = createMockTransport((method) => new Promise(resolve => {
-      if (method === 'plugin.ui.action' || method === 'plugin.rpc.call') {
+      if (method === 'plugin.ui.action') {
         releaseFirst = resolve
       }
     }))
@@ -173,24 +163,7 @@ describe('PluginPlatformClient RPC operations & guards', () => {
 
     releaseFirst({ kind: 'noop' })
     await expect(firstAction).resolves.toEqual({ kind: 'noop' })
-
-    // Mutating POST RPC also guards against concurrent re-entry, while failing without replay
-    const postPromise = client.callPluginRpc({
-      pluginId: 'notes-helper',
-      method: 'POST',
-      path: '/api/notes/create',
-      body: { title: 'B' },
-    })
-    await expect(client.callPluginRpc({
-      pluginId: 'notes-helper',
-      method: 'POST',
-      path: '/api/notes/create',
-      body: { title: 'B' },
-    })).rejects.toMatchObject({ code: 'MUTATION_IN_FLIGHT', retryable: false })
-
-    releaseFirst({ status: 201, data: { id: '2' } })
-    await expect(postPromise).resolves.toEqual({ status: 201, data: { id: '2' } })
-    expect(mock.call).toHaveBeenCalledTimes(2)
+    expect(mock.call).toHaveBeenCalledTimes(1)
   })
 
   it('respects AbortSignal and rejects stale connection generations without replaying', async () => {
@@ -269,10 +242,13 @@ describe('PluginPlatformClient RPC operations & guards', () => {
         run: async () => {
           const mock = createMockTransport()
           const client = new PluginPlatformClient(mock.transport)
-          await expect(client.callPluginRpc({
+          await expect(client.describeUi({
+            pluginId: '../etc/passwd',
+          })).rejects.toMatchObject({ code: 'VALIDATION_FAILED', retryable: false })
+          await expect(client.dispatchUiAction({
             pluginId: 'notes-helper',
-            method: 'GET',
-            path: '/api/../etc/passwd',
+            screenId: 'home',
+            actionId: 'invalid action!',
           })).rejects.toMatchObject({ code: 'VALIDATION_FAILED', retryable: false })
           expect(mock.call).not.toHaveBeenCalled()
         },
@@ -367,6 +343,17 @@ describe('plugin platform utilities & legacy Host compatibility', () => {
             { value: 'disabled-opt', label: 'Disabled', disabled: true },
           ],
         },
+        {
+          name: 'priority',
+          type: 'select',
+          label: 'Priority',
+          required: true,
+          options: [
+            { value: 'blocked', label: 'Blocked', disabled: true },
+            { value: 'normal', label: 'Normal' },
+            { value: 'high', label: 'High' },
+          ],
+        },
         { name: 'agree', type: 'toggle', label: 'Agree', required: true, defaultValue: false },
       ],
     }
@@ -376,6 +363,7 @@ describe('plugin platform utilities & legacy Host compatibility', () => {
       title: '',
       count: 5,
       mode: 'fast',
+      priority: 'normal',
       agree: false,
     })
 
@@ -383,6 +371,7 @@ describe('plugin platform utilities & legacy Host compatibility', () => {
       title: 'ab',
       count: 99,
       mode: 'disabled-opt',
+      priority: 'normal',
       agree: false,
     })
     expect(invalid.valid).toBe(false)
@@ -392,6 +381,7 @@ describe('plugin platform utilities & legacy Host compatibility', () => {
       title: 'Valid Title',
       count: '7',
       mode: 'fast',
+      priority: initial.priority,
       agree: true,
     })
     expect(valid.valid).toBe(true)
@@ -400,6 +390,7 @@ describe('plugin platform utilities & legacy Host compatibility', () => {
       title: 'Valid Title',
       count: 7,
       mode: 'fast',
+      priority: 'normal',
       agree: true,
     })
   })

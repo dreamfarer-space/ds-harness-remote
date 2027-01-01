@@ -1,16 +1,12 @@
 import {
   parsePluginCatalogListRequest,
   parsePluginCatalogListResult,
-  parsePluginRpcCallRequest,
-  parsePluginRpcCallResult,
   parsePluginUiActionRequest,
   parsePluginUiActionResult,
   parsePluginUiDescribeRequest,
   parsePluginUiDescribeResult,
   type PluginCatalogListRequest,
   type PluginCatalogListResult,
-  type PluginRpcCallRequest,
-  type PluginRpcCallResult,
   type PluginUiActionRequest,
   type PluginUiActionResult,
   type PluginUiDescribeRequest,
@@ -57,8 +53,8 @@ export interface PluginPlatformCallOptions {
   signal?: AbortSignal
   timeoutMs?: number
   /**
-   * Optional explicit deduplication key for mutating operations (`dispatchUiAction`
-   * or non-GET `callPluginRpc`). Never triggers automatic replay.
+   * Optional explicit deduplication key for mutating operations (`dispatchUiAction`).
+   * Never triggers automatic replay.
    */
   dedupeKey?: string
 }
@@ -100,7 +96,7 @@ export interface PluginPlatformClientOptions {
  * Cross-platform shared client for `plugin.platform.v1`.
  *
  * Security & reliability invariants:
- * - Never replays mutating calls (`plugin.ui.action` or `POST`/`PUT`/`DELETE` `plugin.rpc.call`).
+ * - Never replays mutating calls (`plugin.ui.action`).
  * - Guards against concurrent duplicate submissions of the same mutation (`MUTATION_IN_FLIGHT`).
  * - Checks `AbortSignal` and connection generation before and after every `await` boundary.
  * - Strictly validates requests before transmission and responses before returning.
@@ -195,30 +191,6 @@ export class PluginPlatformClient {
     return parseOrThrowValidation(
       () => parsePluginUiActionResult(raw, { allowUnknownNodes: true }),
       'The remote Host returned an invalid plugin.ui.action response.',
-    )
-  }
-
-  async callPluginRpc(
-    request: PluginRpcCallRequest,
-    options?: PluginPlatformCallOptions,
-  ): Promise<PluginRpcCallResult> {
-    const validatedRequest = parseOrThrowValidation(
-      () => parsePluginRpcCallRequest(request),
-      'Invalid plugin.rpc.call request.',
-    )
-    const mutating = validatedRequest.method !== 'GET'
-    const mutationKey = mutating
-      ? (options?.dedupeKey ?? `rpc:${validatedRequest.pluginId}:${validatedRequest.method}:${validatedRequest.path}`)
-      : undefined
-
-    const raw = await this.invoke('plugin.rpc.call', validatedRequest, {
-      options,
-      mutating,
-      mutationKey,
-    })
-    return parseOrThrowValidation(
-      () => parsePluginRpcCallResult(raw),
-      'The remote Host returned an invalid plugin.rpc.call response.',
     )
   }
 

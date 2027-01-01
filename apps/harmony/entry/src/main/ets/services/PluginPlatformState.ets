@@ -284,6 +284,9 @@ export class PluginPlatformState {
       updated.title = this.activeDocument.title;
       updated.subtitle = this.activeDocument.subtitle;
       updated.refreshable = this.activeDocument.refreshable;
+      updated.headerActions = result.patchHeaderActions !== undefined
+        ? result.patchHeaderActions
+        : this.activeDocument.headerActions;
       updated.footerActions = this.activeDocument.footerActions;
       const patchById = new Map<string, DeclarativeUiNode>();
       for (let i = 0; i < result.patchNodes.length; i++) {

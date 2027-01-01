@@ -180,8 +180,6 @@ export interface HostAuthorizationControl {
   pluginHttpOwner?(endpoint: string): string | { kind: 'builtin' } | undefined
   remoteRpcPlugins?(): import('./remote-rpc-plugins.js').RemoteRpcPlugin[]
   setRemoteRpcAllowlist?(endpoints: readonly string[], grants?: ResolvedConfig['remoteRpcPluginGrants'], dsBotEnabled?: boolean, agentShareEnabled?: boolean): void
-  pluginPlatformPlugins?(): import('./plugin-platform/index.js').LocalPluginPlatformEntry[]
-  setAuthorizedPlugins?(pluginIds: readonly string[]): void
   pairingControl?(action: 'start' | 'status' | 'confirm' | 'cancel', input: { sessionId?: string; verificationCode?: string }): Promise<import('./pairing-contract.js').HostPairingView | undefined>
   hostStatus(): {
     deviceId?: string

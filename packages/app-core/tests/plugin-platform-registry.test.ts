@@ -42,8 +42,7 @@ function makeManifest(overrides: Partial<PluginManifest> = {}): PluginManifest {
     capabilities: ['declarative-ui.v1'],
     permissionsSummary: {
       readOnly: true,
-      allowedMethods: ['GET'],
-      allowedPathPrefixes: ['/api/grind'],
+      grantedEndpoints: ['ui acme-notes/describe'],
     },
     ...overrides,
   }

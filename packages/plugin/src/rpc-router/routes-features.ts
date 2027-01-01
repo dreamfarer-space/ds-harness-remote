@@ -83,6 +83,5 @@ export function buildFeatureRoutes(deps: NormalizedRpcRouterDeps): RouteEntries 
     ['plugin.catalog.list', params => requirePluginPlatform(deps).listCatalog(params)],
     ['plugin.ui.describe', params => requirePluginPlatform(deps).describeUi(params)],
     ['plugin.ui.action', params => requirePluginPlatform(deps).handleAction(params)],
-    ['plugin.rpc.call', params => requirePluginPlatform(deps).callRpc(params)],
   ]
 }

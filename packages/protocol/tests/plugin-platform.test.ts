@@ -5,24 +5,23 @@ import {
   MAX_DECLARATIVE_UI_DEPTH,
   MAX_DECLARATIVE_UI_NODES,
   MAX_PLUGIN_CATALOG_ENTRIES,
-  MAX_PLUGIN_RPC_BODY_BYTES,
   PLUGIN_DECLARATIVE_UI_CAPABILITY,
   PLUGIN_PLATFORM_CAPABILITY,
   PLUGIN_PLATFORM_METHODS,
-  PLUGIN_RPC_BRIDGE_CAPABILITY,
+  formatPluginUiActionEndpoint,
+  formatPluginUiDescribeEndpoint,
   harnessTransportDescriptionSchema,
-  isSafePluginRpcPath,
+  isValidPluginUiEndpoint,
   parseDeclarativeUiDocument,
   parsePluginCatalogListRequest,
   parsePluginCatalogListResult,
   parsePluginCatalogSummary,
   parsePluginManifest,
-  parsePluginRpcCallRequest,
-  parsePluginRpcCallResult,
   parsePluginUiActionRequest,
   parsePluginUiActionResult,
   parsePluginUiDescribeRequest,
   parsePluginUiDescribeResult,
+  parsePluginUiEndpoint,
   rpcMethods,
   rpcRequestPayloadSchema,
   type DeclarativeUiDocument,
@@ -32,18 +31,21 @@ import {
 function makeManifest(overrides: Partial<PluginManifest> = {}): PluginManifest {
   return {
     pluginId: 'notes-helper',
+    packageName: 'dsh-notes-helper',
     displayName: 'Notes Helper',
     description: 'Browse and update host notes safely.',
     version: '1.2.0',
+    uiProtocolVersion: 1,
     icon: 'notebook',
     category: 'productivity',
     status: 'ready',
     uiMode: 'declarative-native',
-    capabilities: [PLUGIN_DECLARATIVE_UI_CAPABILITY, PLUGIN_RPC_BRIDGE_CAPABILITY],
+    capabilities: [PLUGIN_DECLARATIVE_UI_CAPABILITY],
     permissionsSummary: {
       readOnly: false,
-      allowedMethods: ['GET', 'POST'],
-      allowedPathPrefixes: ['/api/notes'],
+      declaredActions: ['note.create', 'note.delete'],
+      grantedEndpoints: ['ui notes-helper/describe', 'ui notes-helper/action/note.create'],
+      pendingEndpoints: ['ui notes-helper/action/note.delete'],
       scopes: ['notes.read', 'notes.write'],
       notes: 'Accesses local notes plugin endpoints only.',
     },
@@ -153,8 +155,10 @@ function makeDocument(overrides: Partial<DeclarativeUiDocument> = {}): Declarati
 }
 
 describe('plugin platform protocol registration & transport describe compatibility', () => {
-  it('registers plugin.platform.v1 capability and all four RPC methods', () => {
+  it('registers plugin.platform.v1 capability and the three declarative UI RPC methods (without duplicate plugin.rpc.call)', () => {
     expect(PLUGIN_PLATFORM_CAPABILITY).toBe('plugin.platform.v1')
+    expect(PLUGIN_PLATFORM_METHODS).toEqual(['plugin.catalog.list', 'plugin.ui.describe', 'plugin.ui.action'])
+    expect(rpcMethods).not.toContain('plugin.rpc.call')
     for (const method of PLUGIN_PLATFORM_METHODS) {
       expect(rpcMethods).toContain(method)
       expect(() => rpcRequestPayloadSchema.parse({ method, params: {} })).not.toThrow()
@@ -219,7 +223,7 @@ describe('plugin manifest & catalog security validation', () => {
             permissionsSummary: { notes: 'Reads C:\\Users\\alice\\secrets.txt' },
           }))).toThrow()
           expect(() => parsePluginManifest(makeManifest({
-            permissionsSummary: { allowedPathPrefixes: ['/api/../admin'] },
+            permissionsSummary: { grantedEndpoints: ['ui notes-helper/describe Bearer eyJhbGciOiJIUzI1NiJ9.secret'] },
           }))).toThrow()
         },
       },
@@ -403,77 +407,29 @@ describe('plugin lifecycle & bridge RPC contracts', () => {
     }).idempotencyKey).toBe('idem-01')
   })
 
-  it('strictly validates plugin.rpc.call paths, HTTP methods, body limits, and prototype keys', async () => {
-    expect(isSafePluginRpcPath('/api/notes/list')).toBe(true)
-    expect(parsePluginRpcCallRequest({
-      pluginId: 'notes-helper',
-      method: 'GET',
-      path: '/api/notes/list',
-      query: { limit: 10, archived: false },
-    }).method).toBe('GET')
-    expect(parsePluginRpcCallRequest({
-      pluginId: 'notes-helper',
-      method: 'POST',
-      path: '/api/notes/create',
-      body: { title: 'Hello' },
-    }).method).toBe('POST')
-    expect(parsePluginRpcCallResult({ status: 200, data: { items: [] } }).status).toBe(200)
+  it('validates exact declarative UI endpoint snapshot keys and rejects wildcards or prototype keys', () => {
+    const describeKey = formatPluginUiDescribeEndpoint('notes-helper')
+    const actionKey = formatPluginUiActionEndpoint('notes-helper', 'note.create')
+    expect(describeKey).toBe('ui notes-helper/describe')
+    expect(actionKey).toBe('ui notes-helper/action/note.create')
+    expect(parsePluginUiEndpoint(describeKey)).toEqual({ kind: 'describe', pluginId: 'notes-helper' })
+    expect(parsePluginUiEndpoint(actionKey)).toEqual({ kind: 'action', pluginId: 'notes-helper', actionId: 'note.create' })
+    expect(isValidPluginUiEndpoint(describeKey)).toBe(true)
+    expect(isValidPluginUiEndpoint(actionKey)).toBe(true)
 
-    const pollutedBody = JSON.parse('{"constructor":{"prototype":{"x":1}}}') as unknown
-
-    await runScenarios([
-      {
-        name: 'rejects traversal, backslashes, control chars, scheme prefixes, and embedded queries in path',
-        run: () => {
-          const invalidPaths = [
-            '',
-            'api/notes',
-            '/api/../secret',
-            '/api/./notes',
-            '/api//notes',
-            '/api\\notes',
-            '/api/notes?foo=bar',
-            '/api/notes#frag',
-            'https://evil.example/api',
-            '/api/%2e%2e/secret',
-            '/api/%2f/secret',
-            '/api/%5c/secret',
-            '/api/notes\u0000',
-            '/a/b/c/d/e/f/g/h/i/j/k/l/m', // > 12 segments
-          ]
-          for (const path of invalidPaths) {
-            expect(isSafePluginRpcPath(path)).toBe(false)
-            expect(() => parsePluginRpcCallRequest({
-              pluginId: 'notes-helper',
-              method: 'GET',
-              path,
-            })).toThrow()
-          }
-        },
-      },
-      {
-        name: 'forbids GET request body and rejects oversized or prototype-polluted body',
-        run: () => {
-          expect(() => parsePluginRpcCallRequest({
-            pluginId: 'notes-helper',
-            method: 'GET',
-            path: '/api/notes/list',
-            body: { nope: true },
-          })).toThrow()
-          expect(() => parsePluginRpcCallRequest({
-            pluginId: 'notes-helper',
-            method: 'POST',
-            path: '/api/notes/create',
-            body: { blob: 'x'.repeat(MAX_PLUGIN_RPC_BODY_BYTES + 1) },
-          })).toThrow()
-          expect(() => parsePluginRpcCallRequest({
-            pluginId: 'notes-helper',
-            method: 'POST',
-            path: '/api/notes/create',
-            body: pollutedBody,
-          })).toThrow()
-        },
-      },
-    ])
+    for (const invalid of [
+      '',
+      'ui notes-helper',
+      'ui notes-helper/*',
+      'ui notes-helper/action/*',
+      'ui notes-helper/action/a/b',
+      'ui __proto__/describe',
+      'ui notes-helper/action/constructor',
+      'ui UPPER/describe',
+      'rpc notes-helper/describe',
+    ]) {
+      expect(isValidPluginUiEndpoint(invalid)).toBe(false)
+      expect(parsePluginUiEndpoint(invalid)).toBeUndefined()
+    }
   })
 })

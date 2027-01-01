@@ -1,5 +1,6 @@
 import type { MutableRefObject, RefObject } from 'react'
 import type { Animated, View } from 'react-native'
+import type { PluginManifest } from '@ds-harness-remote/protocol'
 import type { AgentBackend, RemoteSession, WorkspaceView } from '../../types'
 import type { strings } from '../../locales/i18n'
 import type { StoreGate } from '../../lib/gated-store'
@@ -68,7 +69,7 @@ export interface HostSessionsDrawerProps {
   onHandoffSession?: (session: RemoteSession, workspace?: WorkspaceView) => void
   onNewSession?: () => Promise<void> | void
   onOpenAutomationTasks?: () => void
-  onOpenAppCenter?: () => void
+  onOpenPlugin?: (plugin: PluginManifest) => void
   onOpenPlugins?: () => void
   onOpenUsageQuota?: () => void
   onOpenHostSwitcher?: () => void
@@ -142,7 +143,7 @@ export interface HostSessionsDrawerBodyProps {
   onHandoffSession?: HostSessionsDrawerProps['onHandoffSession']
   onSelect: HostSessionsDrawerProps['onSelect']
   onOpenAutomationTasks?: () => void
-  onOpenAppCenter?: () => void
+  onOpenPlugin?: (plugin: PluginManifest) => void
   onOpenPlugins?: () => void
   onOpenUsageQuota?: () => void
   onOpenHostSwitcher?: () => void

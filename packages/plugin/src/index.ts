@@ -555,10 +555,7 @@ async function activate(
         new RemoteRpcCatalog(ctx),
         resolveWorkspaceFileScopes,
         resolveExecHosts,
-        new PluginPlatformRegistry(ctx, {
-          authorizedPlugins: nextConfig.authorizedPlugins,
-          dsBotEnabled: nextConfig.dsBotEnabled,
-        }),
+        new PluginPlatformRegistry(ctx),
       )
 
       let nextClientRuntime: ClientModeRuntime | undefined
@@ -746,13 +743,11 @@ async function activate(
         current = resolveConfig(settingsBinding?.get() ?? readConfig())
       } catch {
         runtime?.setRemoteRpcAllowlist?.([], [], false)
-        runtime?.setAuthorizedPlugins?.([])
         return
       }
       liveHostControlEnabled = current.hostControl?.enabled !== false
       liveModelShareEnabled = current.modelShare.enabled
       runtime?.setRemoteRpcAllowlist?.(current.remoteRpcAllowlist, current.remoteRpcPluginGrants, current.dsBotEnabled, current.agentShareEnabled)
-      runtime?.setAuthorizedPlugins?.(current.authorizedPlugins ?? [])
       if (!liveModelShareEnabled || !liveHostControlEnabled) {
         revokeAllModelShare()
         return

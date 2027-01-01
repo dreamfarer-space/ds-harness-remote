@@ -144,7 +144,7 @@ export function createDeclarativeFormInitialValues(
         const defaultOption = field.defaultValue !== undefined
           && field.options.some(option => option.value === field.defaultValue && option.disabled !== true)
           ? field.defaultValue
-          : undefined
+          : field.options.find(option => option.disabled !== true)?.value
         values[field.name] = defaultOption
         break
       }

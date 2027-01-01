@@ -164,8 +164,6 @@ export function createLegacyDsBotManifest(): PluginManifest {
     capabilities: [],
     permissionsSummary: {
       readOnly: false,
-      allowedMethods: [],
-      allowedPathPrefixes: [],
     },
   }
 }

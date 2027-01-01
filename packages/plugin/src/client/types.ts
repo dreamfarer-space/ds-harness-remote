@@ -232,7 +232,6 @@ interface PluginSettings {
   remoteTools?: { enabled?: boolean }
   remoteRpcAllowlist?: string[]
   remoteRpcPluginGrants?: import('../remote-rpc-plugins.js').RemoteRpcPlugin[]
-  authorizedPlugins?: string[]
   dsBotEnabled?: boolean
   agentShareEnabled?: boolean
   notifications?: { enabled?: boolean }
@@ -289,7 +288,6 @@ export type PortalRenderer = (children: unknown, container: Element) => unknown
 
 export interface PluginSettingsView {
   remoteRpcPlugins?: import('../remote-rpc-plugins.js').RemoteRpcPlugin[]
-  pluginPlatformPlugins?: import('../plugin-platform/index.js').LocalPluginPlatformEntry[]
   config: PluginSettings
   deviceName: string
   writable: boolean

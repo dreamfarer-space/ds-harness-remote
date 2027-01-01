@@ -1,4 +1,4 @@
-import type { PluginHttpCall } from '@ds-harness-remote/protocol'
+import { isValidPluginUiEndpoint, type PluginHttpCall } from '@ds-harness-remote/protocol'
 import { dispatchHttp, httpOwners, resolveHttpRoute, type HttpRouteResolution } from './plugin-http.js'
 import { BOT_ENDPOINT, isBuiltInPluginPackage, validHttpEndpoint } from './plugin-http-policy.js'
 import { isAgentShareStream } from './plugin-stream-policy.js'
@@ -21,7 +21,7 @@ function streamKey(key: string): boolean {
 
 const pluginGrants = z.array(z.object({
   packageName,
-  endpoints: z.array(z.string().refine(key => isValidAdditionalRemoteRpcEndpoint(key) || validHttpEndpoint(key) || streamKey(key))).min(1).max(MAX_ADDITIONAL_REMOTE_RPC_ENDPOINTS),
+  endpoints: z.array(z.string().refine(key => isValidAdditionalRemoteRpcEndpoint(key) || validHttpEndpoint(key) || streamKey(key) || isValidPluginUiEndpoint(key))).min(1).max(MAX_ADDITIONAL_REMOTE_RPC_ENDPOINTS),
 }).strict()).max(MAX_ADDITIONAL_REMOTE_RPC_ENDPOINTS).refine(grants => {
   const endpoints = grants.flatMap(grant => grant.endpoints)
   return endpoints.length <= MAX_ADDITIONAL_REMOTE_RPC_ENDPOINTS
@@ -76,6 +76,43 @@ export class RemoteRpcCatalog {
 
   readonly streams = new Map<string, { fiber: Context['fiber']; name: string; handler: import('../public.js').PluginStreamHandler }>()
   readonly streamChecks = new Set<() => void>()
+  readonly uiChecks = new Set<() => void>()
+  private uiEndpointSource?: () => ReadonlyMap<string, string>
+
+  setUiEndpointSource(source: () => ReadonlyMap<string, string>): void {
+    this.uiEndpointSource = source
+  }
+
+  uiEndpoints(): Map<string, string> {
+    const owners = new Map<string, string>()
+    if (!this.uiEndpointSource) return owners
+    try {
+      for (const [key, name] of this.uiEndpointSource()) {
+        if (isValidPluginUiEndpoint(key) && packageName.safeParse(name).success) {
+          owners.set(key, owners.has(key) ? '' : name)
+        }
+      }
+    } catch {
+      return new Map()
+    }
+    return owners
+  }
+
+  uiOwner(endpoint: string): string | undefined {
+    if (!isValidPluginUiEndpoint(endpoint)) return undefined
+    const owner = this.uiEndpoints().get(endpoint)
+    return owner || undefined
+  }
+
+  revalidateUi(): void {
+    for (const check of this.uiChecks) {
+      try {
+        check()
+      } catch {
+        // UI revalidation observers must not break policy updates.
+      }
+    }
+  }
 
   register(ctx: Context, endpoint: string, handler: import('../public.js').PluginStreamHandler) {
     const fiber = ctx.fiber
@@ -181,6 +218,7 @@ export class RemoteRpcCatalog {
     }
     for (const endpoint of this.streams.keys()) add('stream ' + endpoint, this.streamOwner(endpoint))
     for (const [endpoint, name] of this.http()) add(endpoint, name)
+    for (const [endpoint, name] of this.uiEndpoints()) add(endpoint, name || undefined)
     try {
       const registry = this.gatewayContext().get('typert') as Registry
       for (const d of registry.local.list()) {
@@ -206,7 +244,7 @@ export class RemoteRpcPolicy {
     private readonly dsBotEnabled = true,
     private readonly agentShareEnabled = true,
   ) {
-    for (const endpoint of manual) if (!streamKey(endpoint)) this.owners.set(endpoint, null)
+    for (const endpoint of manual) if (!streamKey(endpoint) && !isValidPluginUiEndpoint(endpoint)) this.owners.set(endpoint, null)
     for (const grant of grants) {
       for (const endpoint of grant.endpoints) this.owners.set(endpoint, grant.packageName)
     }
@@ -228,8 +266,13 @@ export class RemoteRpcPolicy {
     return allowed && this.catalog?.streamOwner(endpoint) === name
   }
 
+  allowsUi(name: string, endpoint: string): boolean {
+    if (!isValidPluginUiEndpoint(endpoint)) return false
+    return this.owners.get(endpoint) === name && this.catalog?.uiOwner(endpoint) === name
+  }
+
   has(endpoint: string): boolean {
-    if (streamKey(endpoint)) return false
+    if (streamKey(endpoint) || isValidPluginUiEndpoint(endpoint)) return false
     const owner = this.owners.get(endpoint)
     return owner === null || (owner !== undefined && this.catalog?.ownerOf(endpoint) === owner)
   }

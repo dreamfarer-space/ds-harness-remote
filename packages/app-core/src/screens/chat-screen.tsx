@@ -38,7 +38,7 @@ import { formatHandoffPayload, type PendingHandoffDraft } from '../lib/handoff-c
 import { codexParentSession } from '../services/codex-subagents'
 import { isSubagentSession, supportsSessionArchive } from '../lib/session-kind'
 import { applyChangeQuoteDraft, type DiffReviewComment } from '../lib/unified-diff'
-import type { WorkspaceGitTurnSummary } from '@ds-harness-remote/protocol'
+import type { PluginManifest, WorkspaceGitTurnSummary } from '@ds-harness-remote/protocol'
 import { fetchWorkspaceGitTurns } from '../services/workspace-git'
 import { isAcpManagedBackend, workspaceStableKey } from '../lib/workspace-key'
 import { strings } from '../locales/i18n'
@@ -172,8 +172,8 @@ import { useLiveSessionStatus } from './device-screens'
 import { HostSessionsDrawer } from './host-sessions-drawer'
 import { useOverlayDrawerMotionController } from './host-sessions-drawer/use-drawer-overlay-motion'
 import { PluginsModal } from './plugins-modal'
-import { AppCenterModal } from './plugin-platform/app-center-modal'
-import type { PluginOpenHarnessSessionTarget } from '../state/plugin-platform-store'
+import { DeclarativePluginScreen } from './plugin-platform/declarative-plugin-screen'
+import { usePluginPlatformStore, type PluginOpenHarnessSessionTarget } from '../state/plugin-platform-store'
 import { ReferenceChatModal, ReferencedChatPills } from './bot/reference-chat-modal'
 import type { ReferenceChatCandidate } from './bot/at-menu'
 import { SessionToolsPanel, type SessionToolsMode } from './session-tools-panel'
@@ -405,7 +405,7 @@ export function ChatScreen({
     }),
     [drawerMotion.progress, overlayDrawerWidth],
   )
-  const [appCenterOpen, setAppCenterOpen] = useState(false)
+  const [activePluginModal, setActivePluginModal] = useState<PluginManifest | undefined>(undefined)
   const [pluginsOpen, setPluginsOpen] = useState(false)
   const [automationTasksOpen, setAutomationTasksOpen] = useState(false)
   const [handoffTarget, setHandoffTarget] = useState<{ session: RemoteSession; workspace?: WorkspaceView } | undefined>(undefined)
@@ -571,9 +571,10 @@ export function ChatScreen({
     Keyboard.dismiss()
     setAutomationTasksOpen(true)
   }, [])
-  const handleDrawerOpenAppCenter = useCallback(() => {
+  const handleDrawerOpenPlugin = useCallback((plugin: PluginManifest) => {
     Keyboard.dismiss()
-    setAppCenterOpen(true)
+    setActivePluginModal(plugin)
+    void usePluginPlatformStore.getState().openPlugin(plugin.pluginId)
   }, [])
   const handleDrawerOpenPlugins = useCallback(() => {
     Keyboard.dismiss()
@@ -691,12 +692,11 @@ export function ChatScreen({
     onBotModeChangeRef.current?.(false)
   }, [])
 
-  const closeAppCenterModal = useCallback(() => setAppCenterOpen(false), [])
-  const closePluginsModal = useCallback(() => setPluginsOpen(false), [])
-  const handleAppCenterOpenDsBot = useCallback(() => {
-    setAppCenterOpen(false)
-    onBotModeChangeRef.current?.(true)
+  const closeActivePluginModal = useCallback(() => {
+    setActivePluginModal(undefined)
+    usePluginPlatformStore.getState().closePlugin()
   }, [])
+  const closePluginsModal = useCallback(() => setPluginsOpen(false), [])
   const handleAppCenterOpenHarnessSession = useCallback(async (target: PluginOpenHarnessSessionTarget) => {
     const storeState = useAppStore.getState()
     const matched = storeState.sessions.find(item => item.sessionId === target.sessionId)
@@ -708,8 +708,8 @@ export function ChatScreen({
     const opened = await storeState.openSession(matched)
     onBotModeChangeRef.current?.(false)
     if (opened && !splitNavRef.current) forceCloseOverlayDrawer()
-    setAppCenterOpen(false)
-  }, [markConversationChosen, forceCloseOverlayDrawer])
+    closeActivePluginModal()
+  }, [markConversationChosen, forceCloseOverlayDrawer, closeActivePluginModal])
   const closeAutomationTasksModal = useCallback(() => setAutomationTasksOpen(false), [])
   const handleOpenHandoff = useCallback((target: RemoteSession, workspace?: WorkspaceView) => {
     Keyboard.dismiss()
@@ -874,7 +874,7 @@ export function ChatScreen({
       onOpenWorkspaces={handleDrawerOpenWorkspaces}
       onClose={inlineMode ? handleInlineDrawerClose : handleOverlayDrawerClose}
       onOpenAutomationTasks={handleDrawerOpenAutomationTasks}
-      onOpenAppCenter={handleDrawerOpenAppCenter}
+      onOpenPlugin={pluginsAvailable ? handleDrawerOpenPlugin : undefined}
       onOpenPlugins={pluginsAvailable ? handleDrawerOpenPlugins : undefined}
       onOpenUsageQuota={hasOpenUsageQuota ? handleDrawerOpenUsageQuota : undefined}
       onOpenHostSwitcher={hasOpenHostSwitcher ? handleDrawerOpenHostSwitcher : undefined}
@@ -967,15 +967,19 @@ export function ChatScreen({
           </KeyboardInset>
         </NavigationFocusProvider>
         {!splitNav && renderDrawer(false)}
-        {appCenterOpen && (
-          <AppCenterModal
-            visible={appCenterOpen}
-            connected={pluginsAvailable}
-            onClose={closeAppCenterModal}
-            onOpenDsBot={hasBotModeChange ? handleAppCenterOpenDsBot : undefined}
-            onOpenHostPlugins={pluginsAvailable ? handleDrawerOpenPlugins : undefined}
-            onOpenHarnessSession={handleAppCenterOpenHarnessSession}
-          />
+        {activePluginModal !== undefined && (
+          <Modal
+            visible
+            animationType="slide"
+            presentationStyle="fullScreen"
+            onRequestClose={closeActivePluginModal}
+          >
+            <DeclarativePluginScreen
+              manifest={activePluginModal}
+              onExit={closeActivePluginModal}
+              onOpenHarnessSession={handleAppCenterOpenHarnessSession}
+            />
+          </Modal>
         )}
         {pluginsOpen && <PluginsModal visible={pluginsOpen} onClose={closePluginsModal} />}
         {automationTasksOpen && (

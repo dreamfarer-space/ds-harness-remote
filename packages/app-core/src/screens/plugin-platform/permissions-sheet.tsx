@@ -19,8 +19,9 @@ export function PermissionsSheet({ visible, manifest, onClose }: PermissionsShee
   const { colors } = useTheme()
   const styles = useThemedStyles(createStyles)
   const summary = manifest?.permissionsSummary
-  const methods = summary?.allowedMethods ?? []
-  const paths = summary?.allowedPathPrefixes ?? []
+  const declaredActions = summary?.declaredActions ?? []
+  const grantedEndpoints = summary?.grantedEndpoints ?? []
+  const pendingEndpoints = summary?.pendingEndpoints ?? []
   const capabilities = manifest?.capabilities ?? []
   const readOnly = summary?.readOnly !== false
 
@@ -36,6 +37,7 @@ export function PermissionsSheet({ visible, manifest, onClose }: PermissionsShee
             <Text style={styles.subtitle} numberOfLines={1}>
               {manifest.displayName}
               {manifest.version !== undefined ? ` · v${manifest.version}` : ''}
+              {manifest.packageName !== undefined ? ` · ${manifest.packageName}` : ''}
             </Text>
           </View>
 
@@ -49,13 +51,13 @@ export function PermissionsSheet({ visible, manifest, onClose }: PermissionsShee
 
             <View style={styles.block}>
               <Text style={styles.blockLabel}>{strings.pluginPlatform.permissionsMethods}</Text>
-              {methods.length === 0 ? (
+              {declaredActions.length === 0 ? (
                 <Text style={styles.emptyValue}>{strings.pluginPlatform.permissionsNone}</Text>
               ) : (
                 <View style={styles.chipWrap}>
-                  {methods.map(method => (
-                    <View key={method} style={styles.chip}>
-                      <Text style={styles.monoText}>{method}</Text>
+                  {declaredActions.map(actionId => (
+                    <View key={actionId} style={styles.chip}>
+                      <Text style={styles.monoText}>{actionId}</Text>
                     </View>
                   ))}
                 </View>
@@ -64,13 +66,18 @@ export function PermissionsSheet({ visible, manifest, onClose }: PermissionsShee
 
             <View style={styles.block}>
               <Text style={styles.blockLabel}>{strings.pluginPlatform.permissionsPaths}</Text>
-              {paths.length === 0 ? (
+              {grantedEndpoints.length === 0 && pendingEndpoints.length === 0 ? (
                 <Text style={styles.emptyValue}>{strings.pluginPlatform.permissionsNone}</Text>
               ) : (
                 <View style={styles.pathList}>
-                  {paths.map(prefix => (
-                    <View key={prefix} style={styles.pathRow}>
-                      <Text style={styles.monoText}>{prefix}</Text>
+                  {grantedEndpoints.map(endpoint => (
+                    <View key={`granted:${endpoint}`} style={styles.pathRow}>
+                      <Text style={styles.monoText}>{endpoint}</Text>
+                    </View>
+                  ))}
+                  {pendingEndpoints.map(endpoint => (
+                    <View key={`pending:${endpoint}`} style={styles.pathRow}>
+                      <Text style={styles.monoText}>{`[pending] ${endpoint}`}</Text>
                     </View>
                   ))}
                 </View>

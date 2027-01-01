@@ -7,7 +7,6 @@ export const MAX_PLUGIN_CATALOG_ITEMS: number = 32;
 export const MAX_DECLARATIVE_UI_NODES: number = 256;
 export const MAX_DECLARATIVE_UI_DEPTH: number = 6;
 export const MAX_DECLARATIVE_TEXT_LENGTH: number = 16000;
-export const MAX_PLUGIN_RPC_PATH_LENGTH: number = 256;
 
 const PLUGIN_SLUG_PATTERN: RegExp = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const ICON_TOKEN_PATTERN: RegExp = /^[a-z0-9][a-z0-9-]{0,47}$/;
@@ -58,17 +57,20 @@ export class PluginBadge {
 
 export class PluginPermissionsSummary {
   readOnly: boolean = true;
-  allowedMethods: string[] = [];
-  allowedPathPrefixes: string[] = [];
+  declaredActions: string[] = [];
+  grantedEndpoints: string[] = [];
+  pendingEndpoints: string[] = [];
   capabilities: string[] = [];
   notes: string[] = [];
 }
 
 export class PluginManifest {
   pluginId: string = '';
+  packageName: string = '';
   name: string = '';
   description: string = '';
   version: string = '';
+  uiProtocolVersion: number = DECLARATIVE_UI_SCHEMA_VERSION;
   icon: string = 'puzzle';
   status: PluginPlatformStatus = 'unavailable';
   statusReason: string = '';
@@ -192,6 +194,7 @@ export class DeclarativeUiDocument {
   title: string = '';
   subtitle: string = '';
   refreshable: boolean = true;
+  headerActions: DeclarativeActionButtonConfig[] = [];
   nodes: DeclarativeUiNode[] = [];
   footerActions: DeclarativeActionButtonConfig[] = [];
 }
@@ -207,19 +210,12 @@ export class PluginUiActionResult {
   kind: string = 'noop'; // 'document' | 'patch' | 'navigate' | 'toast' | 'open-harness-session' | 'noop'
   document: DeclarativeUiDocument | undefined = undefined;
   patchNodes: DeclarativeUiNode[] = [];
+  patchHeaderActions: DeclarativeActionButtonConfig[] | undefined = undefined;
   screenId: string = '';
   params: Record<string, Object> = {};
   message: string = '';
   tone: string = 'info';
   sessionId: string = '';
-}
-
-export class PluginRpcCallRequest {
-  pluginId: string = '';
-  method: string = 'GET';
-  path: string = '/';
-  query: Record<string, string> | undefined = undefined;
-  body: Record<string, Object> | undefined = undefined;
 }
 
 export type PluginPlatformRpcInvoker = (
@@ -301,23 +297,26 @@ function parsePermissionsSummary(raw: Object | undefined): PluginPermissionsSumm
     }
   }
   summary.readOnly = asBool(rec['readOnly']) !== false;
-  const methods = jsonStrArr(rec, 'allowedMethods');
-  for (let i = 0; i < methods.length; i++) {
-    const m = methods[i].toUpperCase();
-    if (m === 'GET' || m === 'POST' || m === 'PUT' || m === 'DELETE') {
-      summary.allowedMethods.push(m);
-    }
-  }
-  const prefixes = jsonStrArr(rec, 'allowedPathPrefixes');
-  for (let i = 0; i < prefixes.length; i++) {
-    const p = prefixes[i];
-    if (HOST_PATH_PATTERN.test(p)) {
+  summary.declaredActions = jsonStrArr(rec, 'declaredActions').slice(0, 64);
+  const granted = jsonStrArr(rec, 'grantedEndpoints');
+  for (let i = 0; i < granted.length && i < 64; i++) {
+    const ep = granted[i];
+    if (HOST_PATH_PATTERN.test(ep)) {
       throw new PluginPlatformError('VALIDATION_FAILED', 'Host filesystem path rejected in permissionsSummary.');
     }
-    summary.allowedPathPrefixes.push(assertSafeText(p, 128));
+    summary.grantedEndpoints.push(assertSafeText(ep, 160));
+  }
+  const pending = jsonStrArr(rec, 'pendingEndpoints');
+  for (let i = 0; i < pending.length && i < 64; i++) {
+    const ep = pending[i];
+    if (HOST_PATH_PATTERN.test(ep)) {
+      throw new PluginPlatformError('VALIDATION_FAILED', 'Host filesystem path rejected in permissionsSummary.');
+    }
+    summary.pendingEndpoints.push(assertSafeText(ep, 160));
   }
   summary.capabilities = jsonStrArr(rec, 'capabilities').slice(0, 16);
-  const notes = jsonStrArr(rec, 'notes');
+  const rawNotes = rec['notes'];
+  const notes = typeof rawNotes === 'string' ? [rawNotes] : jsonStrArr(rec, 'notes');
   for (let i = 0; i < notes.length && i < 8; i++) {
     if (HOST_PATH_PATTERN.test(notes[i])) {
       throw new PluginPlatformError('VALIDATION_FAILED', 'Host filesystem path rejected in permissionsSummary.');
@@ -335,13 +334,15 @@ export function parsePluginManifest(raw: Object | undefined): PluginManifest {
   }
   const manifest = new PluginManifest();
   manifest.pluginId = assertValidPluginId(jsonStr(rec, 'pluginId', ''));
-  const name = jsonStr(rec, 'name', '').trim();
+  manifest.packageName = assertSafeText(jsonStr(rec, 'packageName', ''), 214);
+  const name = jsonStr(rec, 'displayName', jsonStr(rec, 'name', '')).trim();
   if (name.length === 0) {
     throw new PluginPlatformError('VALIDATION_FAILED', 'Plugin manifest missing name.');
   }
   manifest.name = assertSafeText(name, 120);
   manifest.description = assertSafeText(jsonStr(rec, 'description', ''), 500);
   manifest.version = assertSafeText(jsonStr(rec, 'version', '0.0.0'), 64);
+  manifest.uiProtocolVersion = Math.max(1, Math.floor(jsonNum(rec, 'uiProtocolVersion', DECLARATIVE_UI_SCHEMA_VERSION)));
   manifest.icon = sanitizeIconToken(jsonStr(rec, 'icon', 'puzzle'));
 
   const status = jsonStr(rec, 'status', '');
@@ -357,7 +358,7 @@ export function parsePluginManifest(raw: Object | undefined): PluginManifest {
   }
   manifest.uiMode = uiMode as PluginUiMode;
   manifest.capabilities = jsonStrArr(rec, 'capabilities').slice(0, 16);
-  manifest.entryScreenId = assertSafeText(jsonStr(rec, 'entryScreenId', 'home') || 'home', 64);
+  manifest.entryScreenId = assertSafeText(jsonStr(rec, 'entryScreen', jsonStr(rec, 'entryScreenId', 'home')) || 'home', 64);
 
   const badgeRec = asRecord(rec['badge']);
   if (badgeRec !== undefined) {
@@ -657,6 +658,13 @@ export function parseDeclarativeUiDocument(raw: Object | undefined): Declarative
   doc.title = assertSafeText(jsonStr(rec, 'title', ''), 160);
   doc.subtitle = assertSafeText(jsonStr(rec, 'subtitle', ''), 300);
   doc.refreshable = asBool(rec['refreshable']) !== false;
+  const rawHeader = asArray(rec['headerActions']) ?? [];
+  for (let i = 0; i < rawHeader.length && i < 4; i++) {
+    const hRec = asRecord(rawHeader[i]);
+    if (hRec !== undefined) {
+      doc.headerActions.push(parseActionButtonConfig(hRec));
+    }
+  }
   const counter = new ParseCounter();
   const rawNodes = asArray(rec['nodes']) ?? [];
   for (let i = 0; i < rawNodes.length; i++) {
@@ -695,6 +703,17 @@ export function parsePluginUiActionResult(raw: Object | undefined): PluginUiActi
     const counter = new ParseCounter();
     for (let i = 0; i < rawNodes.length; i++) {
       res.patchNodes.push(parseDeclarativeUiNode(rawNodes[i], 1, counter));
+    }
+    const rawHeader = asArray(rec['headerActions']);
+    if (rawHeader !== undefined) {
+      const headerActions: DeclarativeActionButtonConfig[] = [];
+      for (let i = 0; i < rawHeader.length && i < 4; i++) {
+        const hRec = asRecord(rawHeader[i]);
+        if (hRec !== undefined) {
+          headerActions.push(parseActionButtonConfig(hRec));
+        }
+      }
+      res.patchHeaderActions = headerActions;
     }
   } else if (kind === 'navigate') {
     res.screenId = assertSafeText(jsonStr(rec, 'screenId', ''), 64);
@@ -789,17 +808,6 @@ export function encodeDeclarativeFormPayload(
     }
   }
   return payload;
-}
-
-function validateRpcPath(path: string): string {
-  if (path.length === 0 || path.length > MAX_PLUGIN_RPC_PATH_LENGTH || !path.startsWith('/')) {
-    throw new PluginPlatformError('VALIDATION_FAILED', 'RPC path must start with /.');
-  }
-  if (path.includes('..') || path.includes('\\') || path.includes('?') || path.includes('#')
-    || /%2e/i.test(path) || /%5c/i.test(path) || /[\u0000-\u001f]/.test(path)) {
-    throw new PluginPlatformError('VALIDATION_FAILED', 'Unsafe RPC path rejected.');
-  }
-  return path;
 }
 
 export function mapPluginPlatformError(error: Object): PluginPlatformError {
@@ -994,45 +1002,6 @@ export class PluginPlatformClient {
       return parsePluginUiActionResult(raw);
     } finally {
       this.inFlightMutations.delete(lockKey);
-    }
-  }
-
-  async callPluginRpc(request: PluginRpcCallRequest): Promise<Object> {
-    const validId = assertValidPluginId(request.pluginId);
-    const method = request.method.toUpperCase();
-    if (method !== 'GET' && method !== 'POST' && method !== 'PUT' && method !== 'DELETE') {
-      throw new PluginPlatformError('VALIDATION_FAILED', 'Unsupported HTTP method.');
-    }
-    const path = validateRpcPath(request.path);
-    if (method === 'GET' && request.body !== undefined) {
-      throw new PluginPlatformError('VALIDATION_FAILED', 'GET RPC cannot include a body.');
-    }
-    const isMutation = method !== 'GET';
-    const lockKey = `rpc:${validId}:${method}:${path}`;
-    if (isMutation) {
-      if (this.inFlightMutations.has(lockKey)) {
-        throw new PluginPlatformError('MUTATION_IN_FLIGHT', 'Write RPC is already in progress.');
-      }
-      this.inFlightMutations.add(lockKey);
-    }
-    try {
-      const rpcParams: Record<string, Object> = {
-        'pluginId': validId,
-        'method': method,
-        'path': path,
-      };
-      if (request.query !== undefined) {
-        rpcParams['query'] = request.query as Object;
-      }
-      if (request.body !== undefined) {
-        assertNoForbiddenKeys(request.body);
-        rpcParams['body'] = request.body;
-      }
-      return await this.invokeWithAbort('plugin.rpc.call', rpcParams);
-    } finally {
-      if (isMutation) {
-        this.inFlightMutations.delete(lockKey);
-      }
     }
   }
 }

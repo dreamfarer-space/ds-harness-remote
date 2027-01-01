@@ -105,11 +105,17 @@ export struct DeclarativePluginPage {
     const perm = this.plugin.permissionsSummary;
     const lines: string[] = [];
     lines.push((perm.readOnly ? t('只读访问') : t('读写访问')));
-    if (perm.allowedMethods.length > 0) {
-      lines.push(t('允许方法') + ': ' + perm.allowedMethods.join(', '));
+    if (this.plugin.packageName.length > 0) {
+      lines.push(this.plugin.packageName);
     }
-    if (perm.allowedPathPrefixes.length > 0) {
-      lines.push(t('路径前缀') + ': ' + perm.allowedPathPrefixes.join(', '));
+    if (perm.declaredActions.length > 0) {
+      lines.push(t('允许方法') + ': ' + perm.declaredActions.join(', '));
+    }
+    if (perm.grantedEndpoints.length > 0) {
+      lines.push(perm.grantedEndpoints.join('\n'));
+    }
+    if (perm.pendingEndpoints.length > 0) {
+      lines.push('[pending] ' + perm.pendingEndpoints.join(', '));
     }
     if (perm.notes.length > 0) {
       lines.push(perm.notes.join('\n'));
@@ -427,6 +433,19 @@ export struct DeclarativePluginPage {
           onBack: this.onBack
         })
           .layoutWeight(1)
+        if (this.document !== undefined && this.document.headerActions.length > 0) {
+          ForEach(this.document.headerActions, (action: DeclarativeActionButtonConfig) => {
+            Button(action.label)
+              .height(34)
+              .fontSize(12)
+              .backgroundColor(action.variant === 'primary' ? this.palette.primary : this.palette.chip)
+              .fontColor(action.variant === 'primary' ? this.palette.onInverse : this.palette.text)
+              .enabled(!action.disabled && this.inFlightActionId.length === 0)
+              .onClick(() => {
+                this.dispatchWithConfirm(action.actionId, action.payload ?? {}, action.confirm);
+              })
+          }, (action: DeclarativeActionButtonConfig) => action.actionId)
+        }
         Button(t('权限'))
           .height(34)
           .fontSize(12)

@@ -916,7 +916,7 @@ export function createRemotePluginOptions(React: ClientReact, portal?: PortalRen
       const visible = enabled ? allowed : endpoints
       const counts = new Map<string, number>()
       for (const key of visible) {
-        const kind = stream ? 'Stream' : key.startsWith('fetch ') ? 'Fetch' : key.startsWith('web ') ? 'WebServer' : 'RPC'
+        const kind = stream ? 'Stream' : key.startsWith('fetch ') ? 'Fetch' : key.startsWith('web ') ? 'WebServer' : key.startsWith('ui ') ? 'UI' : 'RPC'
         counts.set(kind, (counts.get(kind) ?? 0) + 1)
       }
       if (enabled) enabledPlugins++
@@ -980,78 +980,6 @@ export function createRemotePluginOptions(React: ClientReact, portal?: PortalRen
             type: 'button', className: 'dshRemoteSave', disabled: rpcDisabled || !remoteRpcAllowlistDirty,
             onClick: () => void updateRemoteRpc('save'),
           }, remoteRpcAllowlistBusy ? t('saving') : t('remoteRpcAllowlistSave')))))
-
-    const updatePluginPlatformAuth = async (pluginId: string, enabled: boolean): Promise<void> => {
-      if (busy || remoteRpcAllowlistBusy || !writable) return
-      setRemoteRpcAllowlistBusy(true)
-      setRpcError(undefined)
-      setNotice(undefined)
-      try {
-        const view = await props.control<PluginSettingsView>('settings.pluginPlatform.set', { pluginId, enabled })
-        applyView(view)
-      } catch (reason) {
-        setRpcError(messageOf(reason, t))
-      } finally {
-        setRemoteRpcAllowlistBusy(false)
-      }
-    }
-
-    const platformPlugins = settingsView?.pluginPlatformPlugins ?? []
-    const thirdPartyPlatformPlugins = platformPlugins.filter(item => !item.builtIn)
-    const authorizedPlatformCount = thirdPartyPlatformPlugins.filter(item => item.authorized).length
-    const platformPluginRows = platformPlugins.map(item => {
-      const methods = item.permissionsSummary.allowedMethods?.join(', ')
-      const prefixes = item.permissionsSummary.allowedPathPrefixes?.join(', ')
-      const accessMode = item.permissionsSummary.readOnly === true
-        ? t('pluginPlatformReadOnly')
-        : t('pluginPlatformReadWrite')
-      const permissionParts = [
-        accessMode,
-        ...(methods ? [`${t('pluginPlatformMethods')}: ${methods}`] : []),
-        ...(prefixes ? [`${t('pluginPlatformPaths')}: ${prefixes}`] : []),
-      ]
-      return React.createElement('div', { className: 'dshRemoteRpcRow', key: `platform-${item.pluginId}` },
-        React.createElement('div', { className: 'dshRemoteRpcMethods' },
-          React.createElement('strong', null, `${item.displayName} v${item.version}`),
-          React.createElement('p', null, permissionParts.join(' · ')),
-          item.permissionsSummary.notes
-            ? React.createElement('p', null, item.permissionsSummary.notes)
-            : null,
-          item.builtIn
-            ? React.createElement('p', null, t('pluginPlatformBuiltIn'))
-            : item.status === 'unavailable'
-              ? React.createElement('p', null, t('pluginPlatformUnavailable'))
-              : null),
-        item.builtIn
-          ? null
-          : React.createElement('input', {
-              type: 'checkbox',
-              role: 'switch',
-              className: 'dshRemoteSwitch',
-              'aria-label': `${item.displayName} (${item.pluginId})`,
-              checked: item.authorized,
-              disabled: rpcDisabled,
-              onChange: (event: Event) => void updatePluginPlatformAuth(item.pluginId, (event.target as HTMLInputElement).checked),
-            }))
-    })
-
-    const pluginPlatformSetting = React.createElement('details', { className: 'dshRemoteAuthorizationSetting dshRemoteAcpSetting' },
-      settingsSummary(
-        t('pluginPlatformTitle'),
-        t('pluginPlatformHint'),
-        thirdPartyPlatformPlugins.length ? `${authorizedPlatformCount}/${thirdPartyPlatformPlugins.length}` : undefined,
-      ),
-      React.createElement('div', { className: 'dshRemoteRpcAccess' },
-        React.createElement('div', { className: 'dshRemoteRpcFooter' },
-          React.createElement('p', { role: 'note' }, t('remoteRpcAllowlistRisk')),
-          React.createElement('button', {
-            type: 'button', className: 'dshRemoteAcpActionBtn', disabled: busy || remoteRpcAllowlistBusy,
-            onClick: () => void updateRemoteRpc('refresh'),
-          }, t('refreshRemoteShort'))),
-        platformPluginRows.length > 0
-          ? React.createElement('div', { className: 'dshRemoteAgentList' }, platformPluginRows)
-          : React.createElement('p', null, t('pluginPlatformEmpty')),
-        rpcError ? React.createElement('div', { role: 'alert', className: 'dshRemoteError' }, rpcError) : null))
 
     const remoteRpcAllowlistSetting = React.createElement('details', { className: 'dshRemoteAuthorizationSetting dshRemoteAcpSetting' },
       settingsSummary(t('remoteRpcPlugins'), t('remoteRpcPluginHint'),
@@ -1740,7 +1668,6 @@ export function createRemotePluginOptions(React: ClientReact, portal?: PortalRen
               sidebarEntrySetting,
               hiveSetting,
               acpSetting,
-              pluginPlatformSetting,
               remoteRpcAllowlistSetting,
               React.createElement(ModelSharingSection, {
                 control: props.control,
@@ -1804,7 +1731,6 @@ export function createRemotePluginOptions(React: ClientReact, portal?: PortalRen
               sidebarEntrySetting,
               hiveSetting,
               acpSetting,
-              pluginPlatformSetting,
               remoteRpcAllowlistSetting,
               React.createElement(ModelSharingSection, {
                 control: props.control,
