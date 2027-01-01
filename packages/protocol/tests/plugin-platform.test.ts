@@ -355,6 +355,33 @@ describe('declarative native UI schema validation & safety bounds', () => {
           expect(() => parseDeclarativeUiDocument(pollutedDoc)).toThrow()
         },
       },
+      {
+        name: 'accepts bounded form.payload for resource binding and rejects prototype pollution inside form.payload',
+        run: () => {
+          const validDoc = parseDeclarativeUiDocument({
+            version: 1,
+            screenId: 'edit',
+            title: 'Edit Note',
+            nodes: [{
+              type: 'form',
+              formId: 'edit-note',
+              submitActionId: 'save',
+              payload: { id: 'note-1', version: 2 },
+              fields: [{ name: 'title', label: 'Title', type: 'text', required: true }],
+            }],
+          })
+          expect(validDoc.nodes?.[0]).toMatchObject({
+            type: 'form',
+            formId: 'edit-note',
+            payload: { id: 'note-1', version: 2 },
+          })
+
+          const pollutedForm = JSON.parse(
+            '{"version":1,"screenId":"edit","title":"T","nodes":[{"type":"form","formId":"f1","submitActionId":"save","payload":{"__proto__":{"polluted":true}},"fields":[{"name":"title","label":"Title","type":"text"}]}]}',
+          ) as unknown
+          expect(() => parseDeclarativeUiDocument(pollutedForm)).toThrow()
+        },
+      },
     ])
   })
 

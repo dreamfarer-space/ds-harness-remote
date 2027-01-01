@@ -345,6 +345,59 @@ describe('usePluginPlatformStore', () => {
     expect(usePluginPlatformStore.getState().inFlightActionId).toBeUndefined()
   })
 
+  it('releases action lock on navigate, aborts in-flight action on navigateBack, and prevents stale finally from unlocking newer action', async () => {
+    const firstAction = createDeferred<PluginUiActionResult>()
+    const secondAction = createDeferred<PluginUiActionResult>()
+    let callCount = 0
+    const describeUi = vi.fn(async (req: { screenId?: string }): Promise<PluginUiDescribeResult> => ({
+      pluginId: 'dsh-grind',
+      document: createDocument({ screenId: req.screenId ?? 'home', title: `Screen ${req.screenId ?? 'home'}` }),
+    }))
+    const dispatchUiAction = vi.fn(() => {
+      callCount += 1
+      if (callCount === 1) return Promise.resolve({ kind: 'navigate', screenId: 'edit', params: { id: 'note-1' } } as PluginUiActionResult)
+      if (callCount === 2) return firstAction.promise
+      return secondAction.promise
+    })
+    const client = createMockClient({ describeUi, dispatchUiAction })
+
+    usePluginPlatformStore.getState().attachConnection({
+      hostId: 'host-a',
+      generation: 1,
+      client,
+      catalog: createCatalog([createManifest()]),
+    })
+    await usePluginPlatformStore.getState().openPlugin('dsh-grind')
+
+    // 1. Navigate action must release inFlightActionId so a consecutive action on destination screen works
+    const navOutcome = await usePluginPlatformStore.getState().dispatchAction({ actionId: 'edit', payload: { id: 'note-1' } })
+    expect(navOutcome.ok).toBe(true)
+    expect(usePluginPlatformStore.getState().document?.screenId).toBe('edit')
+    expect(usePluginPlatformStore.getState().inFlightActionId).toBeUndefined()
+
+    // 2. Start action on edit screen, then navigateBack before it resolves
+    const staleEditAction = usePluginPlatformStore.getState().dispatchAction({ actionId: 'save', payload: { id: 'note-1' } })
+    expect(usePluginPlatformStore.getState().inFlightActionId).toBe('save')
+
+    await usePluginPlatformStore.getState().navigateBack()
+    expect(usePluginPlatformStore.getState().document?.screenId).toBe('home')
+    expect(usePluginPlatformStore.getState().inFlightActionId).toBeUndefined()
+
+    // 3. Start a brand new action on home screen; staleEditAction settling must NOT clear the new lock
+    const freshHomeAction = usePluginPlatformStore.getState().dispatchAction({ actionId: 'create', payload: { title: 'New' } })
+    expect(usePluginPlatformStore.getState().inFlightActionId).toBe('create')
+
+    firstAction.resolve({ kind: 'toast', toast: { message: 'Stale save' } })
+    const staleOutcome = await staleEditAction
+    expect(staleOutcome.ok).toBe(false)
+    expect(usePluginPlatformStore.getState().inFlightActionId).toBe('create')
+
+    secondAction.resolve({ kind: 'noop' })
+    const freshOutcome = await freshHomeAction
+    expect(freshOutcome.ok).toBe(true)
+    expect(usePluginPlatformStore.getState().inFlightActionId).toBeUndefined()
+  })
+
   it('aborts in-flight requests and discards stale writes when switching Hosts or detaching', async () => {
     let capturedSignal: AbortSignal | undefined
     const pendingDescribe = createDeferred<PluginUiDescribeResult>()

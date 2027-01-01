@@ -2786,7 +2786,7 @@ A Host that reports aggregated subscription quota windows and official account b
 - **原语节点集合（`DeclarativeUiNode`）**：
   - 展示类：`text`、`markdown`、`badge`、`metric`、`key-value`、`banner`（`info | warning | error | success`）、`progress`、`empty-state`、`divider`。
   - 容器/集合类：`section`、`card`、`list`（含条目点击动作与副标题/角标）、`tabs`（≤8）。
-  - 交互/表单类：`action-button`（`variant: primary | secondary | danger`、可选 `confirm` 二次确认文案）、`form`（字段支持 `text`、`textarea`、`number`、`select`、`toggle` 及必填/长度/数值范围约束，最多 32 字段且字段名唯一）。
+  - 交互/表单类：`action-button`（`variant: primary | secondary | danger`、可选 `confirm` 二次确认文案）、`form`（可选受控 `payload?` 绑定上下文，字段支持 `text`、`textarea`、`number`、`select`、`toggle` 及 `required`/`disabled`/`minLength`/`maxLength`/`min`/`max` 约束，最多 32 字段且字段名唯一；跨端统一提交扁平 `payload = { ...sanitizedFields, ...(form.payload ?? {}) }`，禁用字段跳过且不提交，禁用选项不可选中/提交，空可选 `number` 字段省略）。
   - 安全降级：`unknown`（`{ type: 'unknown', id?, originalType, fallbackText? }`）。客户端解析到未识别的合法 slug 节点类型时安全降级为 `unknown`，避免整页崩溃；已知节点类型非法时 fail-closed 拒绝。
 - **边界与安全约束**：单文档总节点数上限 `256`（`MAX_DECLARATIVE_UI_NODES`），最大嵌套深度 `6`（`MAX_DECLARATIVE_UI_DEPTH`）；拒绝原型污染键、控制字符以及 `<script` / `<iframe>` / `javascript:` / 内联事件属性等危险标记。
 

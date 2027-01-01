@@ -95,6 +95,7 @@ let catalogAbort: AbortController | undefined
 let screenAbort: AbortController | undefined
 let actionAbort: AbortController | undefined
 let screenSeq = 0
+let actionSeq = 0
 let toastSeq = 0
 let actionLocked = false
 
@@ -105,6 +106,7 @@ function abortAllRequests(): void {
   screenAbort = undefined
   actionAbort?.abort()
   actionAbort = undefined
+  actionSeq += 1
   actionLocked = false
 }
 
@@ -113,6 +115,7 @@ function abortPluginRequests(): void {
   screenAbort = undefined
   actionAbort?.abort()
   actionAbort = undefined
+  actionSeq += 1
   actionLocked = false
 }
 
@@ -495,6 +498,11 @@ export const usePluginPlatformStore = create<PluginPlatformStoreState>((set, get
         get().closePlugin()
         return false
       }
+      actionAbort?.abort()
+      actionAbort = undefined
+      actionSeq += 1
+      actionLocked = false
+      set({ inFlightActionId: undefined })
       const nextStack = state.navigationStack.slice(0, -1)
       const previous = nextStack.at(-1)!
       return loadScreen(pluginId, previous, { replaceStack: nextStack })
@@ -527,6 +535,7 @@ export const usePluginPlatformStore = create<PluginPlatformStoreState>((set, get
         return { ok: false, error: message }
       }
 
+      const currentActionSeq = ++actionSeq
       actionLocked = true
       const controller = new AbortController()
       actionAbort = controller
@@ -543,7 +552,12 @@ export const usePluginPlatformStore = create<PluginPlatformStoreState>((set, get
           },
           { signal: controller.signal },
         )
-        if (controller.signal.aborted || !stillCurrent(generation, hostId, client) || get().activePluginId !== pluginId) {
+        if (
+          controller.signal.aborted
+          || !stillCurrent(generation, hostId, client)
+          || currentActionSeq !== actionSeq
+          || get().activePluginId !== pluginId
+        ) {
           return { ok: false, error: strings.pluginPlatform.errorStale }
         }
 
@@ -584,7 +598,10 @@ export const usePluginPlatformStore = create<PluginPlatformStoreState>((set, get
             const nextStack = result.replace === true && currentStack.length > 0
               ? [...currentStack.slice(0, -1), nextRoute]
               : [...currentStack, nextRoute]
-            actionLocked = false
+            if (actionAbort === controller && currentActionSeq === actionSeq) {
+              actionLocked = false
+              actionAbort = undefined
+            }
             set({ inFlightActionId: undefined })
             await loadScreen(pluginId, nextRoute, { replaceStack: nextStack })
             return { ok: true, result }
@@ -615,7 +632,7 @@ export const usePluginPlatformStore = create<PluginPlatformStoreState>((set, get
           }
         }
       } catch (error) {
-        if (controller.signal.aborted || !stillCurrent(generation, hostId, client)) {
+        if (controller.signal.aborted || !stillCurrent(generation, hostId, client) || currentActionSeq !== actionSeq) {
           return { ok: false, error: strings.pluginPlatform.errorStale }
         }
         const message = formatPluginPlatformError(error)
@@ -623,8 +640,8 @@ export const usePluginPlatformStore = create<PluginPlatformStoreState>((set, get
         set({ inFlightActionId: undefined })
         return { ok: false, error: message }
       } finally {
-        actionLocked = false
-        if (actionAbort === controller) {
+        if (actionAbort === controller && currentActionSeq === actionSeq) {
+          actionLocked = false
           actionAbort = undefined
         }
       }

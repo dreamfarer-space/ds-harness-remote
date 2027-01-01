@@ -195,6 +195,7 @@ function buildEditDocument(notes, noteId) {
         title: 'Edit Note',
         submitLabel: 'Save Changes',
         submitActionId: 'save',
+        payload: { id: note.id },
         fields: [
           {
             type: 'text',
@@ -261,7 +262,6 @@ export default {
   apply(ctx) {
     const notes = createInitialNotes()
     let nextId = 3
-    let activeEditId = null
 
     const contribution = {
       manifest: {
@@ -284,8 +284,10 @@ export default {
       async describeUi(screenId, params, callCtx) {
         assertNotAborted(callCtx?.signal)
         if (screenId === 'edit') {
-          const targetId = typeof params?.id === 'string' ? params.id : activeEditId
-          activeEditId = targetId ?? null
+          const targetId = typeof params?.id === 'string' ? params.id.trim() : ''
+          if (!targetId) {
+            return buildHomeDocument(notes)
+          }
           return buildEditDocument(notes, targetId)
         }
         return buildHomeDocument(notes)
@@ -331,12 +333,11 @@ export default {
         }
 
         if (req.actionId === 'edit') {
-          const id = typeof payload.id === 'string' ? payload.id : ''
-          const item = notes.find(n => n.id === id)
+          const id = typeof payload.id === 'string' ? payload.id.trim() : ''
+          const item = id ? notes.find(n => n.id === id) : undefined
           if (!item) {
             return { kind: 'toast', toast: { message: 'Note not found', tone: 'warning' } }
           }
-          activeEditId = item.id
           return {
             kind: 'navigate',
             screenId: 'edit',
@@ -345,7 +346,13 @@ export default {
         }
 
         if (req.actionId === 'save') {
-          const id = typeof payload.id === 'string' ? payload.id : activeEditId
+          const id = typeof payload.id === 'string' ? payload.id.trim() : ''
+          if (!id) {
+            return {
+              kind: 'toast',
+              toast: { message: 'Note ID is required', tone: 'error' },
+            }
+          }
           const item = notes.find(n => n.id === id)
           if (!item) {
             return {
@@ -368,7 +375,6 @@ export default {
           if (typeof payload.done === 'boolean') {
             item.done = payload.done
           }
-          activeEditId = null
           return {
             kind: 'document',
             document: buildHomeDocument(notes),
@@ -377,14 +383,21 @@ export default {
         }
 
         if (req.actionId === 'delete') {
-          const id = typeof payload.id === 'string' ? payload.id : activeEditId
+          const id = typeof payload.id === 'string' ? payload.id.trim() : ''
+          if (!id) {
+            return {
+              kind: 'toast',
+              toast: { message: 'Note ID is required', tone: 'error' },
+            }
+          }
           const idx = notes.findIndex(n => n.id === id)
-          if (idx >= 0) {
-            notes.splice(idx, 1)
+          if (idx < 0) {
+            return {
+              kind: 'toast',
+              toast: { message: 'Note not found', tone: 'warning' },
+            }
           }
-          if (activeEditId === id) {
-            activeEditId = null
-          }
+          notes.splice(idx, 1)
           return {
             kind: 'document',
             document: buildHomeDocument(notes),
@@ -394,10 +407,11 @@ export default {
 
         if (req.actionId === 'refresh') {
           const targetScreen = payload.screenId === 'home' ? 'home' : (req.screenId || 'home')
+          const targetId = typeof payload.id === 'string' ? payload.id.trim() : ''
           return {
             kind: 'document',
-            document: targetScreen === 'edit'
-              ? buildEditDocument(notes, activeEditId)
+            document: targetScreen === 'edit' && targetId
+              ? buildEditDocument(notes, targetId)
               : buildHomeDocument(notes),
             toast: { message: 'Refreshed', tone: 'info' },
           }

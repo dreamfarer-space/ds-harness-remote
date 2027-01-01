@@ -9,9 +9,9 @@
 | `ui dsh-notes/describe` | 渲染首页（`home`）与编辑页（`edit`） |
 | `ui dsh-notes/action/create` | 新建笔记 / 待办事项 |
 | `ui dsh-notes/action/toggle` | 切换待办完成状态 |
-| `ui dsh-notes/action/edit` | 跳转到编辑子页 |
-| `ui dsh-notes/action/save` | 保存编辑结果 |
-| `ui dsh-notes/action/delete` | 二次确认后删除条目 |
+| `ui dsh-notes/action/edit` | 跳转到编辑子页（携带 `params: { id }`） |
+| `ui dsh-notes/action/save` | 按表单显式绑定的 `payload.id` 保存编辑结果（无全局共享编辑态，支持多设备并发编辑；缺失 `id` 时 fail-closed 拒绝） |
+| `ui dsh-notes/action/delete` | 二次确认后按显式 `payload.id` 删除条目（缺失 `id` 时 fail-closed 拒绝） |
 | `ui dsh-notes/action/refresh` | 刷新当前视图或返回首页 |
 
 ## 在 Host 上验证

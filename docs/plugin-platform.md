@@ -139,7 +139,7 @@ interface DeclarativeUiDocument {
 | | `list` | 列表（`items: [{ id, title, subtitle?, trailingText?, badge?, action?, disabled? }]`、`emptyText?`） |
 | | `tabs` | 标签页（最多 8 个 tab，每个含 `id`、`label`、`children`） |
 | 交互/表单（2） | `action-button` | 动作按钮（`label`、`actionId`、`variant: primary \| secondary \| danger`、`payload?`、`confirm?`、`disabled?`） |
-| | `form` | 表单容器（`formId`、`submitActionId`、`fields` 最多 32 项且 `name` 唯一，支持 `text`、`textarea`、`number`、`select`、`toggle` 及 `required`/`minLength`/`maxLength`/`min`/`max` 校验；`select` 无默认值时默认选中首个非禁用选项） |
+| | `form` | 表单容器（`formId`、`submitActionId`、可选受控 `payload?` 用于绑定资源上下文如 `{ id }`、`fields` 最多 32 项且 `name` 唯一，支持 `text`、`textarea`、`number`、`select`、`toggle` 及 `required`/`disabled`/`minLength`/`maxLength`/`min`/`max` 校验；`select` 无默认值时默认选中首个非禁用选项；提交时所有端统一产出扁平对象 `{ ...sanitizedFields, ...(form.payload ?? {}) }`，禁用字段不参与校验与提交，空可选数值字段省略，`form.payload` 优先级最高以防用户输入覆盖绑定资源 ID） |
 | 向前兼容（1） | `unknown` | 客户端遇到未知但合法的 slug 节点类型时自动安全降级为 `{ type: 'unknown', originalType, fallbackText? }`，避免整页崩溃；已知节点类型若字段非法则 fail-closed 拒绝 |
 
 ### 3.3 6 种 `PluginUiActionResult` 动作返回

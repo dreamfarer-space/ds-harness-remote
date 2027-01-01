@@ -12,9 +12,9 @@ import type {
   PluginUiDescribeResult,
 } from '@ds-harness-remote/protocol'
 import {
+  buildDeclarativeFormSubmitPayload,
   createDeclarativeFormInitialValues,
   groupPluginsByStatus,
-  validateDeclarativeFormValues,
   type DeclarativeFormValues,
 } from '@ds-harness-remote/client-core'
 import type { Translate } from '../client-locale.js'
@@ -58,11 +58,14 @@ export function createPluginPlatformAppCenter(React: ClientReact, portal?: Porta
     open: boolean
     onClose: () => void
     control: <T>(endpoint: string, payload?: unknown) => Promise<T>
+    hostId?: string
+    connectionKey?: string
     hostName: string
     initialCatalog?: PluginCatalogSummary
     t: Translate
   }): unknown {
-    const { open, onClose, control, hostName, initialCatalog, t } = props
+    const { open, onClose, control, hostId, connectionKey, hostName, initialCatalog, t } = props
+    const connectionScope = `${hostId ?? ''}::${connectionKey ?? (hostId === undefined ? hostName : '')}`
     const [catalog, setCatalog] = React.useState<PluginCatalogSummary | undefined>(initialCatalog)
     const [catalogLoading, setCatalogLoading] = React.useState(false)
     const [catalogError, setCatalogError] = React.useState<string | undefined>(undefined)
@@ -84,20 +87,43 @@ export function createPluginPlatformAppCenter(React: ClientReact, portal?: Porta
     const [formErrors, setFormErrors] = React.useState<Record<string, Record<string, string>>>({})
     const [selectedTabs, setSelectedTabs] = React.useState<Record<string, string>>({})
 
-    const generationRef = React.useRef(0)
+    // Separate lifecycles:
+    // - sessionGenRef: connection / Host / modal open-close / plugin switch
+    // - catalogReqSeqRef: catalog list refresh
+    // - screenReqSeqRef: screen describe loads (refresh, push, replace, back)
+    // - actionReqSeqRef + inFlightActionSeqRef: single-flight action execution lock
+    const sessionGenRef = React.useRef(0)
+    const catalogReqSeqRef = React.useRef(0)
+    const screenReqSeqRef = React.useRef(0)
+    const actionReqSeqRef = React.useRef(0)
+    const inFlightActionSeqRef = React.useRef<number | undefined>(undefined)
+    const activePluginIdRef = React.useRef<string | undefined>(undefined)
 
-    const clearScreenTransientState = (): void => {
+    const clearScreenTransientState = (options?: { preserveToast?: boolean }): void => {
       setDocError(undefined)
       setInFlightActionId(undefined)
-      setToast(undefined)
+      if (options?.preserveToast !== true) {
+        setToast(undefined)
+      }
       setPendingConfirm(undefined)
       setFormStates({})
       setFormErrors({})
       setSelectedTabs({})
     }
 
+    const invalidateActiveAction = (): void => {
+      actionReqSeqRef.current += 1
+      inFlightActionSeqRef.current = undefined
+      setInFlightActionId(undefined)
+    }
+
     const resetPluginState = (): void => {
-      generationRef.current += 1
+      sessionGenRef.current += 1
+      catalogReqSeqRef.current += 1
+      screenReqSeqRef.current += 1
+      actionReqSeqRef.current += 1
+      inFlightActionSeqRef.current = undefined
+      activePluginIdRef.current = undefined
       setActivePlugin(undefined)
       setScreenStack([])
       setDoc(undefined)
@@ -107,27 +133,41 @@ export function createPluginPlatformAppCenter(React: ClientReact, portal?: Porta
     }
 
     const refreshCatalog = async (): Promise<void> => {
-      const gen = ++generationRef.current
+      const sessionGen = sessionGenRef.current
+      const catalogSeq = ++catalogReqSeqRef.current
       setCatalogLoading(true)
       setCatalogError(undefined)
       try {
         const res = await control<PluginCatalogSummary>('pluginPlatform.catalog.list', {})
-        if (generationRef.current !== gen) return
+        if (sessionGenRef.current !== sessionGen || catalogReqSeqRef.current !== catalogSeq) return
         setCatalog(res)
+        const openPluginId = activePluginIdRef.current
+        if (openPluginId !== undefined) {
+          const updated = res.plugins.find(item => item.pluginId === openPluginId)
+          if (updated === undefined || updated.status !== 'ready') {
+            resetPluginState()
+          }
+        }
       } catch (error) {
-        if (generationRef.current !== gen) return
+        if (sessionGenRef.current !== sessionGen || catalogReqSeqRef.current !== catalogSeq) return
         setCatalogError(error instanceof Error ? error.message : t('pluginPlatformLoadFailed'))
       } finally {
-        if (generationRef.current === gen) setCatalogLoading(false)
+        if (sessionGenRef.current === sessionGen && catalogReqSeqRef.current === catalogSeq) {
+          setCatalogLoading(false)
+        }
       }
     }
 
     React.useEffect(() => {
       resetPluginState()
-      if (!open) return
+      setCatalogError(undefined)
+      if (!open) {
+        setCatalog(undefined)
+        return
+      }
       setCatalog(initialCatalog)
       void refreshCatalog()
-    }, [open, hostName])
+    }, [open, connectionScope])
 
     React.useEffect(() => {
       if (!open) return
@@ -147,28 +187,49 @@ export function createPluginPlatformAppCenter(React: ClientReact, portal?: Porta
     }, [open, activePlugin, showPermissions, pendingConfirm, onClose])
 
     const loadScreen = async (plugin: PluginManifest, frame: ScreenFrame): Promise<void> => {
-      const gen = ++generationRef.current
+      const sessionGen = sessionGenRef.current
+      const screenSeq = ++screenReqSeqRef.current
+      const pluginId = plugin.pluginId
       setDocLoading(true)
       setDocError(undefined)
       try {
         const result = await control<PluginUiDescribeResult>('pluginPlatform.ui.describe', {
-          pluginId: plugin.pluginId,
+          pluginId,
           screenId: frame.screenId,
           ...(frame.params === undefined ? {} : { params: frame.params }),
         })
-        if (generationRef.current !== gen) return
+        if (
+          sessionGenRef.current !== sessionGen
+          || screenReqSeqRef.current !== screenSeq
+          || activePluginIdRef.current !== pluginId
+        ) {
+          return
+        }
         setDoc(result.document)
       } catch (error) {
-        if (generationRef.current !== gen) return
+        if (
+          sessionGenRef.current !== sessionGen
+          || screenReqSeqRef.current !== screenSeq
+          || activePluginIdRef.current !== pluginId
+        ) {
+          return
+        }
         setDocError(error instanceof Error ? error.message : t('pluginPlatformLoadFailed'))
       } finally {
-        if (generationRef.current === gen) setDocLoading(false)
+        if (sessionGenRef.current === sessionGen && screenReqSeqRef.current === screenSeq) {
+          setDocLoading(false)
+        }
       }
     }
 
     const openPlugin = (plugin: PluginManifest): void => {
       if (plugin.status !== 'ready') return
       const initialFrame: ScreenFrame = { screenId: plugin.entryScreen ?? 'home' }
+      sessionGenRef.current += 1
+      screenReqSeqRef.current += 1
+      actionReqSeqRef.current += 1
+      inFlightActionSeqRef.current = undefined
+      activePluginIdRef.current = plugin.pluginId
       setActivePlugin(plugin)
       setScreenStack([initialFrame])
       setDoc(undefined)
@@ -178,55 +239,96 @@ export function createPluginPlatformAppCenter(React: ClientReact, portal?: Porta
     }
 
     const executeAction = async (actionId: string, payload?: Record<string, unknown>): Promise<void> => {
-      if (activePlugin === undefined || inFlightActionId !== undefined) return
+      if (activePlugin === undefined || inFlightActionSeqRef.current !== undefined) return
+      const pluginSnapshot = activePlugin
       const currentFrame = screenStack[screenStack.length - 1]
-      const screenId = currentFrame?.screenId ?? activePlugin.entryScreen ?? 'home'
-      const gen = generationRef.current
+      const screenId = doc?.screenId ?? currentFrame?.screenId ?? pluginSnapshot.entryScreen ?? 'home'
+      const sessionGen = sessionGenRef.current
+      const actionSeq = ++actionReqSeqRef.current
+      inFlightActionSeqRef.current = actionSeq
       setInFlightActionId(actionId)
       setDocError(undefined)
       try {
         const result = await control<PluginUiActionResult>('pluginPlatform.ui.action', {
-          pluginId: activePlugin.pluginId,
+          pluginId: pluginSnapshot.pluginId,
           screenId,
           actionId,
           ...(payload === undefined ? {} : { payload }),
         })
-        if (generationRef.current !== gen) return
-        if ('toast' in result && result.toast !== undefined) {
-          setToast({ message: result.toast.message, tone: result.toast.tone })
+        if (
+          sessionGenRef.current !== sessionGen
+          || actionReqSeqRef.current !== actionSeq
+          || activePluginIdRef.current !== pluginSnapshot.pluginId
+        ) {
+          return
+        }
+        const hasToast = 'toast' in result && result.toast !== undefined
+        if (hasToast) {
+          setToast({ message: result.toast!.message, tone: result.toast!.tone })
         }
         if (result.kind === 'document') {
           setDoc(result.document)
+          setScreenStack(prev => {
+            if (prev.length === 0) return [{ screenId: result.document.screenId }]
+            const top = prev[prev.length - 1]!
+            if (top.screenId === result.document.screenId) return prev
+            return [...prev.slice(0, -1), { screenId: result.document.screenId }]
+          })
+          setPendingConfirm(undefined)
+          setFormStates({})
+          setFormErrors({})
         } else if (result.kind === 'patch') {
-          setDoc(prev => prev === undefined ? prev : {
-            ...prev,
-            ...(result.title === undefined ? {} : { title: result.title }),
-            ...(result.subtitle === undefined ? {} : { subtitle: result.subtitle }),
-            ...(result.headerActions === undefined ? {} : { headerActions: result.headerActions }),
-            ...(result.nodes === undefined ? {} : { nodes: result.nodes }),
-            ...(result.sections === undefined ? {} : { sections: result.sections }),
-            ...(result.footerActions === undefined ? {} : { footerActions: result.footerActions }),
+          setDoc(prev => {
+            if (prev === undefined || prev.screenId !== result.screenId) return prev
+            return {
+              ...prev,
+              ...(result.title === undefined ? {} : { title: result.title }),
+              ...(result.subtitle === undefined ? {} : { subtitle: result.subtitle }),
+              ...(result.headerActions === undefined ? {} : { headerActions: result.headerActions }),
+              ...(result.nodes === undefined ? {} : { nodes: result.nodes }),
+              ...(result.sections === undefined ? {} : { sections: result.sections }),
+              ...(result.footerActions === undefined ? {} : { footerActions: result.footerActions }),
+            }
           })
         } else if (result.kind === 'navigate') {
           const nextFrame: ScreenFrame = {
             screenId: result.screenId,
             ...(result.params === undefined ? {} : { params: result.params }),
           }
-          setScreenStack(prev => result.replace ? [...prev.slice(0, -1), nextFrame] : [...prev, nextFrame])
-          void loadScreen(activePlugin, nextFrame)
+          if (inFlightActionSeqRef.current === actionSeq) {
+            inFlightActionSeqRef.current = undefined
+          }
+          clearScreenTransientState({ preserveToast: hasToast })
+          setScreenStack(prev => (result.replace && prev.length > 0)
+            ? [...prev.slice(0, -1), nextFrame]
+            : [...prev, nextFrame])
+          void loadScreen(pluginSnapshot, nextFrame)
         } else if (result.kind === 'open-harness-session') {
           setToast({ message: `${t('pluginPlatformSessionReady')}: ${result.sessionId}`, tone: 'info' })
         }
       } catch (error) {
-        if (generationRef.current !== gen) return
+        if (
+          sessionGenRef.current !== sessionGen
+          || actionReqSeqRef.current !== actionSeq
+          || activePluginIdRef.current !== pluginSnapshot.pluginId
+        ) {
+          return
+        }
         setDocError(error instanceof Error ? error.message : t('pluginPlatformActionFailed'))
       } finally {
-        if (generationRef.current === gen) setInFlightActionId(undefined)
+        if (actionReqSeqRef.current === actionSeq) {
+          if (inFlightActionSeqRef.current === actionSeq) {
+            inFlightActionSeqRef.current = undefined
+          }
+          if (sessionGenRef.current === sessionGen) {
+            setInFlightActionId(undefined)
+          }
+        }
       }
     }
 
     const triggerAction = (actionId: string, payload?: Record<string, unknown>, confirm?: DeclarativeUiConfirm): void => {
-      if (inFlightActionId !== undefined) return
+      if (inFlightActionSeqRef.current !== undefined) return
       if (confirm !== undefined) {
         setPendingConfirm({ confirm, actionId, payload })
         return
@@ -255,13 +357,13 @@ export function createPluginPlatformAppCenter(React: ClientReact, portal?: Porta
 
     const submitForm = (form: DeclarativeUiFormNode): void => {
       const values = getFormValues(form)
-      const validation = validateDeclarativeFormValues(form, values)
-      if (!validation.valid) {
-        setFormErrors(prev => ({ ...prev, [form.formId]: validation.errors }))
+      const submission = buildDeclarativeFormSubmitPayload(form, values)
+      if (!submission.valid) {
+        setFormErrors(prev => ({ ...prev, [form.formId]: submission.errors }))
         return
       }
       setFormErrors(prev => ({ ...prev, [form.formId]: {} }))
-      triggerAction(form.submitActionId, { ...validation.sanitizedValues }, form.confirm)
+      triggerAction(form.submitActionId, submission.payload, form.confirm)
     }
 
     const renderFormField = (form: DeclarativeUiFormNode, field: DeclarativeUiFormField): unknown => {
@@ -485,6 +587,7 @@ export function createPluginPlatformAppCenter(React: ClientReact, portal?: Porta
           onClick: () => {
             if (screenStack.length > 1) {
               const nextStack = screenStack.slice(0, -1)
+              invalidateActiveAction()
               setScreenStack(nextStack)
               clearScreenTransientState()
               void loadScreen(activePlugin, nextStack[nextStack.length - 1]!)

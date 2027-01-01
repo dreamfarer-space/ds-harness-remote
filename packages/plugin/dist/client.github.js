@@ -20020,6 +20020,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     submitActionId: pluginActionIdSchema,
     submitLabel: safeTrimmedTextSchema(1, 64).optional(),
     submitVariant: external_exports.enum(declarativeUiButtonVariants).optional(),
+    payload: boundedPayloadObjectSchema.optional(),
     confirm: declarativeUiConfirmSchema.optional(),
     fields: external_exports.array(declarativeUiFormFieldSchema).min(1).max(MAX_DECLARATIVE_UI_FORM_FIELDS).refine((fields) => new Set(fields.map((field2) => field2.name)).size === fields.length, "Form field names must be unique.")
   }).strict(), declarativeUiUnknownNodeSchema = external_exports.object({
@@ -21084,6 +21085,8 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
   function validateDeclarativeFormValues(form, values) {
     let errors = {}, sanitizedValues = {};
     for (let field2 of form.fields) {
+      if (field2.disabled === !0)
+        continue;
       let rawValue = Object.prototype.hasOwnProperty.call(values, field2.name) ? values[field2.name] : void 0, outcome = validateSingleField(field2, rawValue);
       outcome.error !== void 0 ? errors[field2.name] = outcome.error : outcome.value !== void 0 && (sanitizedValues[field2.name] = outcome.value);
     }
@@ -21091,6 +21094,21 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       valid: Object.keys(errors).length === 0,
       errors,
       sanitizedValues
+    };
+  }
+  function buildDeclarativeFormSubmitPayload(form, values) {
+    let validation = validateDeclarativeFormValues(form, values);
+    return validation.valid ? {
+      valid: !0,
+      errors: {},
+      payload: {
+        ...validation.sanitizedValues,
+        ...form.payload ?? {}
+      }
+    } : {
+      valid: !1,
+      errors: validation.errors,
+      payload: void 0
     };
   }
 
@@ -21113,27 +21131,38 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
   }
   function createPluginPlatformAppCenter(React, portal) {
     function PluginPlatformAppCenter(props) {
-      let { open: open2, onClose, control, hostName, initialCatalog, t } = props, [catalog, setCatalog] = React.useState(initialCatalog), [catalogLoading, setCatalogLoading] = React.useState(!1), [catalogError, setCatalogError] = React.useState(void 0), [activePlugin, setActivePlugin] = React.useState(void 0), [screenStack, setScreenStack] = React.useState([]), [doc, setDoc] = React.useState(void 0), [docLoading, setDocLoading] = React.useState(!1), [docError, setDocError] = React.useState(void 0), [inFlightActionId, setInFlightActionId] = React.useState(void 0), [toast, setToast] = React.useState(void 0), [showPermissions, setShowPermissions] = React.useState(!1), [pendingConfirm, setPendingConfirm] = React.useState(void 0), [formStates, setFormStates] = React.useState({}), [formErrors, setFormErrors] = React.useState({}), [selectedTabs, setSelectedTabs] = React.useState({}), generationRef = React.useRef(0), clearScreenTransientState = () => {
-        setDocError(void 0), setInFlightActionId(void 0), setToast(void 0), setPendingConfirm(void 0), setFormStates({}), setFormErrors({}), setSelectedTabs({});
+      let { open: open2, onClose, control, hostId, connectionKey, hostName, initialCatalog, t } = props, connectionScope = `${hostId ?? ""}::${connectionKey ?? (hostId === void 0 ? hostName : "")}`, [catalog, setCatalog] = React.useState(initialCatalog), [catalogLoading, setCatalogLoading] = React.useState(!1), [catalogError, setCatalogError] = React.useState(void 0), [activePlugin, setActivePlugin] = React.useState(void 0), [screenStack, setScreenStack] = React.useState([]), [doc, setDoc] = React.useState(void 0), [docLoading, setDocLoading] = React.useState(!1), [docError, setDocError] = React.useState(void 0), [inFlightActionId, setInFlightActionId] = React.useState(void 0), [toast, setToast] = React.useState(void 0), [showPermissions, setShowPermissions] = React.useState(!1), [pendingConfirm, setPendingConfirm] = React.useState(void 0), [formStates, setFormStates] = React.useState({}), [formErrors, setFormErrors] = React.useState({}), [selectedTabs, setSelectedTabs] = React.useState({}), sessionGenRef = React.useRef(0), catalogReqSeqRef = React.useRef(0), screenReqSeqRef = React.useRef(0), actionReqSeqRef = React.useRef(0), inFlightActionSeqRef = React.useRef(void 0), activePluginIdRef = React.useRef(void 0), clearScreenTransientState = (options) => {
+        setDocError(void 0), setInFlightActionId(void 0), options?.preserveToast !== !0 && setToast(void 0), setPendingConfirm(void 0), setFormStates({}), setFormErrors({}), setSelectedTabs({});
+      }, invalidateActiveAction = () => {
+        actionReqSeqRef.current += 1, inFlightActionSeqRef.current = void 0, setInFlightActionId(void 0);
       }, resetPluginState = () => {
-        generationRef.current += 1, setActivePlugin(void 0), setScreenStack([]), setDoc(void 0), setDocLoading(!1), setShowPermissions(!1), clearScreenTransientState();
+        sessionGenRef.current += 1, catalogReqSeqRef.current += 1, screenReqSeqRef.current += 1, actionReqSeqRef.current += 1, inFlightActionSeqRef.current = void 0, activePluginIdRef.current = void 0, setActivePlugin(void 0), setScreenStack([]), setDoc(void 0), setDocLoading(!1), setShowPermissions(!1), clearScreenTransientState();
       }, refreshCatalog = async () => {
-        let gen = ++generationRef.current;
+        let sessionGen = sessionGenRef.current, catalogSeq = ++catalogReqSeqRef.current;
         setCatalogLoading(!0), setCatalogError(void 0);
         try {
           let res = await control("pluginPlatform.catalog.list", {});
-          if (generationRef.current !== gen) return;
+          if (sessionGenRef.current !== sessionGen || catalogReqSeqRef.current !== catalogSeq) return;
           setCatalog(res);
+          let openPluginId = activePluginIdRef.current;
+          if (openPluginId !== void 0) {
+            let updated = res.plugins.find((item) => item.pluginId === openPluginId);
+            (updated === void 0 || updated.status !== "ready") && resetPluginState();
+          }
         } catch (error62) {
-          if (generationRef.current !== gen) return;
+          if (sessionGenRef.current !== sessionGen || catalogReqSeqRef.current !== catalogSeq) return;
           setCatalogError(error62 instanceof Error2 ? error62.message : t("pluginPlatformLoadFailed"));
         } finally {
-          generationRef.current === gen && setCatalogLoading(!1);
+          sessionGenRef.current === sessionGen && catalogReqSeqRef.current === catalogSeq && setCatalogLoading(!1);
         }
       };
       React.useEffect(() => {
-        resetPluginState(), open2 && (setCatalog(initialCatalog), refreshCatalog());
-      }, [open2, hostName]), React.useEffect(() => {
+        if (resetPluginState(), setCatalogError(void 0), !open2) {
+          setCatalog(void 0);
+          return;
+        }
+        setCatalog(initialCatalog), refreshCatalog();
+      }, [open2, connectionScope]), React.useEffect(() => {
         if (!open2) return;
         let onKeyDown = (event) => {
           event.key === "Escape" && (pendingConfirm !== void 0 ? setPendingConfirm(void 0) : showPermissions ? setShowPermissions(!1) : activePlugin !== void 0 ? resetPluginState() : onClose());
@@ -21141,42 +21170,46 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         return pageDocument.addEventListener("keydown", onKeyDown), () => pageDocument.removeEventListener("keydown", onKeyDown);
       }, [open2, activePlugin, showPermissions, pendingConfirm, onClose]);
       let loadScreen = async (plugin, frame) => {
-        let gen = ++generationRef.current;
+        let sessionGen = sessionGenRef.current, screenSeq = ++screenReqSeqRef.current, pluginId = plugin.pluginId;
         setDocLoading(!0), setDocError(void 0);
         try {
           let result = await control("pluginPlatform.ui.describe", {
-            pluginId: plugin.pluginId,
+            pluginId,
             screenId: frame.screenId,
             ...frame.params === void 0 ? {} : { params: frame.params }
           });
-          if (generationRef.current !== gen) return;
+          if (sessionGenRef.current !== sessionGen || screenReqSeqRef.current !== screenSeq || activePluginIdRef.current !== pluginId)
+            return;
           setDoc(result.document);
         } catch (error62) {
-          if (generationRef.current !== gen) return;
+          if (sessionGenRef.current !== sessionGen || screenReqSeqRef.current !== screenSeq || activePluginIdRef.current !== pluginId)
+            return;
           setDocError(error62 instanceof Error2 ? error62.message : t("pluginPlatformLoadFailed"));
         } finally {
-          generationRef.current === gen && setDocLoading(!1);
+          sessionGenRef.current === sessionGen && screenReqSeqRef.current === screenSeq && setDocLoading(!1);
         }
       }, openPlugin = (plugin) => {
         if (plugin.status !== "ready") return;
         let initialFrame = { screenId: plugin.entryScreen ?? "home" };
-        setActivePlugin(plugin), setScreenStack([initialFrame]), setDoc(void 0), setShowPermissions(!1), clearScreenTransientState(), loadScreen(plugin, initialFrame);
+        sessionGenRef.current += 1, screenReqSeqRef.current += 1, actionReqSeqRef.current += 1, inFlightActionSeqRef.current = void 0, activePluginIdRef.current = plugin.pluginId, setActivePlugin(plugin), setScreenStack([initialFrame]), setDoc(void 0), setShowPermissions(!1), clearScreenTransientState(), loadScreen(plugin, initialFrame);
       }, executeAction = async (actionId, payload) => {
-        if (activePlugin === void 0 || inFlightActionId !== void 0) return;
-        let screenId = screenStack[screenStack.length - 1]?.screenId ?? activePlugin.entryScreen ?? "home", gen = generationRef.current;
-        setInFlightActionId(actionId), setDocError(void 0);
+        if (activePlugin === void 0 || inFlightActionSeqRef.current !== void 0) return;
+        let pluginSnapshot = activePlugin, currentFrame = screenStack[screenStack.length - 1], screenId = doc?.screenId ?? currentFrame?.screenId ?? pluginSnapshot.entryScreen ?? "home", sessionGen = sessionGenRef.current, actionSeq = ++actionReqSeqRef.current;
+        inFlightActionSeqRef.current = actionSeq, setInFlightActionId(actionId), setDocError(void 0);
         try {
           let result = await control("pluginPlatform.ui.action", {
-            pluginId: activePlugin.pluginId,
+            pluginId: pluginSnapshot.pluginId,
             screenId,
             actionId,
             ...payload === void 0 ? {} : { payload }
           });
-          if (generationRef.current !== gen) return;
-          if ("toast" in result && result.toast !== void 0 && setToast({ message: result.toast.message, tone: result.toast.tone }), result.kind === "document")
-            setDoc(result.document);
+          if (sessionGenRef.current !== sessionGen || actionReqSeqRef.current !== actionSeq || activePluginIdRef.current !== pluginSnapshot.pluginId)
+            return;
+          let hasToast = "toast" in result && result.toast !== void 0;
+          if (hasToast && setToast({ message: result.toast.message, tone: result.toast.tone }), result.kind === "document")
+            setDoc(result.document), setScreenStack((prev) => prev.length === 0 ? [{ screenId: result.document.screenId }] : prev[prev.length - 1].screenId === result.document.screenId ? prev : [...prev.slice(0, -1), { screenId: result.document.screenId }]), setPendingConfirm(void 0), setFormStates({}), setFormErrors({});
           else if (result.kind === "patch")
-            setDoc((prev) => prev === void 0 ? prev : {
+            setDoc((prev) => prev === void 0 || prev.screenId !== result.screenId ? prev : {
               ...prev,
               ...result.title === void 0 ? {} : { title: result.title },
               ...result.subtitle === void 0 ? {} : { subtitle: result.subtitle },
@@ -21190,16 +21223,17 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
               screenId: result.screenId,
               ...result.params === void 0 ? {} : { params: result.params }
             };
-            setScreenStack((prev) => result.replace ? [...prev.slice(0, -1), nextFrame] : [...prev, nextFrame]), loadScreen(activePlugin, nextFrame);
+            inFlightActionSeqRef.current === actionSeq && (inFlightActionSeqRef.current = void 0), clearScreenTransientState({ preserveToast: hasToast }), setScreenStack((prev) => result.replace && prev.length > 0 ? [...prev.slice(0, -1), nextFrame] : [...prev, nextFrame]), loadScreen(pluginSnapshot, nextFrame);
           } else result.kind === "open-harness-session" && setToast({ message: `${t("pluginPlatformSessionReady")}: ${result.sessionId}`, tone: "info" });
         } catch (error62) {
-          if (generationRef.current !== gen) return;
+          if (sessionGenRef.current !== sessionGen || actionReqSeqRef.current !== actionSeq || activePluginIdRef.current !== pluginSnapshot.pluginId)
+            return;
           setDocError(error62 instanceof Error2 ? error62.message : t("pluginPlatformActionFailed"));
         } finally {
-          generationRef.current === gen && setInFlightActionId(void 0);
+          actionReqSeqRef.current === actionSeq && (inFlightActionSeqRef.current === actionSeq && (inFlightActionSeqRef.current = void 0), sessionGenRef.current === sessionGen && setInFlightActionId(void 0));
         }
       }, triggerAction = (actionId, payload, confirm) => {
-        if (inFlightActionId === void 0) {
+        if (inFlightActionSeqRef.current === void 0) {
           if (confirm !== void 0) {
             setPendingConfirm({ confirm, actionId, payload });
             return;
@@ -21217,12 +21251,12 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
           }
         }));
       }, submitForm = (form) => {
-        let values = getFormValues(form), validation = validateDeclarativeFormValues(form, values);
-        if (!validation.valid) {
-          setFormErrors((prev) => ({ ...prev, [form.formId]: validation.errors }));
+        let values = getFormValues(form), submission = buildDeclarativeFormSubmitPayload(form, values);
+        if (!submission.valid) {
+          setFormErrors((prev) => ({ ...prev, [form.formId]: submission.errors }));
           return;
         }
-        setFormErrors((prev) => ({ ...prev, [form.formId]: {} })), triggerAction(form.submitActionId, { ...validation.sanitizedValues }, form.confirm);
+        setFormErrors((prev) => ({ ...prev, [form.formId]: {} })), triggerAction(form.submitActionId, submission.payload, form.confirm);
       }, renderFormField = (form, field2) => {
         let currentValue = getFormValues(form)[field2.name], errorText = formErrors[form.formId]?.[field2.name], disabled = field2.disabled === !0 || inFlightActionId !== void 0, controlEl;
         return field2.type === "toggle" ? controlEl = React.createElement("input", {
@@ -21488,7 +21522,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
               onClick: () => {
                 if (screenStack.length > 1) {
                   let nextStack = screenStack.slice(0, -1);
-                  setScreenStack(nextStack), clearScreenTransientState(), loadScreen(activePlugin, nextStack[nextStack.length - 1]);
+                  invalidateActiveAction(), setScreenStack(nextStack), clearScreenTransientState(), loadScreen(activePlugin, nextStack[nextStack.length - 1]);
                 } else
                   resetPluginState();
               }
@@ -22009,14 +22043,24 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
           onClick: () => setAppCenterOpen(!0)
         }, t("pluginPlatformAppCenter")) : null,
         React.createElement("button", { type: "button", className: "dshRemoteHeaderExitLink", disabled: busy, onClick: () => void exit() }, t("exitRemote")),
-        !appCenterOpen || !networkOnline ? null : React.createElement(PluginPlatformAppCenter, {
-          open: appCenterOpen,
-          onClose: () => setAppCenterOpen(!1),
-          control: props.control,
-          hostName: status.target?.name ?? t("host"),
-          initialCatalog: status.remoteFeatures?.pluginCatalog,
-          t
-        }),
+        !appCenterOpen || !networkOnline ? null : (() => {
+          let hostId = status.connectedTargetDeviceId ?? status.network?.remote?.deviceId ?? status.target?.deviceId ?? "", connectionKey = [
+            hostId,
+            status.network?.connectionId ?? "",
+            String(status.network?.connectedAt ?? 0),
+            String(status.recoveryGeneration ?? 0)
+          ].join("::");
+          return React.createElement(PluginPlatformAppCenter, {
+            open: appCenterOpen,
+            onClose: () => setAppCenterOpen(!1),
+            control: props.control,
+            hostId,
+            connectionKey,
+            hostName: status.target?.name ?? t("host"),
+            initialCatalog: status.remoteFeatures?.pluginCatalog,
+            t
+          });
+        })(),
         !routeOpen || !networkOnline ? null : renderBodyPortal(portal, React.createElement("div", {
           className: "dshRemoteRouteBackdrop",
           role: "presentation",

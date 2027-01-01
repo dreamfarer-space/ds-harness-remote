@@ -44,8 +44,8 @@ import type {
   DeclarativeUiUnknownNode,
 } from '@ds-harness-remote/protocol'
 import {
+  buildDeclarativeFormSubmitPayload,
   createDeclarativeFormInitialValues,
-  validateDeclarativeFormValues,
   type DeclarativeFormValues,
 } from '@ds-harness-remote/client-core'
 import { strings } from '../../locales/i18n'
@@ -732,18 +732,15 @@ function FormNodeView({
 
   const handleSubmit = () => {
     if (locked) return
-    const validation = validateDeclarativeFormValues(node, values)
-    if (!validation.valid) {
-      setErrors(validation.errors)
+    const submission = buildDeclarativeFormSubmitPayload(node, values)
+    if (!submission.valid) {
+      setErrors(submission.errors)
       return
     }
     setErrors({})
     onAction({
       actionId: node.submitActionId,
-      payload: {
-        formId: node.formId,
-        values: validation.sanitizedValues,
-      },
+      payload: submission.payload,
       confirm: node.confirm,
     })
   }

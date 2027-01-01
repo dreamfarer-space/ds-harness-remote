@@ -1,4 +1,5 @@
 import {
+  buildDeclarativeFormSubmitPayload,
   createDeclarativeFormInitialValues,
   DeclarativeActionButtonConfig,
   DeclarativeConfirmConfig,
@@ -9,9 +10,7 @@ import {
   DeclarativeTabItem,
   DeclarativeUiDocument,
   DeclarativeUiNode,
-  encodeDeclarativeFormPayload,
   PluginManifest,
-  validateDeclarativeFormValues,
 } from '../net/PluginPlatform';
 import { t } from '../services/I18n';
 import { lightPalette, Palette } from '../services/Theme';
@@ -87,18 +86,17 @@ export struct DeclarativePluginPage {
       const f = formNode.fields[i];
       values[f.name] = this.getFieldValue(formNode, f);
     }
-    const errors = validateDeclarativeFormValues(formNode, values);
+    const submission = buildDeclarativeFormSubmitPayload(formNode, values);
     const nextErrors: Record<string, string> = {};
-    const errKeys = Object.keys(errors);
+    const errKeys = Object.keys(submission.errors);
     for (let i = 0; i < errKeys.length; i++) {
-      nextErrors[this.fieldKey(formNode.id, errKeys[i])] = errors[errKeys[i]];
+      nextErrors[this.fieldKey(formNode.id, errKeys[i])] = submission.errors[errKeys[i]];
     }
     this.formErrors = nextErrors;
-    if (errKeys.length > 0) {
+    if (!submission.valid || submission.payload === undefined) {
       return;
     }
-    const payload = encodeDeclarativeFormPayload(formNode, values);
-    this.dispatchWithConfirm(formNode.actionId, payload, formNode.confirm);
+    this.dispatchWithConfirm(formNode.actionId, submission.payload, formNode.confirm);
   }
 
   private showPermissionsDialog(): void {
@@ -164,9 +162,11 @@ export struct DeclarativePluginPage {
         if (field.fieldType === 'toggle') {
           Toggle({ type: ToggleType.Switch, isOn: this.getFieldValue(formNode, field) === 'true' })
             .selectedColor(this.palette.primary)
-            .enabled(this.inFlightActionId.length === 0)
+            .enabled(!field.disabled && this.inFlightActionId.length === 0)
             .onChange((checked: boolean) => {
-              this.setFieldValue(formNode.id, field.name, String(checked));
+              if (!field.disabled) {
+                this.setFieldValue(formNode.id, field.name, String(checked));
+              }
             })
         }
       }
@@ -178,8 +178,12 @@ export struct DeclarativePluginPage {
           .fontSize(14)
           .fontColor(this.palette.text)
           .backgroundColor(this.palette.inputBg)
-          .enabled(this.inFlightActionId.length === 0)
-          .onChange((val: string) => { this.setFieldValue(formNode.id, field.name, val); })
+          .enabled(!field.disabled && this.inFlightActionId.length === 0)
+          .onChange((val: string) => {
+            if (!field.disabled) {
+              this.setFieldValue(formNode.id, field.name, val);
+            }
+          })
       } else if (field.fieldType === 'select') {
         Row({ space: 8 }) {
           ForEach(field.options, (opt: DeclarativeFormOption) => {
@@ -188,8 +192,12 @@ export struct DeclarativePluginPage {
               .fontSize(13)
               .backgroundColor(this.getFieldValue(formNode, field) === opt.value ? this.palette.primary : this.palette.chip)
               .fontColor(this.getFieldValue(formNode, field) === opt.value ? this.palette.onInverse : this.palette.text)
-              .enabled(this.inFlightActionId.length === 0)
-              .onClick(() => { this.setFieldValue(formNode.id, field.name, opt.value); })
+              .enabled(!field.disabled && !opt.disabled && this.inFlightActionId.length === 0)
+              .onClick(() => {
+                if (!field.disabled && !opt.disabled) {
+                  this.setFieldValue(formNode.id, field.name, opt.value);
+                }
+              })
           }, (opt: DeclarativeFormOption) => opt.value)
         }
         .width('100%')
@@ -199,8 +207,12 @@ export struct DeclarativePluginPage {
           .fontSize(14)
           .fontColor(this.palette.text)
           .backgroundColor(this.palette.inputBg)
-          .enabled(this.inFlightActionId.length === 0)
-          .onChange((val: string) => { this.setFieldValue(formNode.id, field.name, val); })
+          .enabled(!field.disabled && this.inFlightActionId.length === 0)
+          .onChange((val: string) => {
+            if (!field.disabled) {
+              this.setFieldValue(formNode.id, field.name, val);
+            }
+          })
       }
 
       if (field.helperText.length > 0) {
@@ -262,12 +274,25 @@ export struct DeclarativePluginPage {
       .backgroundColor(this.palette.card)
       .borderRadius(14)
     } else if (node.type === 'banner') {
-      Column({ space: 4 }) {
+      Column({ space: 6 }) {
         if (node.title.length > 0) {
           Text(node.title).fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.toneColor(node.tone))
         }
         if (node.text.length > 0) {
           Text(node.text).fontSize(13).fontColor(this.palette.text2)
+        }
+        if (node.action !== undefined) {
+          Button(node.action.label)
+            .height(34)
+            .fontSize(12)
+            .backgroundColor(node.action.variant === 'primary' ? this.palette.primary : this.palette.card)
+            .fontColor(node.action.variant === 'primary' ? this.palette.onInverse : this.palette.text)
+            .enabled(!node.action.disabled && this.inFlightActionId.length === 0)
+            .onClick(() => {
+              if (node.action !== undefined) {
+                this.dispatchWithConfirm(node.action.actionId, node.action.payload ?? {}, node.action.confirm);
+              }
+            })
         }
       }
       .width('100%')
@@ -291,10 +316,23 @@ export struct DeclarativePluginPage {
       .backgroundColor(this.palette.card)
       .borderRadius(12)
     } else if (node.type === 'empty-state') {
-      Column({ space: 6 }) {
+      Column({ space: 8 }) {
         Text(node.title || t('暂无内容')).fontSize(15).fontColor(this.palette.text)
         if (node.description.length > 0) {
           Text(node.description).fontSize(13).fontColor(this.palette.text3)
+        }
+        if (node.action !== undefined) {
+          Button(node.action.label)
+            .height(36)
+            .fontSize(13)
+            .backgroundColor(node.action.variant === 'primary' ? this.palette.primary : this.palette.chip)
+            .fontColor(node.action.variant === 'primary' ? this.palette.onInverse : this.palette.text)
+            .enabled(!node.action.disabled && this.inFlightActionId.length === 0)
+            .onClick(() => {
+              if (node.action !== undefined) {
+                this.dispatchWithConfirm(node.action.actionId, node.action.payload ?? {}, node.action.confirm);
+              }
+            })
         }
       }
       .width('100%')
@@ -339,10 +377,11 @@ export struct DeclarativePluginPage {
           }
           .width('100%')
           .padding(12)
+          .opacity(item.disabled ? 0.5 : 1)
           .border({ width: { bottom: 0.5 }, color: this.palette.border })
           .onClick(() => {
-            if (item.actionId.length > 0) {
-              this.dispatchWithConfirm(item.actionId, item.payload ?? {});
+            if (!item.disabled && item.actionId.length > 0) {
+              this.dispatchWithConfirm(item.actionId, item.payload ?? {}, item.confirm);
             }
           })
         }, (item: DeclarativeListItem) => item.id)
@@ -509,6 +548,10 @@ export struct DeclarativePluginPage {
             ForEach(this.document.nodes, (node: DeclarativeUiNode) => {
               this.RenderNode(node)
             }, (node: DeclarativeUiNode) => node.id)
+
+            ForEach(this.document.sections, (section: DeclarativeUiNode) => {
+              this.RenderNode(section)
+            }, (section: DeclarativeUiNode) => section.id)
 
             if (this.document.footerActions.length > 0) {
               Row({ space: 8 }) {

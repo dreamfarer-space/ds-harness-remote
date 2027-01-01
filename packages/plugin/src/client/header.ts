@@ -140,14 +140,25 @@ export function createRemoteSessionHeaderAction(React: ClientReact, portal?: Por
         onClick: () => setAppCenterOpen(true),
       }, t('pluginPlatformAppCenter')) : null,
       React.createElement('button', { type: 'button', className: 'dshRemoteHeaderExitLink', disabled: busy, onClick: () => void exit() }, t('exitRemote')),
-      !appCenterOpen || !networkOnline ? null : React.createElement(PluginPlatformAppCenter, {
-        open: appCenterOpen,
-        onClose: () => setAppCenterOpen(false),
-        control: props.control,
-        hostName: status.target?.name ?? t('host'),
-        initialCatalog: status.remoteFeatures?.pluginCatalog,
-        t,
-      }),
+      !appCenterOpen || !networkOnline ? null : (() => {
+        const hostId = status.connectedTargetDeviceId ?? status.network?.remote?.deviceId ?? status.target?.deviceId ?? ''
+        const connectionKey = [
+          hostId,
+          status.network?.connectionId ?? '',
+          String(status.network?.connectedAt ?? 0),
+          String(status.recoveryGeneration ?? 0),
+        ].join('::')
+        return React.createElement(PluginPlatformAppCenter, {
+          open: appCenterOpen,
+          onClose: () => setAppCenterOpen(false),
+          control: props.control,
+          hostId,
+          connectionKey,
+          hostName: status.target?.name ?? t('host'),
+          initialCatalog: status.remoteFeatures?.pluginCatalog,
+          t,
+        })
+      })(),
       !routeOpen || !networkOnline ? null : renderBodyPortal(portal, React.createElement('div', {
         className: 'dshRemoteRouteBackdrop',
         role: 'presentation',

@@ -346,4 +346,281 @@ describe('HarmonyOS plugin.platform.v1 alignment', () => {
       }],
     })).toThrow(/Host filesystem path/)
   })
+
+  it('aligns form defaults, disabled fields/options, minLength/maxLength/toggle validation, full patch, navigate.replace, and actionSeq race guards (P2-1)', async () => {
+    const platformMod = await loadHarmonyModule('../entry/src/main/ets/net/PluginPlatform.ets')
+    const stateMod = await loadHarmonyModule('../entry/src/main/ets/services/PluginPlatformState.ets')
+    const {
+      PluginPlatformClient,
+      buildDeclarativeFormSubmitPayload,
+      createDeclarativeFormInitialValues,
+      parseDeclarativeUiDocument,
+      parsePluginCatalogSummary,
+      validateDeclarativeFormValues,
+    } = platformMod
+    const { PluginPlatformState } = stateMod
+
+    const doc = parseDeclarativeUiDocument({
+      version: 1,
+      screenId: 'edit',
+      title: 'Edit Item',
+      nodes: [
+        {
+          id: 'edit-form',
+          type: 'form',
+          submitActionId: 'save',
+          payload: { id: 'note-1' },
+          fields: [
+            { name: 'id', label: 'Spoofed', type: 'text' },
+            { name: 'title', label: 'Title', type: 'text', required: true, minLength: 3, maxLength: 10 },
+            { name: 'estimate', label: 'Estimate', type: 'number', min: 1, max: 5 },
+            { name: 'locked', label: 'Locked', type: 'text', required: true, disabled: true, defaultValue: 'ro' },
+            {
+              name: 'priority',
+              label: 'Priority',
+              type: 'select',
+              required: true,
+              defaultValue: 'blocked',
+              options: [
+                { value: 'blocked', label: 'Blocked', disabled: true },
+                { value: 'normal', label: 'Normal' },
+                { value: 'high', label: 'High' },
+              ],
+            },
+            { name: 'agree', label: 'Agree', type: 'toggle', required: true, defaultValue: false },
+          ],
+        },
+      ],
+      sections: [
+        {
+          id: 'sec-1',
+          type: 'section',
+          title: 'Details',
+          children: [{ id: 'sec-text', type: 'text', content: 'Initial section' }],
+        },
+      ],
+    })
+
+    expect(doc.sections).toHaveLength(1)
+    const formNode = doc.nodes[0]
+    const initial = createDeclarativeFormInitialValues(formNode)
+    // Disabled default 'blocked' must fall back to first non-disabled option 'normal'
+    expect(initial.priority).toBe('normal')
+    expect(initial.agree).toBe('false')
+
+    // Validation: minLength, maxLength, disabled option, required toggle, disabled field skipped
+    expect(validateDeclarativeFormValues(formNode, {
+      id: 'attacker',
+      title: 'ab',
+      estimate: '',
+      locked: '',
+      priority: 'blocked',
+      agree: 'false',
+    })).toEqual({
+      title: 'minLength',
+      priority: 'invalid_option',
+      agree: 'required',
+    })
+
+    expect(validateDeclarativeFormValues(formNode, {
+      title: '12345678901',
+      priority: 'normal',
+      agree: 'true',
+    })).toEqual({
+      title: 'maxLength',
+    })
+
+    // Valid submission: disabled field omitted, empty optional number omitted (not 0), form.payload wins over spoofed id
+    const submission = buildDeclarativeFormSubmitPayload(formNode, {
+      id: 'attacker',
+      title: 'Valid',
+      estimate: '',
+      locked: 'ignored',
+      priority: 'high',
+      agree: 'true',
+    })
+    expect(submission.valid).toBe(true)
+    expect(submission.payload).toEqual({
+      id: 'note-1',
+      title: 'Valid',
+      priority: 'high',
+      agree: true,
+    })
+    expect(submission.payload).not.toHaveProperty('locked')
+    expect(submission.payload).not.toHaveProperty('estimate')
+
+    // Full patch + navigate.replace + goBack during in-flight action race guard
+    let releaseSlowSave: ((v: unknown) => void) | undefined
+    const invoker = vi.fn().mockImplementation((method: string, params: Record<string, unknown>) => {
+      if (method === 'plugin.ui.describe') {
+        return Promise.resolve({
+          version: 1,
+          screenId: params.screenId ?? 'home',
+          title: `Screen ${String(params.screenId ?? 'home')}`,
+          subtitle: 'Old subtitle',
+          nodes: [{ id: 'n1', type: 'text', content: 'Old node' }],
+          sections: [{ id: 's1', type: 'section', title: 'Old sec', children: [] }],
+          footerActions: [{ actionId: 'f-old', label: 'Old Footer' }],
+        })
+      }
+      if (method === 'plugin.ui.action') {
+        if (params.actionId === 'patch-mismatch') {
+          return Promise.resolve({ kind: 'patch', screenId: 'other-screen', title: 'Wrong Screen' })
+        }
+        if (params.actionId === 'patch-full') {
+          return Promise.resolve({
+            kind: 'patch',
+            screenId: 'home',
+            title: 'Patched Title',
+            subtitle: 'Patched Subtitle',
+            nodes: [{ id: 'n2', type: 'text', content: 'Brand New Node' }],
+            sections: [{ id: 's2', type: 'section', title: 'Patched Sec', children: [] }],
+            footerActions: [{ actionId: 'f-new', label: 'New Footer' }],
+            toast: { message: 'Patched ok', tone: 'success' },
+          })
+        }
+        if (params.actionId === 'nav-push') {
+          return Promise.resolve({ kind: 'navigate', screenId: 'step-1' })
+        }
+        if (params.actionId === 'nav-replace') {
+          return Promise.resolve({ kind: 'navigate', screenId: 'step-2', replace: true })
+        }
+        if (params.actionId === 'slow-save') {
+          return new Promise(resolve => { releaseSlowSave = resolve })
+        }
+      }
+      return Promise.resolve({ kind: 'noop' })
+    })
+
+    const state = new PluginPlatformState()
+    const client = new PluginPlatformClient(invoker, 1, () => 1)
+    const catalog = parsePluginCatalogSummary({
+      revision: 1,
+      updatedAt: 1000,
+      plugins: [{
+        pluginId: 'demo-app',
+        displayName: 'Demo',
+        version: '1.0.0',
+        status: 'ready',
+        uiMode: 'declarative-native',
+        permissionsSummary: { readOnly: false },
+      }],
+    })
+    state.attachConnection(1, 'host-1', ['plugin.platform.v1'], catalog, client)
+    await state.openPlugin(catalog.plugins[0])
+
+    // Mismatched screenId patch must be ignored
+    await state.submitAction('patch-mismatch', {})
+    expect(state.activeDocument?.title).toBe('Screen home')
+
+    // Full patch updates title, subtitle, nodes, sections, footerActions, and toast
+    await state.submitAction('patch-full', {})
+    expect(state.activeDocument?.title).toBe('Patched Title')
+    expect(state.activeDocument?.subtitle).toBe('Patched Subtitle')
+    expect(state.activeDocument?.nodes).toHaveLength(1)
+    expect(state.activeDocument?.nodes[0].id).toBe('n2')
+    expect(state.activeDocument?.sections[0].title).toBe('Patched Sec')
+    expect(state.activeDocument?.footerActions[0].label).toBe('New Footer')
+    expect(state.toastMessage).toBe('Patched ok')
+
+    // navigate push + navigate replace
+    await state.submitAction('nav-push', {})
+    expect(state.screenStack.map((f: { screenId: string }) => f.screenId)).toEqual(['home', 'step-1'])
+    await state.submitAction('nav-replace', {})
+    expect(state.screenStack.map((f: { screenId: string }) => f.screenId)).toEqual(['home', 'step-2'])
+
+    // goBack during in-flight action clears lock and discards late response
+    const slowPromise = state.submitAction('slow-save', {})
+    expect(state.inFlightActionId).toBe('slow-save')
+    await state.goBack()
+    expect(state.inFlightActionId).toBe('')
+    expect(state.activeDocument?.screenId).toBe('home')
+
+    releaseSlowSave?.({
+      kind: 'document',
+      document: { version: 1, screenId: 'step-2', title: 'STALE DOC', nodes: [] },
+    })
+    await slowPromise
+    expect(state.activeDocument?.screenId).toBe('home')
+  })
+
+  it('executes full HarmonyOS client path against examples/dsh-notes-plugin/index.js', async () => {
+    const platformMod = await loadHarmonyModule('../entry/src/main/ets/net/PluginPlatform.ets')
+    const stateMod = await loadHarmonyModule('../entry/src/main/ets/services/PluginPlatformState.ets')
+    const {
+      PluginPlatformClient,
+      buildDeclarativeFormSubmitPayload,
+      createDeclarativeFormInitialValues,
+      parsePluginCatalogSummary,
+    } = platformMod
+    const { PluginPlatformState } = stateMod
+
+    const notesMod = await import('../../../examples/dsh-notes-plugin/index.js')
+    const pluginDef = notesMod.default
+    let contribution: {
+      manifest: Record<string, unknown>
+      describeUi: (screenId: string, params?: Record<string, unknown>) => Promise<unknown>
+      handleAction: (req: Record<string, unknown>) => Promise<unknown>
+    } | undefined
+    const fakeCtx = {
+      provide(_name: string, svc: Record<symbol, unknown>) {
+        contribution = svc[Symbol.for('dsh.remote.plugin.v1')] as typeof contribution
+      },
+    }
+    pluginDef.apply(fakeCtx)
+    expect(contribution).toBeDefined()
+
+    const invoker = vi.fn().mockImplementation(async (method: string, params: Record<string, unknown>) => {
+      if (method === 'plugin.ui.describe') {
+        return {
+          pluginId: 'dsh-notes',
+          document: await contribution!.describeUi(
+            String(params.screenId ?? 'home'),
+            params.params as Record<string, unknown> | undefined,
+          ),
+        }
+      }
+      if (method === 'plugin.ui.action') {
+        return {
+          result: await contribution!.handleAction({
+            screenId: String(params.screenId ?? 'home'),
+            actionId: String(params.actionId ?? ''),
+            payload: (params.payload ?? {}) as Record<string, unknown>,
+          }),
+        }
+      }
+      return {}
+    })
+
+    const state = new PluginPlatformState()
+    const client = new PluginPlatformClient(invoker, 1, () => 1)
+    const catalog = parsePluginCatalogSummary({
+      revision: 1,
+      updatedAt: 1000,
+      plugins: [{ ...contribution!.manifest, status: 'ready' }],
+    })
+    state.attachConnection(1, 'host-notes', ['plugin.platform.v1'], catalog, client)
+
+    expect(await state.openPlugin(catalog.plugins[0])).toBe(true)
+    expect(state.activeDocument?.screenId).toBe('home')
+
+    // Navigate to edit note-1
+    await state.submitAction('edit', { id: 'note-1' })
+    expect(state.activeDocument?.screenId).toBe('edit')
+
+    // Find edit form inside parsed HarmonyOS document, edit title, submit via buildDeclarativeFormSubmitPayload
+    const editForm = state.activeDocument!.nodes.find((n: { type: string }) => n.type === 'form')
+    expect(editForm).toBeDefined()
+    expect(editForm.payload).toEqual({ id: 'note-1' })
+    const initial = createDeclarativeFormInitialValues(editForm)
+    const submission = buildDeclarativeFormSubmitPayload(editForm, {
+      ...initial,
+      title: 'HarmonyOS Saved Note 1',
+      done: 'true',
+    })
+    expect(submission.valid).toBe(true)
+    await state.submitAction(editForm.actionId, submission.payload)
+    expect(state.activeDocument?.screenId).toBe('home')
+    expect(state.toastMessage).toBe('Changes saved')
+  })
 })

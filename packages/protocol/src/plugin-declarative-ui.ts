@@ -442,6 +442,7 @@ export interface DeclarativeUiFormNode {
   submitActionId: string
   submitLabel?: string
   submitVariant?: DeclarativeUiButtonVariant
+  payload?: Record<string, unknown>
   confirm?: DeclarativeUiConfirm
   fields: DeclarativeUiFormField[]
 }
@@ -736,6 +737,7 @@ export const declarativeUiFormNodeSchema: z.ZodType<DeclarativeUiFormNode> = z.o
   submitActionId: pluginActionIdSchema,
   submitLabel: safeTrimmedTextSchema(1, 64).optional(),
   submitVariant: z.enum(declarativeUiButtonVariants).optional(),
+  payload: boundedPayloadObjectSchema.optional(),
   confirm: declarativeUiConfirmSchema.optional(),
   fields: z.array(declarativeUiFormFieldSchema).min(1).max(MAX_DECLARATIVE_UI_FORM_FIELDS)
     .refine(fields => new Set(fields.map(field => field.name)).size === fields.length, 'Form field names must be unique.'),

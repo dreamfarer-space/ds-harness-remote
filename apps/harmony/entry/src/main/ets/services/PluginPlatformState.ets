@@ -36,6 +36,8 @@ export class PluginPlatformState {
 
   private client: PluginPlatformClient | undefined = undefined;
   private onChange: () => void = () => {};
+  private screenSeq: number = 0;
+  private actionSeq: number = 0;
 
   setOnChange(listener: () => void): void {
     this.onChange = listener;
@@ -86,6 +88,8 @@ export class PluginPlatformState {
   }
 
   private resetPluginView(): void {
+    this.screenSeq++;
+    this.actionSeq++;
     this.activePlugin = undefined;
     this.screenStack = [];
     this.activeDocument = undefined;
@@ -145,12 +149,15 @@ export class PluginPlatformState {
       this.emit();
       return false;
     }
+    this.screenSeq++;
+    this.actionSeq++;
     this.activePlugin = plugin;
     const frame = new PluginScreenFrame();
     frame.screenId = plugin.entryScreenId || 'home';
     this.screenStack = [frame];
     this.activeDocument = undefined;
     this.documentError = '';
+    this.inFlightActionId = '';
     this.toastMessage = '';
     this.emit();
     return this.loadCurrentScreen();
@@ -170,6 +177,8 @@ export class PluginPlatformState {
       this.closePlugin();
       return true;
     }
+    this.actionSeq++;
+    this.inFlightActionId = '';
     this.screenStack = this.screenStack.slice(0, this.screenStack.length - 1);
     this.emit();
     return this.loadCurrentScreen();
@@ -201,6 +210,7 @@ export class PluginPlatformState {
     }
     const frame = this.screenStack[this.screenStack.length - 1];
     const gen = this.generation;
+    const reqSeq = ++this.screenSeq;
     const pluginId = plugin.pluginId;
     const screenId = frame.screenId;
     this.documentLoading = true;
@@ -208,7 +218,12 @@ export class PluginPlatformState {
     this.emit();
     try {
       const doc = await client.describeUi(pluginId, screenId, frame.params);
-      if (gen !== this.generation || this.client !== client || this.activePlugin?.pluginId !== pluginId) {
+      if (
+        gen !== this.generation
+        || reqSeq !== this.screenSeq
+        || this.client !== client
+        || this.activePlugin?.pluginId !== pluginId
+      ) {
         return false;
       }
       this.activeDocument = doc;
@@ -216,7 +231,12 @@ export class PluginPlatformState {
       this.emit();
       return true;
     } catch (error) {
-      if (gen !== this.generation || this.client !== client || this.activePlugin?.pluginId !== pluginId) {
+      if (
+        gen !== this.generation
+        || reqSeq !== this.screenSeq
+        || this.client !== client
+        || this.activePlugin?.pluginId !== pluginId
+      ) {
         return false;
       }
       this.documentLoading = false;
@@ -241,6 +261,7 @@ export class PluginPlatformState {
     const frame = this.screenStack.length > 0 ? this.screenStack[this.screenStack.length - 1] : undefined;
     const screenId = frame !== undefined ? frame.screenId : (plugin.entryScreenId || 'home');
     const gen = this.generation;
+    const actSeq = ++this.actionSeq;
     const pluginId = plugin.pluginId;
 
     this.inFlightActionId = actionId;
@@ -253,14 +274,24 @@ export class PluginPlatformState {
       req.actionId = actionId;
       req.payload = payload;
       const result = await client.dispatchUiAction(req);
-      if (gen !== this.generation || this.client !== client || this.activePlugin?.pluginId !== pluginId) {
+      if (
+        gen !== this.generation
+        || actSeq !== this.actionSeq
+        || this.client !== client
+        || this.activePlugin?.pluginId !== pluginId
+      ) {
         return undefined;
       }
       this.inFlightActionId = '';
       await this.applyActionResult(result);
       return result;
     } catch (error) {
-      if (gen !== this.generation || this.client !== client || this.activePlugin?.pluginId !== pluginId) {
+      if (
+        gen !== this.generation
+        || actSeq !== this.actionSeq
+        || this.client !== client
+        || this.activePlugin?.pluginId !== pluginId
+      ) {
         return undefined;
       }
       this.inFlightActionId = '';
@@ -271,34 +302,39 @@ export class PluginPlatformState {
   }
 
   private async applyActionResult(result: PluginUiActionResult): Promise<void> {
+    if (result.message.length > 0) {
+      this.toastMessage = result.message;
+      this.toastTone = result.tone;
+    }
     if (result.kind === 'document' && result.document !== undefined) {
       this.activeDocument = result.document;
       this.emit();
       return;
     }
     if (result.kind === 'patch' && this.activeDocument !== undefined) {
+      if (result.patchScreenId.length > 0 && result.patchScreenId !== this.activeDocument.screenId) {
+        this.emit();
+        return;
+      }
       const updated = new DeclarativeUiDocument();
       updated.schemaVersion = this.activeDocument.schemaVersion;
       updated.pluginId = this.activeDocument.pluginId;
       updated.screenId = this.activeDocument.screenId;
-      updated.title = this.activeDocument.title;
-      updated.subtitle = this.activeDocument.subtitle;
+      updated.title = result.patchTitle !== undefined ? result.patchTitle : this.activeDocument.title;
+      updated.subtitle = result.patchSubtitle !== undefined ? result.patchSubtitle : this.activeDocument.subtitle;
       updated.refreshable = this.activeDocument.refreshable;
       updated.headerActions = result.patchHeaderActions !== undefined
         ? result.patchHeaderActions
         : this.activeDocument.headerActions;
-      updated.footerActions = this.activeDocument.footerActions;
-      const patchById = new Map<string, DeclarativeUiNode>();
-      for (let i = 0; i < result.patchNodes.length; i++) {
-        patchById.set(result.patchNodes[i].id, result.patchNodes[i]);
-      }
-      const merged: DeclarativeUiNode[] = [];
-      for (let i = 0; i < this.activeDocument.nodes.length; i++) {
-        const existing = this.activeDocument.nodes[i];
-        const replacement = patchById.get(existing.id);
-        merged.push(replacement !== undefined ? replacement : existing);
-      }
-      updated.nodes = merged;
+      updated.footerActions = result.patchFooterActions !== undefined
+        ? result.patchFooterActions
+        : this.activeDocument.footerActions;
+      updated.nodes = result.patchNodes !== undefined
+        ? result.patchNodes
+        : this.activeDocument.nodes;
+      updated.sections = result.patchSections !== undefined
+        ? result.patchSections
+        : this.activeDocument.sections;
       this.activeDocument = updated;
       this.emit();
       return;
@@ -307,14 +343,16 @@ export class PluginPlatformState {
       const nextFrame = new PluginScreenFrame();
       nextFrame.screenId = result.screenId;
       nextFrame.params = result.params;
-      this.screenStack = this.screenStack.concat([nextFrame]);
+      if (result.replace && this.screenStack.length > 0) {
+        this.screenStack = this.screenStack.slice(0, this.screenStack.length - 1).concat([nextFrame]);
+      } else {
+        this.screenStack = this.screenStack.concat([nextFrame]);
+      }
       this.emit();
       await this.loadCurrentScreen();
       return;
     }
     if (result.kind === 'toast') {
-      this.toastMessage = result.message;
-      this.toastTone = result.tone;
       this.emit();
       return;
     }

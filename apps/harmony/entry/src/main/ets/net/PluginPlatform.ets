@@ -109,7 +109,9 @@ export class DeclarativeListItem {
   trailing: string = '';
   badge: string = '';
   actionId: string = '';
+  disabled: boolean = false;
   payload: Record<string, Object> | undefined = undefined;
+  confirm: DeclarativeConfirmConfig | undefined = undefined;
 }
 
 export class DeclarativeTabItem {
@@ -121,6 +123,7 @@ export class DeclarativeTabItem {
 export class DeclarativeFormOption {
   label: string = '';
   value: string = '';
+  disabled: boolean = false;
 }
 
 export class DeclarativeFormField {
@@ -128,11 +131,14 @@ export class DeclarativeFormField {
   label: string = '';
   fieldType: string = 'text'; // 'text' | 'textarea' | 'number' | 'select' | 'toggle'
   required: boolean = false;
+  disabled: boolean = false;
   placeholder: string = '';
   helperText: string = '';
   defaultValue: string = '';
   min: number | undefined = undefined;
   max: number | undefined = undefined;
+  minLength: number | undefined = undefined;
+  maxLength: number | undefined = undefined;
   options: DeclarativeFormOption[] = [];
 }
 
@@ -184,6 +190,7 @@ export class DeclarativeUiNode {
   actionId: string = '';
   submitLabel: string = '';
   fields: DeclarativeFormField[] = [];
+  payload: Record<string, Object> | undefined = undefined;
   confirm: DeclarativeConfirmConfig | undefined = undefined;
 }
 
@@ -196,6 +203,7 @@ export class DeclarativeUiDocument {
   refreshable: boolean = true;
   headerActions: DeclarativeActionButtonConfig[] = [];
   nodes: DeclarativeUiNode[] = [];
+  sections: DeclarativeUiNode[] = [];
   footerActions: DeclarativeActionButtonConfig[] = [];
 }
 
@@ -209,10 +217,16 @@ export class PluginUiActionRequest {
 export class PluginUiActionResult {
   kind: string = 'noop'; // 'document' | 'patch' | 'navigate' | 'toast' | 'open-harness-session' | 'noop'
   document: DeclarativeUiDocument | undefined = undefined;
-  patchNodes: DeclarativeUiNode[] = [];
+  patchScreenId: string = '';
+  patchTitle: string | undefined = undefined;
+  patchSubtitle: string | undefined = undefined;
+  patchNodes: DeclarativeUiNode[] | undefined = undefined;
+  patchSections: DeclarativeUiNode[] | undefined = undefined;
   patchHeaderActions: DeclarativeActionButtonConfig[] | undefined = undefined;
+  patchFooterActions: DeclarativeActionButtonConfig[] | undefined = undefined;
   screenId: string = '';
   params: Record<string, Object> = {};
+  replace: boolean = false;
   message: string = '';
   tone: string = 'info';
   sessionId: string = '';
@@ -570,11 +584,23 @@ function parseDeclarativeUiNode(
         li.actionId = actObj !== undefined
           ? assertSafeText(jsonStr(actObj, 'actionId', ''), 128)
           : assertSafeText(jsonStr(itemRec, 'actionId', ''), 128);
+        li.disabled = asBool(itemRec['disabled']) === true
+          || (actObj !== undefined && asBool(actObj['disabled']) === true);
         li.payload = actObj !== undefined ? asRecord(actObj['payload']) : asRecord(itemRec['payload']);
+        li.confirm = parseConfirmConfig(actObj !== undefined ? actObj['confirm'] : itemRec['confirm']);
         node.listItems.push(li);
       }
     }
+  } else if (rawType === 'banner' || rawType === 'empty-state') {
+    const actObj = asRecord(rec['action']);
+    if (actObj !== undefined) {
+      node.action = parseActionButtonConfig(actObj);
+    }
   } else if (rawType === 'section' || rawType === 'card') {
+    const actObj = asRecord(rec['action']);
+    if (actObj !== undefined) {
+      node.action = parseActionButtonConfig(actObj);
+    }
     const rawChildren = asArray(rec['children']) ?? [];
     for (let i = 0; i < rawChildren.length; i++) {
       node.children.push(parseDeclarativeUiNode(rawChildren[i], depth + 1, counter));
@@ -603,6 +629,7 @@ function parseDeclarativeUiNode(
   } else if (rawType === 'form') {
     node.actionId = assertSafeText(jsonStr(rec, 'submitActionId', jsonStr(rec, 'actionId', '')), 128);
     node.submitLabel = assertSafeText(jsonStr(rec, 'submitLabel', ''), 64);
+    node.payload = asRecord(rec['payload']);
     node.confirm = parseConfirmConfig(rec['confirm']);
     const rawFields = asArray(rec['fields']) ?? [];
     for (let i = 0; i < rawFields.length && i < 32; i++) {
@@ -613,8 +640,9 @@ function parseDeclarativeUiNode(
         field.label = assertSafeText(jsonStr(fRec, 'label', field.name), 120);
         field.fieldType = jsonStr(fRec, 'type', jsonStr(fRec, 'fieldType', 'text'));
         field.required = asBool(fRec['required']) === true;
+        field.disabled = asBool(fRec['disabled']) === true;
         field.placeholder = assertSafeText(jsonStr(fRec, 'placeholder', ''), 200);
-        field.helperText = assertSafeText(jsonStr(fRec, 'helperText', ''), 300);
+        field.helperText = assertSafeText(jsonStr(fRec, 'helpText', jsonStr(fRec, 'helperText', '')), 300);
         const defVal = fRec['defaultValue'];
         if (typeof defVal === 'string') {
           field.defaultValue = assertSafeText(defVal, 4000);
@@ -623,6 +651,8 @@ function parseDeclarativeUiNode(
         }
         field.min = asNum(fRec['min']);
         field.max = asNum(fRec['max']);
+        field.minLength = asNum(fRec['minLength']);
+        field.maxLength = asNum(fRec['maxLength']);
         const rawOpts = asArray(fRec['options']) ?? [];
         for (let j = 0; j < rawOpts.length && j < 64; j++) {
           const oRec = asRecord(rawOpts[j]);
@@ -630,6 +660,7 @@ function parseDeclarativeUiNode(
             const opt = new DeclarativeFormOption();
             opt.label = assertSafeText(jsonStr(oRec, 'label', ''), 120);
             opt.value = assertSafeText(jsonStr(oRec, 'value', ''), 120);
+            opt.disabled = asBool(oRec['disabled']) === true;
             field.options.push(opt);
           }
         }
@@ -672,7 +703,7 @@ export function parseDeclarativeUiDocument(raw: Object | undefined): Declarative
   }
   const rawSections = asArray(rec['sections']) ?? [];
   for (let i = 0; i < rawSections.length; i++) {
-    doc.nodes.push(parseDeclarativeUiNode(rawSections[i], 1, counter));
+    doc.sections.push(parseDeclarativeUiNode(rawSections[i], 1, counter));
   }
   const rawFooter = asArray(rec['footerActions']) ?? [];
   for (let i = 0; i < rawFooter.length && i < 4; i++) {
@@ -696,13 +727,37 @@ export function parsePluginUiActionResult(raw: Object | undefined): PluginUiActi
   }
   const res = new PluginUiActionResult();
   res.kind = kind;
+  const sharedToast = asRecord(rec['toast']);
+  if (sharedToast !== undefined) {
+    res.message = assertSafeText(jsonStr(sharedToast, 'message', ''), 300);
+    res.tone = jsonStr(sharedToast, 'tone', 'info');
+  }
   if (kind === 'document') {
     res.document = parseDeclarativeUiDocument(rec['document']);
   } else if (kind === 'patch') {
-    const rawNodes = asArray(rec['nodes']) ?? [];
+    res.patchScreenId = assertSafeText(jsonStr(rec, 'screenId', ''), 64);
+    if (typeof rec['title'] === 'string') {
+      res.patchTitle = assertSafeText(rec['title'] as string, 160);
+    }
+    if (typeof rec['subtitle'] === 'string') {
+      res.patchSubtitle = assertSafeText(rec['subtitle'] as string, 300);
+    }
     const counter = new ParseCounter();
-    for (let i = 0; i < rawNodes.length; i++) {
-      res.patchNodes.push(parseDeclarativeUiNode(rawNodes[i], 1, counter));
+    const rawNodes = asArray(rec['nodes']);
+    if (rawNodes !== undefined) {
+      const nodes: DeclarativeUiNode[] = [];
+      for (let i = 0; i < rawNodes.length; i++) {
+        nodes.push(parseDeclarativeUiNode(rawNodes[i], 1, counter));
+      }
+      res.patchNodes = nodes;
+    }
+    const rawSections = asArray(rec['sections']);
+    if (rawSections !== undefined) {
+      const sections: DeclarativeUiNode[] = [];
+      for (let i = 0; i < rawSections.length; i++) {
+        sections.push(parseDeclarativeUiNode(rawSections[i], 1, counter));
+      }
+      res.patchSections = sections;
     }
     const rawHeader = asArray(rec['headerActions']);
     if (rawHeader !== undefined) {
@@ -715,18 +770,26 @@ export function parsePluginUiActionResult(raw: Object | undefined): PluginUiActi
       }
       res.patchHeaderActions = headerActions;
     }
+    const rawFooter = asArray(rec['footerActions']);
+    if (rawFooter !== undefined) {
+      const footerActions: DeclarativeActionButtonConfig[] = [];
+      for (let i = 0; i < rawFooter.length && i < 4; i++) {
+        const fRec = asRecord(rawFooter[i]);
+        if (fRec !== undefined) {
+          footerActions.push(parseActionButtonConfig(fRec));
+        }
+      }
+      res.patchFooterActions = footerActions;
+    }
   } else if (kind === 'navigate') {
     res.screenId = assertSafeText(jsonStr(rec, 'screenId', ''), 64);
+    res.replace = asBool(rec['replace']) === true;
     const params = asRecord(rec['params']);
     if (params !== undefined) {
       res.params = params;
     }
   } else if (kind === 'toast') {
-    const toastObj = asRecord(rec['toast']);
-    if (toastObj !== undefined) {
-      res.message = assertSafeText(jsonStr(toastObj, 'message', ''), 300);
-      res.tone = jsonStr(toastObj, 'tone', 'info');
-    } else {
+    if (sharedToast === undefined) {
       res.message = assertSafeText(jsonStr(rec, 'message', ''), 300);
       res.tone = jsonStr(rec, 'tone', 'info');
     }
@@ -736,16 +799,37 @@ export function parsePluginUiActionResult(raw: Object | undefined): PluginUiActi
   return res;
 }
 
+export class DeclarativeFormSubmitResult {
+  valid: boolean = false;
+  errors: Record<string, string> = {};
+  payload: Record<string, Object> | undefined = undefined;
+}
+
 export function createDeclarativeFormInitialValues(node: DeclarativeUiNode): Record<string, string> {
   const out: Record<string, string> = {};
   for (let i = 0; i < node.fields.length; i++) {
     const field = node.fields[i];
-    if (field.defaultValue.length > 0) {
+    if (field.fieldType === 'select') {
+      let chosen = '';
+      if (field.defaultValue.length > 0) {
+        const defaultOpt = field.options.find(
+          (opt: DeclarativeFormOption) => opt.value === field.defaultValue && !opt.disabled,
+        );
+        if (defaultOpt !== undefined) {
+          chosen = defaultOpt.value;
+        }
+      }
+      if (chosen.length === 0) {
+        const firstEnabled = field.options.find((opt: DeclarativeFormOption) => !opt.disabled);
+        if (firstEnabled !== undefined) {
+          chosen = firstEnabled.value;
+        }
+      }
+      out[field.name] = chosen;
+    } else if (field.defaultValue.length > 0) {
       out[field.name] = field.defaultValue;
     } else if (field.fieldType === 'toggle') {
       out[field.name] = 'false';
-    } else if (field.fieldType === 'select' && field.options.length > 0) {
-      out[field.name] = field.options[0].value;
     } else {
       out[field.name] = '';
     }
@@ -760,12 +844,34 @@ export function validateDeclarativeFormValues(
   const errors: Record<string, string> = {};
   for (let i = 0; i < node.fields.length; i++) {
     const field = node.fields[i];
+    if (field.disabled) {
+      continue;
+    }
+    if (field.fieldType === 'toggle') {
+      if (field.required && (values[field.name] ?? '') !== 'true') {
+        errors[field.name] = 'required';
+      }
+      continue;
+    }
     const raw = (values[field.name] ?? '').trim();
     if (field.required && raw.length === 0) {
       errors[field.name] = 'required';
       continue;
     }
-    if (field.fieldType === 'number' && raw.length > 0) {
+    if (raw.length === 0) {
+      continue;
+    }
+    if (field.fieldType === 'text' || field.fieldType === 'textarea') {
+      if (field.minLength !== undefined && raw.length < field.minLength) {
+        errors[field.name] = 'minLength';
+        continue;
+      }
+      if (field.maxLength !== undefined && raw.length > field.maxLength) {
+        errors[field.name] = 'maxLength';
+        continue;
+      }
+    }
+    if (field.fieldType === 'number') {
       const parsed = Number(raw);
       if (!Number.isFinite(parsed)) {
         errors[field.name] = 'invalid_number';
@@ -780,8 +886,10 @@ export function validateDeclarativeFormValues(
         continue;
       }
     }
-    if (field.fieldType === 'select' && raw.length > 0 && field.options.length > 0) {
-      const found = field.options.some((opt: DeclarativeFormOption) => opt.value === raw);
+    if (field.fieldType === 'select' && field.options.length > 0) {
+      const found = field.options.some(
+        (opt: DeclarativeFormOption) => opt.value === raw && !opt.disabled,
+      );
       if (!found) {
         errors[field.name] = 'invalid_option';
       }
@@ -797,17 +905,55 @@ export function encodeDeclarativeFormPayload(
   const payload: Record<string, Object> = {};
   for (let i = 0; i < node.fields.length; i++) {
     const field = node.fields[i];
+    if (field.disabled) {
+      continue;
+    }
     const raw = values[field.name] ?? '';
     if (field.fieldType === 'toggle') {
       payload[field.name] = raw === 'true';
     } else if (field.fieldType === 'number') {
       const trimmed = raw.trim();
-      payload[field.name] = trimmed.length > 0 ? Number(trimmed) : 0;
+      if (trimmed.length > 0) {
+        payload[field.name] = Number(trimmed);
+      }
+    } else if (field.fieldType === 'select') {
+      const trimmed = raw.trim();
+      if (trimmed.length > 0) {
+        const valid = field.options.some(
+          (opt: DeclarativeFormOption) => opt.value === trimmed && !opt.disabled,
+        );
+        if (valid) {
+          payload[field.name] = trimmed;
+        }
+      }
     } else {
       payload[field.name] = raw;
     }
   }
+  if (node.payload !== undefined) {
+    const boundKeys = Object.keys(node.payload);
+    for (let i = 0; i < boundKeys.length; i++) {
+      const key = boundKeys[i];
+      payload[key] = node.payload[key];
+    }
+  }
   return payload;
+}
+
+export function buildDeclarativeFormSubmitPayload(
+  node: DeclarativeUiNode,
+  values: Record<string, string>,
+): DeclarativeFormSubmitResult {
+  const result = new DeclarativeFormSubmitResult();
+  const errors = validateDeclarativeFormValues(node, values);
+  result.errors = errors;
+  if (Object.keys(errors).length > 0) {
+    result.valid = false;
+    return result;
+  }
+  result.valid = true;
+  result.payload = encodeDeclarativeFormPayload(node, values);
+  return result;
 }
 
 export function mapPluginPlatformError(error: Object): PluginPlatformError {

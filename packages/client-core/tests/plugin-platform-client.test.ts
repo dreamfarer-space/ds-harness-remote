@@ -12,6 +12,7 @@ import { runScenarios } from '../../../scripts/test-scenarios.mjs'
 import {
   PluginPlatformClient,
   PluginPlatformError,
+  buildDeclarativeFormSubmitPayload,
   createDeclarativeFormInitialValues,
   createPluginPlatformClient,
   groupPluginsByStatus,
@@ -393,6 +394,39 @@ describe('plugin platform utilities & legacy Host compatibility', () => {
       priority: 'normal',
       agree: true,
     })
+
+    // Unified flat submit payload builder: skips disabled fields, omits empty optional numbers, merges form.payload last
+    const boundForm: DeclarativeUiFormNode = {
+      type: 'form',
+      formId: 'edit-note',
+      submitActionId: 'save',
+      payload: { id: 'note-1' },
+      fields: [
+        { name: 'id', type: 'text', label: 'Spoofed ID' },
+        { name: 'title', type: 'text', label: 'Title', required: true },
+        { name: 'estimate', type: 'number', label: 'Estimate' },
+        { name: 'locked', type: 'text', label: 'Locked', required: true, disabled: true, defaultValue: 'readonly' },
+        { name: 'done', type: 'toggle', label: 'Done', defaultValue: false },
+      ],
+    }
+    const submission = buildDeclarativeFormSubmitPayload(boundForm, {
+      id: 'attacker-id',
+      title: 'Real Title',
+      estimate: '',
+      locked: '',
+      done: true,
+    })
+    expect(submission.valid).toBe(true)
+    expect(submission.errors).toEqual({})
+    expect(submission.payload).toEqual({
+      id: 'note-1',
+      title: 'Real Title',
+      done: true,
+    })
+    expect(submission.payload).not.toHaveProperty('formId')
+    expect(submission.payload).not.toHaveProperty('values')
+    expect(submission.payload).not.toHaveProperty('locked')
+    expect(submission.payload).not.toHaveProperty('estimate')
   })
 
   it('normalizes declarative UI documents with unknown fallback nodes', () => {

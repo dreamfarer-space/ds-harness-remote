@@ -65768,6 +65768,7 @@ var declarativeUiFormNodeSchema = external_exports.object({
   submitActionId: pluginActionIdSchema,
   submitLabel: safeTrimmedTextSchema(1, 64).optional(),
   submitVariant: external_exports.enum(declarativeUiButtonVariants).optional(),
+  payload: boundedPayloadObjectSchema.optional(),
   confirm: declarativeUiConfirmSchema.optional(),
   fields: external_exports.array(declarativeUiFormFieldSchema).min(1).max(MAX_DECLARATIVE_UI_FORM_FIELDS).refine((fields) => new Set(fields.map((field2) => field2.name)).size === fields.length, "Form field names must be unique.")
 }).strict();

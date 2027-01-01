@@ -40,6 +40,8 @@ export function DeclarativePluginScreen({
 }: DeclarativePluginScreenProps) {
   const { colors } = useTheme()
   const styles = useThemedStyles(createStyles)
+  const activePluginId = usePluginPlatformStore(state => state.activePluginId)
+  const connectionGeneration = usePluginPlatformStore(state => state.connectionGeneration)
   const document = usePluginPlatformStore(state => state.document)
   const navigationStack = usePluginPlatformStore(state => state.navigationStack)
   const screenLoading = usePluginPlatformStore(state => state.screenLoading)
@@ -54,6 +56,11 @@ export function DeclarativePluginScreen({
 
   const [permissionsOpen, setPermissionsOpen] = useState(false)
   const [pendingConfirm, setPendingConfirm] = useState<DeclarativeActionRequest>()
+
+  useEffect(() => {
+    setPendingConfirm(undefined)
+    setPermissionsOpen(false)
+  }, [activePluginId, document?.screenId, connectionGeneration])
 
   const activeToast = toasts.at(-1)
   useEffect(() => {

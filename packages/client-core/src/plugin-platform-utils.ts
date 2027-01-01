@@ -232,6 +232,9 @@ export function validateDeclarativeFormValues(
   const sanitizedValues: Record<string, string | number | boolean> = {}
 
   for (const field of form.fields) {
+    if (field.disabled === true) {
+      continue
+    }
     const rawValue = Object.prototype.hasOwnProperty.call(values, field.name) ? values[field.name] : undefined
     const outcome = validateSingleField(field, rawValue)
     if (outcome.error !== undefined) {
@@ -245,6 +248,48 @@ export function validateDeclarativeFormValues(
     valid: Object.keys(errors).length === 0,
     errors,
     sanitizedValues,
+  }
+}
+
+export type DeclarativeFormSubmitPayloadResult =
+  | {
+      valid: true
+      errors: Record<string, string>
+      payload: Record<string, unknown>
+    }
+  | {
+      valid: false
+      errors: Record<string, string>
+      payload: undefined
+    }
+
+/**
+ * Validates declarative form values and produces the canonical flat submission
+ * payload shared across Android, iOS, PC Client Mode, and HarmonyOS:
+ * `{ ...sanitizedFieldValues, ...(form.payload ?? {}) }`.
+ *
+ * Disabled fields are omitted and server-bound `form.payload` keys (e.g. target
+ * resource IDs) take precedence so user input cannot overwrite bound context.
+ */
+export function buildDeclarativeFormSubmitPayload(
+  form: Pick<DeclarativeUiFormNode, 'fields' | 'payload'>,
+  values: Readonly<Record<string, unknown>>,
+): DeclarativeFormSubmitPayloadResult {
+  const validation = validateDeclarativeFormValues(form, values)
+  if (!validation.valid) {
+    return {
+      valid: false,
+      errors: validation.errors,
+      payload: undefined,
+    }
+  }
+  return {
+    valid: true,
+    errors: {},
+    payload: {
+      ...validation.sanitizedValues,
+      ...(form.payload ?? {}),
+    },
   }
 }
 
