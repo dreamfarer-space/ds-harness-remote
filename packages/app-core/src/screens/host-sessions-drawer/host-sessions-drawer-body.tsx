@@ -111,6 +111,14 @@ export const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
   const [footerAnchor, setFooterAnchor] = useState<{ left: number; top: number; width: number }>()
   const [brandHeaderHeight, setBrandHeaderHeight] = useState(DEFAULT_BRAND_HEADER_HEIGHT)
 
+  const handleBackToAgent = useCallback(() => {
+    setDrawerMode('agent')
+    if (inline) {
+      saveHostMode(store.hostScope, 'agent')
+      onActivePluginChange?.(undefined)
+    }
+  }, [inline, store.hostScope, onActivePluginChange])
+
   const overlays = useDrawerOverlays({
     searchScope: JSON.stringify([store.hostScope, store.deviceId, backend]),
     connected: store.connected,
@@ -118,6 +126,10 @@ export const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
     containerRef,
     toolbarRef,
     backOverlayRef,
+    onBackFromApp: drawerMode !== 'agent' ? () => {
+      Keyboard.dismiss()
+      handleBackToAgent()
+    } : undefined,
   })
   const {
     clearTransientOverlays,
@@ -162,14 +174,6 @@ export const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
       void loadArchivedSessions?.()
     }
   }, [store.connected, store.agentsOnly, backend, prefs.filterMode, store.archivedIds, loadArchivedSessions])
-
-  const handleBackToAgent = useCallback(() => {
-    setDrawerMode('agent')
-    if (inline) {
-      saveHostMode(store.hostScope, 'agent')
-      onActivePluginChange?.(undefined)
-    }
-  }, [inline, store.hostScope, onActivePluginChange])
 
   const activateAgentMode = useCallback(() => {
     setDrawerMode('agent')
@@ -584,12 +588,6 @@ export const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
     </>
   )
 
-  const openUsageQuotaFromDrawer = useCallback(() => {
-    if (onOpenUsageQuota === undefined) return
-    if (!inline) closeDrawer()
-    onOpenUsageQuota()
-  }, [inline, closeDrawer, onOpenUsageQuota])
-
   const listHeaderComponent = useMemo(
     () =>
       store.hostFavorites.length > 0 ? (
@@ -855,7 +853,7 @@ export const HostSessionsDrawerBody = memo(function HostSessionsDrawerBody({
           }} />}
         <DrawerBrandHeader
           onGrind={store.connected && workspace ? () => setGrind({ host: store.deviceId, workspaceId: workspace.workspaceId }) : undefined}
-          onOpenUsageQuota={onOpenUsageQuota ? openUsageQuotaFromDrawer : undefined}
+          onOpenUsageQuota={onOpenUsageQuota}
           inline={inline}
           drawerMode={drawerMode}
           pendingPluginCount={pendingPluginCount}

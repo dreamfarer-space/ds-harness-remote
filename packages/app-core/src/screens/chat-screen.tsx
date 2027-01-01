@@ -918,7 +918,7 @@ export function ChatScreen({
                         drawerOpenRef={drawerOpenRef}
                         drawerBackRef={drawerBackRef}
                         onOpenSessionsDrawer={openSessionsDrawer}
-                        onBack={stableOnBack}
+                        onBack={switchToAgentMode}
                       />
                       <View style={styles.splitMain} {...botSwipeRightTouchProps}>
                         {activePluginDef.renderMainPane({
