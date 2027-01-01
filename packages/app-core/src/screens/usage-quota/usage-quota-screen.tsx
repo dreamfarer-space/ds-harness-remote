@@ -32,8 +32,6 @@ import {
 import { UsageQuotaColumns } from './quota-columns'
 import { QuotaProgressBar } from './quota-tube'
 
-const EMPTY_SOURCES: UsageQuotaSource[] = []
-
 export function UsageQuotaScreen({
   active = true,
   onBack,
@@ -71,7 +69,7 @@ export function UsageQuotaScreen({
     void refresh({ force: true })
   }, [refresh])
 
-  const sources = snapshot?.sources ?? EMPTY_SOURCES
+  const sources = useMemo(() => snapshot?.sources ?? [], [snapshot?.sources])
   const subscriptionSources = useMemo(
     () => sources.filter(source => source.kind === 'subscription'),
     [sources],
