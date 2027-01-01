@@ -5,6 +5,7 @@ import {
   WORKSPACE_GIT_TURN_CAPABILITY,
   ATTENTION_INBOX_CAPABILITY,
   ATTENTION_SIGNAL_CAPABILITY,
+  USAGE_QUOTA_CAPABILITY,
   DSH_WEB_CAPABILITY,
   DSH_WEB_SERVICE_CAPABILITY,
   DSH_WEB_LAN_CAPABILITY,
@@ -33,12 +34,15 @@ import {
   createPluginPlatformClient,
   createPluginPlatformRpcTransport,
   createRemoteAttentionClient,
+  createRemoteUsageQuotaClient,
+  createUsageQuotaRpcTransport,
   probeRemoteHostFeatures,
   remoteWorkspaceTypeAvailable,
   resolvePluginCatalogFromHostFeatures,
   type PluginPlatformClient,
   type RemoteAttentionClient,
   type RemoteHostFeatures,
+  type RemoteUsageQuotaClient,
   type ResolvedHostPluginCatalog,
 } from '@ds-harness-remote/client-core'
 import { AdaptiveTransport, type RtcIceServer } from '@ds-harness-remote/webrtc'
@@ -129,8 +133,10 @@ export class AndroidRemoteConnection {
   private pluginCatalog: ResolvedHostPluginCatalog = { supported: false, legacyHost: true, plugins: [] }
   private pluginPlatformClient?: { core: RemoteClientCore; client: PluginPlatformClient }
   private attentionInboxSupported = false
+  private usageQuotaSupported = false
   private pushWakeSupported = false
   private attentionClient?: RemoteAttentionClient
+  private usageQuotaClient?: RemoteUsageQuotaClient
   private botClient?: { core: RemoteClientCore; proxy: RemoteHarnessClient; client: BotRemoteClient }
   private core?: RemoteClientCore
   private proxy?: RemoteHarnessClient
@@ -330,8 +336,10 @@ export class AndroidRemoteConnection {
         this.workspaceGitTurnsSupported = false
         this.acpMessageForkSupported = false
         this.attentionInboxSupported = false
+        this.usageQuotaSupported = false
         this.pushWakeSupported = false
         this.attentionClient = undefined
+        this.usageQuotaClient = undefined
         this.pluginPlatformSupported = false
         this.pluginCatalog = { supported: false, legacyHost: true, plugins: [] }
         this.pluginPlatformClient?.client.dispose()
@@ -570,6 +578,8 @@ export class AndroidRemoteConnection {
     this.sameLinkIpv6PairProbe = features.sameLinkIpv6PairProbe === true
     this.attentionInboxSupported = features.capabilities.includes(ATTENTION_INBOX_CAPABILITY)
     this.attentionClient = createRemoteAttentionClient(createAttentionRpcTransport(core))
+    this.usageQuotaSupported = features.capabilities.includes(USAGE_QUOTA_CAPABILITY)
+    this.usageQuotaClient = createRemoteUsageQuotaClient(createUsageQuotaRpcTransport(core))
     this.dshWeb = features.capabilities.includes(DSH_WEB_CAPABILITY)
     this.dshWebService = features.capabilities.includes(DSH_WEB_SERVICE_CAPABILITY)
     this.codexAvailable = features.capabilities.includes('codex.appserver.transfer.v1')
@@ -821,6 +831,14 @@ export class AndroidRemoteConnection {
     return this.workspaceGitTurnsSupported
   }
 
+  hasUsageQuota(): boolean {
+    return this.usageQuotaSupported
+  }
+
+  getUsageQuotaClient(): RemoteUsageQuotaClient | undefined {
+    return this.usageQuotaClient
+  }
+
   hasAcpMessageFork(): boolean {
     return this.acpMessageForkSupported
   }
@@ -1069,8 +1087,10 @@ export class AndroidRemoteConnection {
     this.workspaceGitTurnsSupported = false
     this.acpMessageForkSupported = false
     this.attentionInboxSupported = false
+    this.usageQuotaSupported = false
     this.pushWakeSupported = false
     this.attentionClient = undefined
+    this.usageQuotaClient = undefined
     this.cursor = undefined
     this.cursorCore = undefined
     this.acpBackends.clear()

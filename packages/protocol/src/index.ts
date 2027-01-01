@@ -78,6 +78,7 @@ import {
   pluginCatalogSummarySchema,
   type PluginCatalogSummary,
 } from './plugin-platform.js'
+import { USAGE_QUOTA_METHODS } from './usage-quota.js'
 import { z } from 'zod'
 
 export const FAST_LAN_CAPABILITY = 'transport.lan.fast.v1'
@@ -289,6 +290,7 @@ export const rpcMethods = [
   ...WORKSPACE_GIT_METHODS,
   ...MODEL_SHARE_METHODS,
   ...PLUGIN_PLATFORM_METHODS,
+  ...USAGE_QUOTA_METHODS,
   'workspace.upload.lan.open',
   'workspace.upload.open',
   'workspace.upload.chunk',
@@ -918,7 +920,9 @@ export const pluginHttpCallSchema = z.object({
 export type PluginHttpCall = z.infer<typeof pluginHttpCallSchema>
 
 /** Local plugin web route call tunneled inside the authenticated business channel. */
+export { GRIND_UPLOAD_LIMIT, grindRequestSchema, type GrindRequest } from './grind.js'
 export type PluginRouteCallParams =
+  | { route: 'grind'; body: import('./grind.js').GrindRequest }
   | PluginHttpCall
   | { route: 'api/bot' | 'api/session/uploadFileBinary'; body: { endpoint: string; payload?: Record<string, unknown> | null } }
   | { route: 'plugin/git-worktree/worktree'; body: {
@@ -1967,6 +1971,7 @@ export * from './workspace-git.js'
 export * from './model-share.js'
 export * from './plugin-declarative-ui.js'
 export * from './plugin-platform.js'
+export * from './usage-quota.js'
 export * from './base64.js'
 export * from './base64url.js'
 export * from './ice-servers.js'

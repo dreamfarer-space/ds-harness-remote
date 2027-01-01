@@ -10,6 +10,7 @@ import {
   LARGE_SECURE_MESSAGES_CAPABILITY,
   PLUGIN_PLATFORM_CAPABILITY,
   REMOTE_COMPACTION_CAPABILITY,
+  USAGE_QUOTA_CAPABILITY,
   WORKSPACE_DOWNLOAD_CAPABILITY,
   WORKSPACE_OFFICE_DOWNLOAD_CAPABILITY,
   WORKSPACE_DOWNLOAD_LARGE_CHUNK_CAPABILITY,
@@ -90,6 +91,7 @@ function collectPeerFeatureCapabilities(deps: NormalizedRpcRouterDeps): string[]
   if (deps.pluginStream) extras.push('plugin.stream.v1')
   // Clients gate the whole feature on this flag. Only advertise lending when this Host can serve it.
   if (deps.modelShare !== undefined) extras.push(MODEL_SHARE_CAPABILITY)
+  if (deps.usageQuota !== undefined) extras.push(USAGE_QUOTA_CAPABILITY)
   if (deps.pluginPlatform !== undefined) extras.push(PLUGIN_PLATFORM_CAPABILITY)
   return extras
 }

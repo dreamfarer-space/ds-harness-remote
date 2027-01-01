@@ -347,6 +347,7 @@ export function ChatScreen({
   onOpenDeviceInfo,
   onOpenHostSwitcher,
   onOpenAttentionInbox,
+  onOpenUsageQuota,
   onOpenSettings,
   onOpenAbout,
   botMode = false,
@@ -366,6 +367,7 @@ export function ChatScreen({
   onOpenDeviceInfo?: () => void
   onOpenHostSwitcher?: () => void
   onOpenAttentionInbox?: () => void
+  onOpenUsageQuota?: () => void
   onOpenSettings?: () => void
   onOpenAbout?: () => void
   botMode?: boolean
@@ -431,6 +433,8 @@ export function ChatScreen({
   onOpenDeviceInfoRef.current = onOpenDeviceInfo
   const onOpenHostSwitcherRef = useRef(onOpenHostSwitcher)
   onOpenHostSwitcherRef.current = onOpenHostSwitcher
+  const onOpenUsageQuotaRef = useRef(onOpenUsageQuota)
+  onOpenUsageQuotaRef.current = onOpenUsageQuota
   const onOpenSettingsRef = useRef(onOpenSettings)
   onOpenSettingsRef.current = onOpenSettings
   const onOpenAboutRef = useRef(onOpenAbout)
@@ -582,6 +586,10 @@ export function ChatScreen({
   const handleDrawerOpenSettings = useCallback(() => {
     Keyboard.dismiss()
     onOpenSettingsRef.current?.()
+  }, [])
+  const handleDrawerOpenUsageQuota = useCallback(() => {
+    Keyboard.dismiss()
+    onOpenUsageQuotaRef.current?.()
   }, [])
 
   const scheduleOverlayDrawerClose = useCallback((seq: number) => {
@@ -829,6 +837,7 @@ export function ChatScreen({
 
   const hasOpenWorkspaces = onOpenWorkspaces !== undefined
   const hasOpenHostSwitcher = onOpenHostSwitcher !== undefined
+  const hasOpenUsageQuota = onOpenUsageQuota !== undefined
   const hasOpenAbout = onOpenAbout !== undefined
   const hasNewSession = onNewSession !== undefined
   const hasBotModeChange = onBotModeChange !== undefined
@@ -867,6 +876,7 @@ export function ChatScreen({
       onOpenAutomationTasks={handleDrawerOpenAutomationTasks}
       onOpenAppCenter={handleDrawerOpenAppCenter}
       onOpenPlugins={pluginsAvailable ? handleDrawerOpenPlugins : undefined}
+      onOpenUsageQuota={hasOpenUsageQuota ? handleDrawerOpenUsageQuota : undefined}
       onOpenHostSwitcher={hasOpenHostSwitcher ? handleDrawerOpenHostSwitcher : undefined}
       onOpenAbout={hasOpenAbout ? stableOnOpenAbout : undefined}
       onOpenAttentionInbox={openAttentionInbox}
@@ -948,6 +958,7 @@ export function ChatScreen({
                   onNewSession={hasNewSession ? stableOnNewSession : undefined}
                   onOpenWorkspaces={hasOpenWorkspaces ? stableOnOpenWorkspaces : undefined}
                   onOpenHostSwitcher={hasOpenHostSwitcher ? stableOnOpenHostSwitcher : undefined}
+                  onOpenUsageQuota={hasOpenUsageQuota ? handleDrawerOpenUsageQuota : undefined}
                 />
               )}
             </Animated.View>
@@ -1021,6 +1032,7 @@ interface ChatConversationPaneProps {
   onNewSession?: () => void
   onOpenWorkspaces?: (focusWorkspaceKey?: string) => void
   onOpenHostSwitcher?: () => void
+  onOpenUsageQuota?: () => void
 }
 
 const ChatConversationPane = memo(function ChatConversationPane({
@@ -1047,6 +1059,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
   onNewSession,
   onOpenWorkspaces,
   onOpenHostSwitcher,
+  onOpenUsageQuota,
 }: ChatConversationPaneProps) {
   const reduceMotion = useReduceMotion()
   const session = useAppStore(state => state.selectedSession)
@@ -3271,6 +3284,7 @@ const ChatConversationPane = memo(function ChatConversationPane({
               else onOpenSessionsDrawer()
             }}
             onOpenSession={target => { void openSession(target) }}
+            onOpenUsageQuota={onOpenUsageQuota}
           />
         )}
       />

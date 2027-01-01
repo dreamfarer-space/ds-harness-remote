@@ -14,7 +14,7 @@ import {
   type EntryConfig,
   type ResolvedConfig,
 } from './config.js'
-import { observeWebRoutes } from './plugin-http.js'
+import { createGrindDispatcher, observeWebRoutes } from './plugin-http.js'
 import { PluginPlatformRegistry } from './plugin-platform/index.js'
 import { RemoteRpcCatalog } from './remote-rpc-plugins.js'
 import { storedRemoteRpcAllowlist } from './remote-rpc-allowlist.js'
@@ -41,7 +41,8 @@ import {
   type HostLendingPolicy,
 } from './model-share/index.js'
 import { BorrowerCoordinator } from './model-share/borrower-coordinator.js'
-import type { ScheduleCreateService } from './harness-remote-bridge.js'
+import type { ScheduleCreateService, WorkspaceFileScopeService } from './harness-remote-bridge.js'
+import type { ExecHostRegistryLike } from './exec-host-workspace.js'
 import { ClientServerApi } from './server-api.js'
 import { ServerCredentialStore } from './server-credentials.js'
 import type { LocalTypertGateway, TypertGatewayLike } from './typert-gateway-contract.js'
@@ -449,6 +450,21 @@ async function activate(
     // FEATURE_NOT_SUPPORTED from the bridge, never a fabricated one.
     const schedule = (safeGetService(ctx, 'schedule')
       ?? safeGetService(rootContext(ctx), 'schedule')) as ScheduleCreateService | undefined
+    // DSH 0.4 exposes the authoritative per-Session execution host and workspace
+    // root through workspaceFiles.scopeOf. Older Hosts and compositions without
+    // that service keep the existing local session-root resolution.
+    const resolveWorkspaceFileScopes = (): WorkspaceFileScopeService | undefined => {
+      const workspaceFiles = (safeGetService(ctx, 'workspaceFiles')
+        ?? safeGetService(rootContext(ctx), 'workspaceFiles')) as Partial<WorkspaceFileScopeService> | undefined
+      return typeof workspaceFiles?.scopeOf === 'function'
+        ? workspaceFiles as WorkspaceFileScopeService
+        : undefined
+    }
+    const resolveExecHosts = (): ExecHostRegistryLike | undefined => {
+      const execHosts = (safeGetService(ctx, 'execHosts') ?? safeGetService(rootContext(ctx), 'execHosts')) as
+        Partial<ExecHostRegistryLike> | undefined
+      return typeof execHosts?.define === 'function' ? execHosts as ExecHostRegistryLike : undefined
+    }
 
     const createRuntimes = (nextConfig: ResolvedConfig) => {
       // A new Client runtime owns a fresh borrow coordinator; the previous one
@@ -506,6 +522,7 @@ async function activate(
           () => ctx.get('connection') as PluginRouteConnectionLike | undefined,
           () => (ctx.get('webServer') as DshWebServerPortLike | undefined)?.port,
           peer,
+          createGrindDispatcher(ctx, peer),
         ),
         schedule,
         () => ({
@@ -536,6 +553,8 @@ async function activate(
         },
         entryId,
         new RemoteRpcCatalog(ctx),
+        resolveWorkspaceFileScopes,
+        resolveExecHosts,
         new PluginPlatformRegistry(ctx, {
           authorizedPlugins: nextConfig.authorizedPlugins,
           dsBotEnabled: nextConfig.dsBotEnabled,

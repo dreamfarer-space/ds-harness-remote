@@ -1745,27 +1745,27 @@ Minimum version required to store current data is: ` + bestVersion + `.
         let prefix = status.backend === "antigravity" ? "acp" : status.backend;
         if (!sessionId.startsWith(prefix + ":")) throw new Error2("The selected upload backend changed.");
       }
-      let reader = (source ? new Request(source, init) : new Request(url2, init)).body?.getReader(), abortRead = () => {
-        reader?.cancel(signal.reason).catch(() => {
+      let reader2 = (source ? new Request(source, init) : new Request(url2, init)).body?.getReader(), abortRead = () => {
+        reader2?.cancel(signal.reason).catch(() => {
         });
       };
       signal.addEventListener("abort", abortRead, { once: !0 });
       let chunks = [], size = 0;
       try {
-        for (; reader !== void 0; ) {
+        for (; reader2 !== void 0; ) {
           signal.throwIfAborted();
-          let next = await reader.read();
+          let next = await reader2.read();
           if (next.done) break;
           if (size += next.value.byteLength, size > REMOTE_UPLOAD_MAX_BYTES) throw new Error2("Remote upload exceeds the Remote transfer safety limit.");
           chunks.push(next.value);
         }
       } finally {
-        signal.removeEventListener("abort", abortRead), await reader?.cancel().catch(() => {
-        }), reader?.releaseLock();
+        signal.removeEventListener("abort", abortRead), await reader2?.cancel().catch(() => {
+        }), reader2?.releaseLock();
       }
       signal.throwIfAborted();
       let binary = "";
-      for (let chunk of chunks) for (let i = 0; i < chunk.length; i += 32768) binary += String.fromCharCode(...chunk.subarray(i, i + 32768));
+      for (let chunk2 of chunks) for (let i = 0; i < chunk2.length; i += 32768) binary += String.fromCharCode(...chunk2.subarray(i, i + 32768));
       let result = await control("plugin.route", { route: "api/session/uploadFileBinary", targetDeviceId: status.target?.deviceId, backend: status.backend, body: {
         endpoint: mediaType === null ? "file" : "image",
         payload: {
@@ -2229,6 +2229,8 @@ If a code was sent, recover the original submission without changing it.`,
     acpUnavailable: "ACP unavailable",
     hiveTitle: "Hive mode support",
     hiveHint: "Connect DSH Go Hive agents to local DSH, Codex and ACP. Reopen Hive after enabling. Turning this off disbands local rooms. Submitted tasks may continue.",
+    goOwnerWatch: "DSH Go chat history and read-only updates",
+    goOwnerWatchHint: "Restore Codex direct chat text and follow updates. Some Go versions may hide the room list. Reconnect DSH Go after changing this setting.",
     hiveList: "Current Hive rooms",
     hiveMembers: "Members ({count})",
     hiveRemote: "Remote member",
@@ -2782,6 +2784,8 @@ DSH Go \u626B\u7801\u6682\u4E0D\u652F\u6301\u591A\u53F0\u8BBE\u5907\u63A7\u5236\
     acpUnavailable: "ACP \u4E0D\u53EF\u7528",
     hiveTitle: "\u8702\u7A9D\u6A21\u5F0F",
     hiveHint: "\u5F00\u542F\u540E\u8BF7\u5728 DSH Go \u91CD\u65B0\u8FDB\u5165\u8702\u7A9D\u3002\u5173\u95ED\u4F1A\u89E3\u6563\u672C\u673A\u7FA4\uFF0C\u5DF2\u63D0\u4EA4\u7684\u4EFB\u52A1\u53EF\u80FD\u7EE7\u7EED\u8FD0\u884C\u3002",
+    goOwnerWatch: "DSH Go \u5355\u804A\u5386\u53F2\u4E0E\u53EA\u8BFB\u8DDF\u968F",
+    goOwnerWatchHint: "\u6062\u590D Codex \u5355\u804A\u6587\u5B57\u5386\u53F2\u5E76\u53EA\u8BFB\u8DDF\u968F\u66F4\u65B0\u3002\u5F00\u542F\u540E\u90E8\u5206 Go \u7248\u672C\u53EF\u80FD\u4E0D\u663E\u793A\u7FA4\u804A\u5217\u8868\u3002\u5207\u6362\u540E\u8BF7\u91CD\u65B0\u8FDE\u63A5 DSH Go\u3002",
     hiveList: "\u5F53\u524D\u8702\u7A9D\u5217\u8868",
     hiveMembers: "{count} \u4F4D\u6210\u5458",
     hiveRemote: "\u8FDC\u7AEF\u6210\u5458",
@@ -3335,6 +3339,8 @@ DSH Go \u626B\u7801\u6682\u4E0D\u652F\u6301\u591A\u53F0\u8BBE\u5907\u63A7\u5236\
     acpUnavailable: "ACP \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u0435\u043D",
     hiveTitle: "\u041F\u043E\u0434\u0434\u0435\u0440\u0436\u043A\u0430 \u0440\u0435\u0436\u0438\u043C\u0430 Hive",
     hiveHint: "\u0410\u0433\u0435\u043D\u0442\u044B DSH Go Hive \u043C\u043E\u0433\u0443\u0442 \u0438\u0441\u043F\u043E\u043B\u044C\u0437\u043E\u0432\u0430\u0442\u044C \u043B\u043E\u043A\u0430\u043B\u044C\u043D\u044B\u0435 DSH, Codex \u0438 ACP. \u041F\u043E\u0441\u043B\u0435 \u0432\u043A\u043B\u044E\u0447\u0435\u043D\u0438\u044F \u0437\u0430\u043D\u043E\u0432\u043E \u043E\u0442\u043A\u0440\u043E\u0439\u0442\u0435 Hive. \u041E\u0442\u043A\u043B\u044E\u0447\u0435\u043D\u0438\u0435 \u0440\u0430\u0441\u043F\u0443\u0441\u0442\u0438\u0442 \u043B\u043E\u043A\u0430\u043B\u044C\u043D\u044B\u0435 \u0433\u0440\u0443\u043F\u043F\u044B. \u041E\u0442\u043F\u0440\u0430\u0432\u043B\u0435\u043D\u043D\u044B\u0435 \u0437\u0430\u0434\u0430\u0447\u0438 \u043C\u043E\u0433\u0443\u0442 \u043F\u0440\u043E\u0434\u043E\u043B\u0436\u0438\u0442\u044C \u0440\u0430\u0431\u043E\u0442\u0443.",
+    goOwnerWatch: "\u0418\u0441\u0442\u043E\u0440\u0438\u044F \u043B\u0438\u0447\u043D\u044B\u0445 \u0447\u0430\u0442\u043E\u0432 DSH Go \u0438 \u043E\u0431\u043D\u043E\u0432\u043B\u0435\u043D\u0438\u044F \u0442\u043E\u043B\u044C\u043A\u043E \u0434\u043B\u044F \u0447\u0442\u0435\u043D\u0438\u044F",
+    goOwnerWatchHint: "\u0412\u043E\u0441\u0441\u0442\u0430\u043D\u0430\u0432\u043B\u0438\u0432\u0430\u0435\u0442 \u0442\u0435\u043A\u0441\u0442 \u043B\u0438\u0447\u043D\u044B\u0445 \u0447\u0430\u0442\u043E\u0432 Codex \u0438 \u043F\u043E\u043A\u0430\u0437\u044B\u0432\u0430\u0435\u0442 \u043E\u0431\u043D\u043E\u0432\u043B\u0435\u043D\u0438\u044F. \u0412 \u043D\u0435\u043A\u043E\u0442\u043E\u0440\u044B\u0445 \u0432\u0435\u0440\u0441\u0438\u044F\u0445 Go \u0441\u043F\u0438\u0441\u043E\u043A \u0433\u0440\u0443\u043F\u043F \u043C\u043E\u0436\u0435\u0442 \u0438\u0441\u0447\u0435\u0437\u043D\u0443\u0442\u044C. \u041F\u043E\u0441\u043B\u0435 \u0438\u0437\u043C\u0435\u043D\u0435\u043D\u0438\u044F \u043D\u0430\u0441\u0442\u0440\u043E\u0439\u043A\u0438 \u043F\u0435\u0440\u0435\u043F\u043E\u0434\u043A\u043B\u044E\u0447\u0438\u0442\u0435 DSH Go.",
     hiveList: "\u0422\u0435\u043A\u0443\u0449\u0438\u0435 \u0433\u0440\u0443\u043F\u043F\u044B Hive",
     hiveMembers: "\u0423\u0447\u0430\u0441\u0442\u043D\u0438\u043A\u0438 ({count})",
     hiveRemote: "\u0423\u0434\u0430\u043B\u0451\u043D\u043D\u044B\u0439 \u0443\u0447\u0430\u0441\u0442\u043D\u0438\u043A",
@@ -3888,6 +3894,8 @@ DSH Go \u626B\u7801\u6682\u4E0D\u652F\u6301\u591A\u53F0\u8BBE\u5907\u63A7\u5236\
     acpUnavailable: "ACP \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u043D\u0438\u0439",
     hiveTitle: "\u041F\u0456\u0434\u0442\u0440\u0438\u043C\u043A\u0430 \u0440\u0435\u0436\u0438\u043C\u0443 Hive",
     hiveHint: "\u0410\u0433\u0435\u043D\u0442\u0438 DSH Go Hive \u043C\u043E\u0436\u0443\u0442\u044C \u0432\u0438\u043A\u043E\u0440\u0438\u0441\u0442\u043E\u0432\u0443\u0432\u0430\u0442\u0438 \u043B\u043E\u043A\u0430\u043B\u044C\u043D\u0456 DSH, Codex \u0456 ACP. \u041F\u0456\u0441\u043B\u044F \u0432\u0432\u0456\u043C\u043A\u043D\u0435\u043D\u043D\u044F \u0437\u043D\u043E\u0432\u0443 \u0432\u0456\u0434\u043A\u0440\u0438\u0439\u0442\u0435 Hive. \u0412\u0438\u043C\u043A\u043D\u0435\u043D\u043D\u044F \u0440\u043E\u0437\u043F\u0443\u0441\u0442\u0438\u0442\u044C \u043B\u043E\u043A\u0430\u043B\u044C\u043D\u0456 \u0433\u0440\u0443\u043F\u0438. \u041D\u0430\u0434\u0456\u0441\u043B\u0430\u043D\u0456 \u0437\u0430\u0432\u0434\u0430\u043D\u043D\u044F \u043C\u043E\u0436\u0443\u0442\u044C \u0432\u0438\u043A\u043E\u043D\u0443\u0432\u0430\u0442\u0438\u0441\u044F \u0434\u0430\u043B\u0456.",
+    goOwnerWatch: "\u0406\u0441\u0442\u043E\u0440\u0456\u044F \u043F\u0440\u0438\u0432\u0430\u0442\u043D\u0438\u0445 \u0447\u0430\u0442\u0456\u0432 DSH Go \u0439 \u043E\u043D\u043E\u0432\u043B\u0435\u043D\u043D\u044F \u043B\u0438\u0448\u0435 \u0434\u043B\u044F \u0447\u0438\u0442\u0430\u043D\u043D\u044F",
+    goOwnerWatchHint: "\u0412\u0456\u0434\u043D\u043E\u0432\u043B\u044E\u0454 \u0442\u0435\u043A\u0441\u0442 \u043F\u0440\u0438\u0432\u0430\u0442\u043D\u0438\u0445 \u0447\u0430\u0442\u0456\u0432 Codex \u0456 \u043F\u043E\u043A\u0430\u0437\u0443\u0454 \u043E\u043D\u043E\u0432\u043B\u0435\u043D\u043D\u044F. \u0423 \u0434\u0435\u044F\u043A\u0438\u0445 \u0432\u0435\u0440\u0441\u0456\u044F\u0445 Go \u0441\u043F\u0438\u0441\u043E\u043A \u0433\u0440\u0443\u043F \u043C\u043E\u0436\u0435 \u0437\u043D\u0438\u043A\u043D\u0443\u0442\u0438. \u041F\u0456\u0441\u043B\u044F \u0437\u043C\u0456\u043D\u0438 \u043D\u0430\u043B\u0430\u0448\u0442\u0443\u0432\u0430\u043D\u043D\u044F \u043F\u0456\u0434\u043A\u043B\u044E\u0447\u0456\u0442\u044C DSH Go \u0437\u043D\u043E\u0432\u0443.",
     hiveList: "\u041F\u043E\u0442\u043E\u0447\u043D\u0456 \u0433\u0440\u0443\u043F\u0438 Hive",
     hiveMembers: "\u0423\u0447\u0430\u0441\u043D\u0438\u043A\u0438 ({count})",
     hiveRemote: "\u0412\u0456\u0434\u0434\u0430\u043B\u0435\u043D\u0438\u0439 \u0443\u0447\u0430\u0441\u043D\u0438\u043A",
@@ -6775,12 +6783,12 @@ ${content.join(`
     defineLazyInternal(inst, "propValues", (zod) => {
       let shape = zod.def.shape, propValues = {};
       for (let key in shape) {
-        let field = shape[key]._zod;
-        if (field.values) {
+        let field2 = shape[key]._zod;
+        if (field2.values) {
           Object.prototype.hasOwnProperty.call(propValues, key) || assignProp(propValues, key, /* @__PURE__ */ new Set());
-          for (let v of field.values)
+          for (let v of field2.values)
             propValues[key].add(v);
-          field.optin !== void 0 && propValues[key].add(void 0);
+          field2.optin !== void 0 && propValues[key].add(void 0);
         }
       }
       return propValues;
@@ -14273,9 +14281,9 @@ ${code}
     let cpLen = addConstant(ctx, codePointLength), v = newVar(ctx);
     return doc.write(`const ${v} = typeof ${accessor} === "string" && ${inDoubt} ? ${cpLen}(${accessor}) : ${accessor}.length;`), v;
   }
-  function numericOperand(value, label) {
+  function numericOperand(value, label2) {
     if (typeof value != "number" || !Number.isFinite(value))
-      throw new ZodCompileUnsupportedError(`${label} bound of type ${typeof value}`);
+      throw new ZodCompileUnsupportedError(`${label2} bound of type ${typeof value}`);
     return `${value}`;
   }
   function comparisonOperand(ctx, value) {
@@ -16795,8 +16803,8 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       }));
     let requiredKeys = [];
     for (let key of Object.keys(shape)) {
-      let field = def.shape[key];
-      (ctx.io === "input" ? inputOptin(field) === void 0 : field._zod.optout === void 0) && requiredKeys.push(key);
+      let field2 = def.shape[key];
+      (ctx.io === "input" ? inputOptin(field2) === void 0 : field2._zod.optout === void 0) && requiredKeys.push(key);
     }
     requiredKeys.length > 0 && (json2.required = requiredKeys), def.catchall?._zod.def.type === "never" ? json2.additionalProperties = !1 : def.catchall ? def.catchall && (json2.additionalProperties = processSchema(def.catchall, ctx, {
       ...params,
@@ -19869,7 +19877,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     minLength: external_exports.number().int().min(0).max(2048).optional(),
     maxLength: external_exports.number().int().min(1).max(2048).optional(),
     disabled: external_exports.boolean().optional()
-  }).strict().refine((field) => field.minLength === void 0 || field.maxLength === void 0 || field.minLength <= field.maxLength, "Field minLength must be less than or equal to maxLength."), declarativeUiFormTextareaFieldSchema = external_exports.object({
+  }).strict().refine((field2) => field2.minLength === void 0 || field2.maxLength === void 0 || field2.minLength <= field2.maxLength, "Field minLength must be less than or equal to maxLength."), declarativeUiFormTextareaFieldSchema = external_exports.object({
     name: formFieldNameSchema,
     type: external_exports.literal("textarea"),
     label: safeTrimmedTextSchema(1, MAX_DECLARATIVE_UI_TITLE_LENGTH),
@@ -19881,7 +19889,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     maxLength: external_exports.number().int().min(1).max(MAX_DECLARATIVE_UI_TEXT_LENGTH).optional(),
     rows: external_exports.number().int().min(1).max(12).optional(),
     disabled: external_exports.boolean().optional()
-  }).strict().refine((field) => field.minLength === void 0 || field.maxLength === void 0 || field.minLength <= field.maxLength, "Field minLength must be less than or equal to maxLength."), declarativeUiFormNumberFieldSchema = external_exports.object({
+  }).strict().refine((field2) => field2.minLength === void 0 || field2.maxLength === void 0 || field2.minLength <= field2.maxLength, "Field minLength must be less than or equal to maxLength."), declarativeUiFormNumberFieldSchema = external_exports.object({
     name: formFieldNameSchema,
     type: external_exports.literal("number"),
     label: safeTrimmedTextSchema(1, MAX_DECLARATIVE_UI_TITLE_LENGTH),
@@ -19893,7 +19901,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     max: external_exports.number().finite().optional(),
     step: external_exports.number().finite().positive().optional(),
     disabled: external_exports.boolean().optional()
-  }).strict().refine((field) => field.min === void 0 || field.max === void 0 || field.min <= field.max, "Field min must be less than or equal to max."), declarativeUiFormSelectOptionSchema = external_exports.object({
+  }).strict().refine((field2) => field2.min === void 0 || field2.max === void 0 || field2.min <= field2.max, "Field min must be less than or equal to max."), declarativeUiFormSelectOptionSchema = external_exports.object({
     value: safeTextSchema(0, 128),
     label: safeTrimmedTextSchema(1, MAX_DECLARATIVE_UI_TITLE_LENGTH),
     disabled: external_exports.boolean().optional()
@@ -20013,7 +20021,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     submitLabel: safeTrimmedTextSchema(1, 64).optional(),
     submitVariant: external_exports.enum(declarativeUiButtonVariants).optional(),
     confirm: declarativeUiConfirmSchema.optional(),
-    fields: external_exports.array(declarativeUiFormFieldSchema).min(1).max(MAX_DECLARATIVE_UI_FORM_FIELDS).refine((fields) => new Set(fields.map((field) => field.name)).size === fields.length, "Form field names must be unique.")
+    fields: external_exports.array(declarativeUiFormFieldSchema).min(1).max(MAX_DECLARATIVE_UI_FORM_FIELDS).refine((fields) => new Set(fields.map((field2) => field2.name)).size === fields.length, "Form field names must be unique.")
   }).strict(), declarativeUiUnknownNodeSchema = external_exports.object({
     type: external_exports.literal("unknown"),
     id: pluginNodeIdSchema.optional(),
@@ -20187,8 +20195,218 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     maxBytes: MAX_PLUGIN_RPC_RESPONSE_BYTES
   }), "Plugin RPC response data must be a bounded JSON value without prototype pollution keys.");
 
+  // packages/protocol/dist/usage-quota.js
+  init_page_globals();
+  var USAGE_QUOTA_METHODS = ["usage.quota.read"], USAGE_QUOTA_MAX_SOURCES = 16, USAGE_QUOTA_MAX_WINDOWS = 8, USAGE_QUOTA_MAX_BALANCES = 8;
+  var USAGE_QUOTA_RESET_WARN_MS = 1440 * 6e4, USAGE_QUOTA_RESET_CRIT_MS = 360 * 6e4, USAGE_QUOTA_RESET_MIN_WINDOW_MS = 1440 * 6e4;
+  var usageQuotaSourceKinds = ["subscription", "balance"], usageQuotaProviders = ["codex", "claude", "deepseek", "custom"], usageQuotaSourceStatuses = [
+    "ready",
+    "unconfigured",
+    "auth_error",
+    "rate_limited",
+    "unavailable",
+    "unsupported"
+  ], usageQuotaLevels = ["normal", "warn", "crit"], nonNegativeSafeIntSchema3 = external_exports.number().int().min(0).safe(), currencyCodeSchema = external_exports.string().regex(/^[A-Z]{3,8}$/), decimalAmountSchema = external_exports.string().min(1).max(32).regex(/^-?\d+(?:\.\d+)?$/), usageQuotaSourceKindSchema = external_exports.enum(usageQuotaSourceKinds), usageQuotaProviderSchema = external_exports.enum(usageQuotaProviders), usageQuotaSourceStatusSchema = external_exports.enum(usageQuotaSourceStatuses), usageQuotaLevelSchema = external_exports.enum(usageQuotaLevels), usageQuotaWindowSchema = external_exports.object({
+    id: external_exports.string().min(1).max(64),
+    label: external_exports.string().min(1).max(64).optional(),
+    modelFamily: external_exports.string().min(1).max(64).optional(),
+    usedPercent: external_exports.number().finite().min(0).max(100),
+    windowMinutes: external_exports.number().int().positive().max(525600).optional(),
+    resetsAt: nonNegativeSafeIntSchema3.nullable().optional(),
+    limitReached: external_exports.boolean().optional()
+  }).strict(), usageQuotaCreditsSchema = external_exports.object({
+    hasCredits: external_exports.boolean(),
+    unlimited: external_exports.boolean(),
+    balance: decimalAmountSchema.optional(),
+    used: external_exports.number().finite().min(0).optional(),
+    monthlyLimit: external_exports.number().finite().min(0).optional(),
+    currency: currencyCodeSchema.optional()
+  }).strict(), usageQuotaBalanceWalletSchema = external_exports.object({
+    currency: currencyCodeSchema,
+    totalBalance: decimalAmountSchema,
+    toppedUpBalance: decimalAmountSchema.optional(),
+    grantedBalance: decimalAmountSchema.optional()
+  }).strict(), usageQuotaSourceSchema = external_exports.object({
+    id: external_exports.string().min(1).max(64),
+    provider: usageQuotaProviderSchema,
+    backend: external_exports.string().min(1).max(32).optional(),
+    kind: usageQuotaSourceKindSchema,
+    name: external_exports.string().min(1).max(64),
+    planLabel: external_exports.string().min(1).max(64).optional(),
+    status: usageQuotaSourceStatusSchema,
+    windows: external_exports.array(usageQuotaWindowSchema).max(USAGE_QUOTA_MAX_WINDOWS).optional(),
+    credits: usageQuotaCreditsSchema.optional(),
+    balances: external_exports.array(usageQuotaBalanceWalletSchema).max(USAGE_QUOTA_MAX_BALANCES).optional(),
+    fetchedAt: nonNegativeSafeIntSchema3.optional(),
+    stale: external_exports.boolean().optional()
+  }).strict(), usageQuotaReadParamsSchema = external_exports.object({
+    forceRefresh: external_exports.boolean().optional(),
+    sources: external_exports.array(external_exports.string().min(1).max(64)).min(1).max(USAGE_QUOTA_MAX_SOURCES).optional()
+  }).strict(), usageQuotaSnapshotSchema = external_exports.object({
+    fetchedAt: nonNegativeSafeIntSchema3,
+    sources: external_exports.array(usageQuotaSourceSchema).max(USAGE_QUOTA_MAX_SOURCES)
+  }).strict();
+
   // packages/protocol/dist/close-semantics.js
   init_page_globals();
+
+  // packages/protocol/dist/grind.js
+  init_page_globals();
+  var reads = [
+    "study/topics",
+    "study/activity",
+    "study/recall",
+    "study/model",
+    "study/model/choices",
+    "book/list",
+    "book/eyes",
+    "voice/state",
+    "voice/sapi/voices",
+    "study/topic",
+    "course/state",
+    "course/notes",
+    "lecture/state",
+    "lecture/efforts",
+    "lecture/jots",
+    "lecture/lab-art",
+    "api/goal",
+    "api/blueprint"
+  ], writes = [
+    "study/open",
+    "study/arrange",
+    "study/recall",
+    "course/basics",
+    "course/way",
+    "course/intake/skip",
+    "course/answers",
+    "course/textbooks",
+    "course/textbooks/search",
+    "course/gauge/answer",
+    "course/gauge/move",
+    "course/gauge/pace",
+    "course/gauge/settle",
+    "course/gauge/skip",
+    "course/quiz/skip",
+    "course/plan/edit",
+    "course/plan/ask",
+    "course/plan/keep",
+    "course/freshen",
+    "course/plan/confirm",
+    "course/lesson",
+    "course/lesson/again",
+    "course/lesson/rest",
+    "course/lesson/keep",
+    "course/quiz",
+    "course/check",
+    "course/quiz/answer",
+    "course/notes/save",
+    "course/ask",
+    "course/nudge",
+    "lecture/start",
+    "lecture/cursor",
+    "lecture/anchor",
+    "lecture/guess",
+    "lecture/reply",
+    "lecture/question",
+    "lecture/retell",
+    "lecture/jots",
+    "lecture/continue",
+    "api/start",
+    "api/probes/answer",
+    "api/diagnosis/end",
+    "api/nudge",
+    "api/blueprint/preview",
+    "api/blueprint/draft",
+    "api/blueprint/edit",
+    "api/blueprint/confirm",
+    "api/blueprint/replan"
+  ], field = external_exports.string().min(1).max(512).optional(), session = external_exports.object({ sessionId: external_exports.string().regex(/^[A-Za-z0-9_-]{1,128}$/) }).strict(), effort = external_exports.string().min(1).max(100).optional(), choice = external_exports.object({
+    provider: external_exports.string().min(1).max(200),
+    model: external_exports.string().min(1).max(300),
+    reasoningEffort: effort,
+    answerEffort: effort
+  }).strict(), bookId = external_exports.string().regex(/^b[0-9a-f]{10}$/), GRIND_UPLOAD_LIMIT = 32 * 1024 * 1024, chunk = external_exports.object({
+    id: external_exports.string().regex(/^[0-9a-f]{32}$/),
+    name: external_exports.string().min(1).max(255).regex(/^(?!\.{1,2}$)[^/\\\x00-\x1f\x7f]+$/),
+    sizes: external_exports.array(external_exports.number().int().positive().max(GRIND_UPLOAD_LIMIT)).min(1).max(40).optional(),
+    size: external_exports.number().int().positive().max(GRIND_UPLOAD_LIMIT),
+    offset: external_exports.number().int().nonnegative().lt(GRIND_UPLOAD_LIMIT),
+    data: external_exports.string().min(4).max(1024 * 1024).regex(/^[A-Za-z0-9+/]+={0,2}$/)
+  }).strict(), lessonKey = session.shape.sessionId, page2 = external_exports.number().int().positive(), picks = external_exports.array(external_exports.tuple([page2, page2]).refine(([from, to]) => from <= to)).min(1).max(300), label = external_exports.string().trim().min(1).max(200), reader = external_exports.union([external_exports.literal("mac"), external_exports.object({ provider: label, model: label, name: label }).strict()]), courseStart = session.extend({
+    kind: external_exports.enum(["review", "long", "short", "paper"]),
+    topic: external_exports.string().trim().min(1).max(300),
+    locale: external_exports.enum(["zh", "en"]),
+    textbooks: external_exports.boolean().optional(),
+    // Desktop file sources ask the tutor to read a Host path. Mobile sends text or book IDs only.
+    source: external_exports.object({ kind: external_exports.literal("chat"), name: label, text: external_exports.string().trim().min(1).max(12e3) }).strict().optional(),
+    books: external_exports.array(external_exports.object({ id: bookId, picks, article: external_exports.literal(!0).optional() }).strict()).min(1).max(24).optional(),
+    exams: external_exports.array(bookId).min(1).max(24).optional()
+  }).strict(), grindRequestSchema = external_exports.union([
+    external_exports.object({ method: external_exports.literal("POST"), operation: external_exports.literal("study/room"), payload: external_exports.object({ workspaceId: external_exports.string().min(1).max(200) }).strict() }).strict(),
+    external_exports.object({ method: external_exports.literal("POST"), operation: external_exports.literal("course/start"), payload: courseStart }).strict(),
+    external_exports.object({ method: external_exports.literal("POST"), operation: external_exports.literal("course/import"), payload: session.extend({
+      file: external_exports.object({
+        format: external_exports.literal("dsh-grind-course"),
+        v: external_exports.literal(1),
+        topic: courseStart.shape.topic,
+        kind: courseStart.shape.kind,
+        locale: courseStart.shape.locale,
+        lessons: external_exports.array(external_exports.record(external_exports.string(), external_exports.unknown())).min(1).max(300),
+        books: external_exports.array(external_exports.record(external_exports.string(), external_exports.unknown())).max(24).optional()
+      }).strict()
+    }).strict() }).strict(),
+    external_exports.object({ method: external_exports.literal("POST"), operation: external_exports.literal("course/import/books"), payload: session.extend({
+      ids: external_exports.array(bookId).max(24).optional()
+    }).strict() }).strict(),
+    external_exports.object({ method: external_exports.literal("POST"), operation: external_exports.literal("course/import/level"), payload: session.extend({
+      question: label,
+      answer: external_exports.string().trim().min(1).max(300)
+    }).strict() }).strict(),
+    external_exports.object({ method: external_exports.literal("POST"), operation: external_exports.literal("book/scan"), payload: external_exports.object({
+      id: bookId,
+      from: page2,
+      to: page2,
+      by: reader,
+      picks: picks.optional()
+    }).strict().refine(({ from, to }) => from <= to) }).strict(),
+    external_exports.object({ method: external_exports.literal("POST"), operation: external_exports.literal("book/progress"), payload: external_exports.object({
+      id: bookId,
+      state: external_exports.enum(["reading", "paused"]),
+      picks: picks.optional()
+    }).strict() }).strict(),
+    external_exports.object({ method: external_exports.literal("POST"), operation: external_exports.literal("book/halt"), payload: external_exports.object({ id: bookId }).strict() }).strict(),
+    external_exports.object({ method: external_exports.literal("POST"), operation: external_exports.literal("voice/speak"), payload: external_exports.object({
+      text: external_exports.string().trim().min(1).max(1e3),
+      voice: external_exports.string().max(160).regex(/^(?:(?:deepseek:)?(?:stella|tide)|sapi:[^\r\n]+|openai:[\w.-]+:[\w.-]+|gptsovits:[\w.-]+)$/),
+      locale: external_exports.enum(["zh", "en"]).optional(),
+      priority: external_exports.enum(["play", "prefetch"]).optional()
+    }).strict() }).strict(),
+    external_exports.object({ method: external_exports.literal("POST"), operation: external_exports.literal("share/lesson"), payload: external_exports.object({
+      key: lessonKey,
+      cover: external_exports.string().max(4e5).regex(/^data:image\/webp;base64,[A-Za-z0-9+/]+=*$/).optional()
+    }).strict() }).strict(),
+    external_exports.object({ method: external_exports.literal("POST"), operation: external_exports.literal("share/notes"), payload: external_exports.object({
+      key: lessonKey,
+      look: external_exports.object({ width: external_exports.number().int().min(200).max(2e3), font: external_exports.string().max(80), size: external_exports.enum(["small", "medium", "large"]) }).strict(),
+      points: external_exports.array(external_exports.string().max(500)).max(40).optional()
+    }).strict() }).strict(),
+    external_exports.object({ method: external_exports.literal("POST"), operation: external_exports.literal("book/chunk"), payload: chunk }).strict(),
+    external_exports.object({ method: external_exports.literal("POST"), operation: external_exports.literal("book/check"), payload: chunk.pick({ name: !0, size: !0 }) }).strict(),
+    external_exports.object({ method: external_exports.literal("GET"), operation: external_exports.enum(["book/one", "book/article"]), query: external_exports.object({ id: bookId }).strict() }).strict(),
+    external_exports.object({ method: external_exports.literal("GET"), operation: external_exports.literal("book/page"), query: external_exports.object({ id: bookId, no: external_exports.string().regex(/^[1-9]\d{0,6}$/) }).strict() }).strict(),
+    external_exports.object({ method: external_exports.literal("POST"), operation: external_exports.enum(["study/remove", "study/restore", "course/share"]), payload: session }).strict(),
+    external_exports.object({ method: external_exports.literal("POST"), operation: external_exports.literal("study/model"), payload: external_exports.object({ own: choice.nullable() }).strict() }).strict(),
+    external_exports.object({
+      method: external_exports.literal("GET"),
+      operation: external_exports.enum(reads),
+      query: external_exports.object({ sessionId: field, goalId: field, telling: field, key: field }).strict()
+    }).strict(),
+    external_exports.object({
+      method: external_exports.literal("POST"),
+      operation: external_exports.enum(writes),
+      payload: external_exports.record(external_exports.string(), external_exports.unknown())
+    }).strict()
+  ]);
 
   // packages/protocol/dist/dsh-web.js
   init_page_globals();
@@ -20285,6 +20503,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     ...WORKSPACE_GIT_METHODS,
     ...MODEL_SHARE_METHODS,
     ...PLUGIN_PLATFORM_METHODS,
+    ...USAGE_QUOTA_METHODS,
     "workspace.upload.lan.open",
     "workspace.upload.open",
     "workspace.upload.chunk",
@@ -20781,6 +21000,9 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
   // packages/client-core/dist/attention-client.js
   init_page_globals();
 
+  // packages/client-core/dist/usage-quota-client.js
+  init_page_globals();
+
   // packages/client-core/dist/push-target-client.js
   init_page_globals();
 
@@ -20836,58 +21058,58 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
   }
   function createDeclarativeFormInitialValues(form) {
     let values = /* @__PURE__ */ Object.create(null);
-    for (let field of form.fields)
-      switch (field.type) {
+    for (let field2 of form.fields)
+      switch (field2.type) {
         case "text":
         case "textarea":
-          values[field.name] = field.defaultValue ?? "";
+          values[field2.name] = field2.defaultValue ?? "";
           break;
         case "number":
-          values[field.name] = field.defaultValue;
+          values[field2.name] = field2.defaultValue;
           break;
         case "select": {
-          let defaultOption = field.defaultValue !== void 0 && field.options.some((option) => option.value === field.defaultValue && option.disabled !== !0) ? field.defaultValue : void 0;
-          values[field.name] = defaultOption;
+          let defaultOption = field2.defaultValue !== void 0 && field2.options.some((option) => option.value === field2.defaultValue && option.disabled !== !0) ? field2.defaultValue : void 0;
+          values[field2.name] = defaultOption;
           break;
         }
         case "toggle":
-          values[field.name] = field.defaultValue ?? !1;
+          values[field2.name] = field2.defaultValue ?? !1;
           break;
       }
     return { ...values };
   }
-  function validateSingleField(field, rawValue) {
-    switch (field.type) {
+  function validateSingleField(field2, rawValue) {
+    switch (field2.type) {
       case "text":
       case "textarea": {
         let value = rawValue ?? "";
-        return typeof value != "string" ? { error: "Expected a text value." } : field.required === !0 && value.trim().length === 0 ? { error: "This field is required." } : value.length > 0 && field.minLength !== void 0 && value.length < field.minLength ? { error: `Must be at least ${field.minLength} characters.` } : field.maxLength !== void 0 && value.length > field.maxLength ? { error: `Must be at most ${field.maxLength} characters.` } : { value };
+        return typeof value != "string" ? { error: "Expected a text value." } : field2.required === !0 && value.trim().length === 0 ? { error: "This field is required." } : value.length > 0 && field2.minLength !== void 0 && value.length < field2.minLength ? { error: `Must be at least ${field2.minLength} characters.` } : field2.maxLength !== void 0 && value.length > field2.maxLength ? { error: `Must be at most ${field2.maxLength} characters.` } : { value };
       }
       case "number": {
         if (rawValue == null || rawValue === "")
-          return field.required === !0 ? { error: "This field is required." } : {};
+          return field2.required === !0 ? { error: "This field is required." } : {};
         let numeric = typeof rawValue == "number" ? rawValue : typeof rawValue == "string" && rawValue.trim().length > 0 ? Number(rawValue) : Number.NaN;
-        return Number.isFinite(numeric) ? field.min !== void 0 && numeric < field.min ? { error: `Must be at least ${field.min}.` } : field.max !== void 0 && numeric > field.max ? { error: `Must be at most ${field.max}.` } : { value: numeric } : { error: "Must be a valid finite number." };
+        return Number.isFinite(numeric) ? field2.min !== void 0 && numeric < field2.min ? { error: `Must be at least ${field2.min}.` } : field2.max !== void 0 && numeric > field2.max ? { error: `Must be at most ${field2.max}.` } : { value: numeric } : { error: "Must be a valid finite number." };
       }
       case "select": {
         if (rawValue == null || rawValue === "")
-          return field.required === !0 ? { error: "Please select an option." } : {};
+          return field2.required === !0 ? { error: "Please select an option." } : {};
         if (typeof rawValue != "string")
           return { error: "Selected value must be a string." };
-        let matched = field.options.find((option) => option.value === rawValue);
+        let matched = field2.options.find((option) => option.value === rawValue);
         return matched === void 0 || matched.disabled === !0 ? { error: "Selected option is not available." } : { value: rawValue };
       }
       case "toggle": {
         let value = rawValue ?? !1;
-        return typeof value != "boolean" ? { error: "Expected a boolean value." } : field.required === !0 && !value ? { error: "This option must be enabled." } : { value };
+        return typeof value != "boolean" ? { error: "Expected a boolean value." } : field2.required === !0 && !value ? { error: "This option must be enabled." } : { value };
       }
     }
   }
   function validateDeclarativeFormValues(form, values) {
     let errors = {}, sanitizedValues = {};
-    for (let field of form.fields) {
-      let rawValue = Object.prototype.hasOwnProperty.call(values, field.name) ? values[field.name] : void 0, outcome = validateSingleField(field, rawValue);
-      outcome.error !== void 0 ? errors[field.name] = outcome.error : outcome.value !== void 0 && (sanitizedValues[field.name] = outcome.value);
+    for (let field2 of form.fields) {
+      let rawValue = Object.prototype.hasOwnProperty.call(values, field2.name) ? values[field2.name] : void 0, outcome = validateSingleField(field2, rawValue);
+      outcome.error !== void 0 ? errors[field2.name] = outcome.error : outcome.value !== void 0 && (sanitizedValues[field2.name] = outcome.value);
     }
     return {
       valid: Object.keys(errors).length === 0,
@@ -21021,54 +21243,54 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
           return;
         }
         setFormErrors((prev) => ({ ...prev, [form.formId]: {} })), triggerAction(form.submitActionId, { ...validation.sanitizedValues }, form.confirm);
-      }, renderFormField = (form, field) => {
-        let currentValue = getFormValues(form)[field.name], errorText = formErrors[form.formId]?.[field.name], disabled = field.disabled === !0 || inFlightActionId !== void 0, controlEl;
-        return field.type === "toggle" ? controlEl = React.createElement("input", {
+      }, renderFormField = (form, field2) => {
+        let currentValue = getFormValues(form)[field2.name], errorText = formErrors[form.formId]?.[field2.name], disabled = field2.disabled === !0 || inFlightActionId !== void 0, controlEl;
+        return field2.type === "toggle" ? controlEl = React.createElement("input", {
           type: "checkbox",
           checked: currentValue === !0,
           disabled,
           onChange: (event) => {
             let target2 = event.target;
-            updateFormField(form, field.name, target2.checked);
+            updateFormField(form, field2.name, target2.checked);
           }
-        }) : field.type === "select" ? controlEl = React.createElement("select", {
+        }) : field2.type === "select" ? controlEl = React.createElement("select", {
           value: typeof currentValue == "string" ? currentValue : "",
           disabled,
           onChange: (event) => {
             let target2 = event.target;
-            updateFormField(form, field.name, target2.value);
+            updateFormField(form, field2.name, target2.value);
           }
-        }, field.options.map((opt) => React.createElement("option", {
+        }, field2.options.map((opt) => React.createElement("option", {
           key: opt.value,
           value: opt.value,
           disabled: opt.disabled
-        }, opt.label))) : field.type === "textarea" ? controlEl = React.createElement("textarea", {
+        }, opt.label))) : field2.type === "textarea" ? controlEl = React.createElement("textarea", {
           value: typeof currentValue == "string" ? currentValue : "",
-          placeholder: field.placeholder,
-          rows: field.rows ?? 3,
+          placeholder: field2.placeholder,
+          rows: field2.rows ?? 3,
           disabled,
           onChange: (event) => {
             let target2 = event.target;
-            updateFormField(form, field.name, target2.value);
+            updateFormField(form, field2.name, target2.value);
           }
         }) : controlEl = React.createElement("input", {
-          type: field.type === "number" ? "number" : "text",
+          type: field2.type === "number" ? "number" : "text",
           value: currentValue === void 0 ? "" : String(currentValue),
-          placeholder: field.placeholder,
-          min: field.type === "number" ? field.min : void 0,
-          max: field.type === "number" ? field.max : void 0,
-          step: field.type === "number" ? field.step : void 0,
+          placeholder: field2.placeholder,
+          min: field2.type === "number" ? field2.min : void 0,
+          max: field2.type === "number" ? field2.max : void 0,
+          step: field2.type === "number" ? field2.step : void 0,
           disabled,
           onChange: (event) => {
             let target2 = event.target;
-            updateFormField(form, field.name, (field.type === "number", target2.value));
+            updateFormField(form, field2.name, (field2.type === "number", target2.value));
           }
         }), React.createElement(
           "label",
-          { key: field.name, className: `dshRemoteAppField${field.type === "toggle" ? " isToggle" : ""}` },
-          React.createElement("span", { className: "dshRemoteAppFieldLabel" }, `${field.label}${field.required ? " *" : ""}`),
+          { key: field2.name, className: `dshRemoteAppField${field2.type === "toggle" ? " isToggle" : ""}` },
+          React.createElement("span", { className: "dshRemoteAppFieldLabel" }, `${field2.label}${field2.required ? " *" : ""}`),
           controlEl,
-          field.helpText ? React.createElement("small", { className: "dshRemoteAppFieldHelp" }, field.helpText) : null,
+          field2.helpText ? React.createElement("small", { className: "dshRemoteAppFieldHelp" }, field2.helpText) : null,
           errorText ? React.createElement("small", { className: "dshRemoteAppFieldError" }, errorText) : null
         );
       }, renderNode = (node2, index) => {
@@ -21234,7 +21456,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
               },
               node2.title ? React.createElement("strong", null, node2.title) : null,
               node2.description ? React.createElement("p", { className: "dshRemoteAppFieldHelp" }, node2.description) : null,
-              node2.fields.map((field) => renderFormField(node2, field)),
+              node2.fields.map((field2) => renderFormField(node2, field2)),
               React.createElement("button", {
                 type: "submit",
                 className: `dshRemoteAppActionBtn isVariant-${node2.submitVariant ?? "primary"}`,
@@ -21620,10 +21842,10 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
 
   // packages/plugin/src/client/connection-details.ts
   function renderConnectionDetails(React, status, t) {
-    let transport = status.network?.webRtc?.mode ?? status.transport ?? "Disconnected", routeVia = t(transport === "P2P" ? "connectionRouteP2p" : transport === "TURN" ? "connectionRouteTurn" : transport === "Relay" ? "connectionRouteRelay" : "connectionRouteLan"), routeViaDetail = t(transport === "P2P" ? "connectionRouteP2pDetail" : transport === "TURN" ? "connectionRouteTurnDetail" : transport === "Relay" ? "connectionRouteRelayDetail" : "connectionRouteLanDetail"), network = status.network, webRtc = network?.webRtc, controlStateLabel = network?.controlChannelState === "connecting" ? t("controlStateConnecting") : network?.controlChannelState === "open" ? t("controlStateOpen") : network?.controlChannelState === "closing" ? t("controlStateClosing") : t("controlStateClosed"), detailValue = (value) => value === void 0 || value === "" ? t("notProvided") : String(value), candidateLabel = (value) => value === "host" ? t("candidateHost") : value === "srflx" ? t("candidateSrflx") : value === "prflx" ? t("candidatePrflx") : value === "relay" ? t("candidateRelay") : detailValue(value), fact = (label, value, mono = !1) => React.createElement(
+    let transport = status.network?.webRtc?.mode ?? status.transport ?? "Disconnected", routeVia = t(transport === "P2P" ? "connectionRouteP2p" : transport === "TURN" ? "connectionRouteTurn" : transport === "Relay" ? "connectionRouteRelay" : "connectionRouteLan"), routeViaDetail = t(transport === "P2P" ? "connectionRouteP2pDetail" : transport === "TURN" ? "connectionRouteTurnDetail" : transport === "Relay" ? "connectionRouteRelayDetail" : "connectionRouteLanDetail"), network = status.network, webRtc = network?.webRtc, controlStateLabel = network?.controlChannelState === "connecting" ? t("controlStateConnecting") : network?.controlChannelState === "open" ? t("controlStateOpen") : network?.controlChannelState === "closing" ? t("controlStateClosing") : t("controlStateClosed"), detailValue = (value) => value === void 0 || value === "" ? t("notProvided") : String(value), candidateLabel = (value) => value === "host" ? t("candidateHost") : value === "srflx" ? t("candidateSrflx") : value === "prflx" ? t("candidatePrflx") : value === "relay" ? t("candidateRelay") : detailValue(value), fact = (label2, value, mono = !1) => React.createElement(
       "div",
       null,
-      React.createElement("dt", null, label),
+      React.createElement("dt", null, label2),
       React.createElement("dd", { className: mono ? "isMono" : void 0, title: mono ? value : void 0 }, value)
     );
     return React.createElement(
@@ -21849,13 +22071,13 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       let candidates = root instanceof Element && root.matches(selector) ? [root, ...Array.from(root.querySelectorAll(selector))] : Array.from(root.querySelectorAll(selector));
       for (let candidate of candidates) {
         if (candidate.closest(".dshRemoteSessionHeader") !== null) continue;
-        let label = [
+        let label2 = [
           candidate.getAttribute("aria-label"),
           candidate.getAttribute("title"),
           candidate.getAttribute("data-tooltip"),
           candidate.textContent
         ].filter(Boolean).join(" ");
-        localAction.test(label) && candidate.setAttribute(hiddenAttribute, "");
+        localAction.test(label2) && candidate.setAttribute(hiddenAttribute, "");
       }
     };
     inspect(pageDocument.body);
@@ -21986,8 +22208,8 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
 
   // packages/plugin/src/host-mention-text.ts
   init_page_globals();
-  function formatRemoteHostMention(label, deviceId) {
-    return `@${label} (Remote hostId=${JSON.stringify(deviceId)}) `;
+  function formatRemoteHostMention(label2, deviceId) {
+    return `@${label2} (Remote hostId=${JSON.stringify(deviceId)}) `;
   }
 
   // packages/plugin/src/client/host-mention.ts
@@ -22235,7 +22457,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         let externalName = agent.hostName === "Remote" ? void 0 : agent.hostName, name = agent.external ? externalName || agent.hostId : hostName, title = agent.external && externalName ? `${externalName} \xB7 ${agent.hostId}` : name;
         return h("bdi", { className: "dshRemoteAcpImplementation", title }, name || "\u2014");
       }, modePicker = (room, agent) => {
-        let label = (id2) => id2 === "full-access" ? t("hiveFullAccess") : id2 === "bypassPermissions" ? t("hiveBypass") : id2 === "auto" ? t("hiveAuto") : id2 === "default" ? t("hiveDefault") : agent.options.find((option) => option.id === id2)?.label ?? id2, current = agent.mode ?? "", display = current ? label(current) : agent.external ? t("hiveRemote") : "\u2014";
+        let label2 = (id2) => id2 === "full-access" ? t("hiveFullAccess") : id2 === "bypassPermissions" ? t("hiveBypass") : id2 === "auto" ? t("hiveAuto") : id2 === "default" ? t("hiveDefault") : agent.options.find((option) => option.id === id2)?.label ?? id2, current = agent.mode ?? "", display = current ? label2(current) : agent.external ? t("hiveRemote") : "\u2014";
         if (agent.external || !agent.options.some((option) => option.id !== current))
           return h("span", { className: "dshRemoteHiveModeText", title: display }, display);
         let select = h(
@@ -22261,7 +22483,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
             }
           },
           agent.options.some((option) => option.id === current) ? null : h("option", { value: current, disabled: !0 }, display),
-          agent.options.map((option) => h("option", { key: option.id, value: option.id }, label(option.id)))
+          agent.options.map((option) => h("option", { key: option.id, value: option.id }, label2(option.id)))
         );
         return h(
           "span",
@@ -22271,16 +22493,16 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
           chevron
         );
       }, removeButton = (room, agent) => {
-        let { node: node2, room: id2, revision, title } = room, name = agent ? memberName(agent) : title, label = t(agent ? "removeAcp" : "hiveDelete");
+        let { node: node2, room: id2, revision, title } = room, name = agent ? memberName(agent) : title, label2 = t(agent ? "removeAcp" : "hiveDelete");
         return h("button", {
           type: "button",
           className: "dshRemoteAcpRemoveBtn",
           disabled: disabled || pending,
-          "aria-label": `${label} \xB7 ${name}`,
+          "aria-label": `${label2} \xB7 ${name}`,
           onClick: () => {
             page.confirm(t(agent ? "hiveRemoveConfirm" : "hiveDeleteConfirm", { title, name })) && load(agent ? { node: node2, room: id2, revision, kind: "member", seat: agent.seat } : { node: node2, room: id2, revision, kind: "room" });
           }
-        }, label);
+        }, label2);
       };
       return h(
         "div",
@@ -22405,19 +22627,19 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     }
     target2 !== void 0 && (event.preventDefault(), target2.select(), pageDocument.getElementById(target2.id)?.focus());
   }
-  function loginLoading(React, label) {
+  function loginLoading(React, label2) {
     return React.createElement(
       "div",
       { className: "dshRemoteLoginProgress", role: "status" },
       React.createElement("span", { className: "dshRemoteLoginLoader", "aria-hidden": !0 }),
-      label
+      label2
     );
   }
-  function loginQrPlaceholder(React, label) {
-    return React.createElement("div", { className: "dshRemoteQrPlaceholder" }, loginLoading(React, label));
+  function loginQrPlaceholder(React, label2) {
+    return React.createElement("div", { className: "dshRemoteQrPlaceholder" }, loginLoading(React, label2));
   }
   function loginQr(React, t, props) {
-    let { tab, scanLabel, session, image, failed, expired } = props, panel = { className: "dshRemoteQrLogin", role: "tabpanel", id: `${tab}-panel`, "aria-labelledby": `${tab}-tab` };
+    let { tab, scanLabel, session: session2, image, failed, expired } = props, panel = { className: "dshRemoteQrLogin", role: "tabpanel", id: `${tab}-panel`, "aria-labelledby": `${tab}-tab` };
     if (failed || expired)
       return React.createElement(
         "div",
@@ -22439,7 +22661,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
           onClick: props.retry
         }, t(expired ? "refreshQrCode" : "retryLoginProviders"))
       );
-    let ready = session !== void 0 && image !== void 0;
+    let ready = session2 !== void 0 && image !== void 0;
     return React.createElement(
       "div",
       panel,
@@ -22447,7 +22669,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         "a",
         {
           className: "dshRemoteQrOpen",
-          href: session.scanUrl,
+          href: session2.scanUrl,
           target: "_blank",
           rel: "noopener noreferrer",
           "aria-label": t("openInBrowser")
@@ -22769,7 +22991,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         enqueue((current) => ({ ...current, host: { ...current.host, ...changes } }));
       }, patchSources = (sources) => {
         enqueue((current) => ({ ...current, borrower: { ...current.borrower, sources } }), void 0, "borrower");
-      }, label = (device) => `${device.name}${device.online ? ` \xB7 ${t("modelShareOnline")}` : device.known ? ` \xB7 ${t("modelShareOffline")}` : ""}`, borrowStatus = (deviceId, source) => {
+      }, label2 = (device) => `${device.name}${device.online ? ` \xB7 ${t("modelShareOnline")}` : device.known ? ` \xB7 ${t("modelShareOffline")}` : ""}`, borrowStatus = (deviceId, source) => {
         if (view === void 0 || source?.enabled !== !0) return;
         let diagnostics = view.borrowerDiagnostics;
         if (diagnostics.syncAvailable !== !0)
@@ -23018,7 +23240,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
                   className: `dshRemoteAcpActionBtn${source?.enabled === !0 ? "" : " isPlaceholder"}`,
                   disabled: borrowerDisabled || source?.enabled !== !0,
                   "aria-hidden": source?.enabled !== !0 ? !0 : void 0,
-                  "aria-label": `${t("modelShareRefresh")}: ${label(device)}`,
+                  "aria-label": `${t("modelShareRefresh")}: ${label2(device)}`,
                   onClick: refreshSources
                 }, t("modelShareRefresh")),
                 device.online ? React.createElement("input", {
@@ -23028,7 +23250,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
                   checked: source?.enabled ?? !1,
                   "aria-checked": source?.enabled ?? !1,
                   disabled: borrowerDisabled,
-                  "aria-label": `${t("modelShareBorrowFrom", { name: label(device) })}`,
+                  "aria-label": `${t("modelShareBorrowFrom", { name: label2(device) })}`,
                   onChange: () => {
                     let sources = { ...borrower.sources };
                     sources[device.deviceId] = {
@@ -23378,14 +23600,14 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       }, [signInOpen, props.preferredQrProvider, providerReload, savingServer, serverDirty, savedServerUrl]), React.useEffect(() => {
         if (!signInOpen || savingServer || serverDirty || providersLoading || !loginMethod.startsWith("oauth:") || !oauthProviders.some((item) => `oauth:${item.id}` === loginMethod) || qrSession !== void 0 || qrExpired || qrFailed || qrCompleted) return;
         let active = !0, run = ++qrFlowRun.current;
-        return setQrBusy(!0), setQrFailed(!1), setError(void 0), setQrExpired(!1), props.control("client.account.qr.start", { provider: loginMethod.slice(6) }).then(async (session) => {
+        return setQrBusy(!0), setQrFailed(!1), setError(void 0), setQrExpired(!1), props.control("client.account.qr.start", { provider: loginMethod.slice(6) }).then(async (session2) => {
           if (!active || run !== qrFlowRun.current) return;
-          let image = await import_qrcode2.default.toDataURL(session.scanUrl, {
+          let image = await import_qrcode2.default.toDataURL(session2.scanUrl, {
             width: 184,
             margin: 1,
             errorCorrectionLevel: "L"
           });
-          !active || run !== qrFlowRun.current || (setQrBusy(!1), setQrSession(session), setQrImage(image));
+          !active || run !== qrFlowRun.current || (setQrBusy(!1), setQrSession(session2), setQrImage(image));
         }).catch((reason) => {
           !active || run !== qrFlowRun.current || (setQrBusy(!1), setQrFailed(!0), reportError(reason));
         }), () => {
@@ -23718,7 +23940,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         let saved = grants.find((grant) => grant.packageName === item.packageName)?.endpoints ?? [], streams = [...new Set([...item.endpoints, ...saved].filter((key) => key.startsWith("stream ")))], ordinary = (key) => !key.startsWith("stream "), scopes = streams;
         return (item.endpoints.some(ordinary) || saved.some(ordinary)) && scopes.unshift(void 0), scopes.map((stream) => ({ item, stream }));
       }).map(({ item, stream }) => {
-        let selected = (key) => stream === void 0 ? !key.startsWith("stream ") : key === stream, plugin = { packageName: item.packageName, endpoints: item.endpoints.filter(selected) }, { packageName, endpoints } = plugin, saved = grants.find((item2) => item2.packageName === packageName)?.endpoints.filter(selected), grant = saved?.length ? { endpoints: saved } : void 0, label = stream ? packageName + " \xB7 " + stream : packageName, allowed = endpoints.filter((endpoint) => endpoint === BOT_ENDPOINT && packageName === "ds-bot" && settingsView?.config.dsBotEnabled === !0 || isAgentShareStream(packageName, endpoint) && settingsView?.config.agentShareEnabled === !0 || grant?.endpoints.includes(endpoint) || remoteRpcAllowlist.includes(endpoint)), pending = endpoints.filter((endpoint) => !allowed.includes(endpoint)), inactive = grant?.endpoints.filter((endpoint) => !endpoints.includes(endpoint)) ?? [], enabled = grant !== void 0 || allowed.length > 0, visible = enabled ? allowed : endpoints, counts = /* @__PURE__ */ new Map();
+        let selected = (key) => stream === void 0 ? !key.startsWith("stream ") : key === stream, plugin = { packageName: item.packageName, endpoints: item.endpoints.filter(selected) }, { packageName, endpoints } = plugin, saved = grants.find((item2) => item2.packageName === packageName)?.endpoints.filter(selected), grant = saved?.length ? { endpoints: saved } : void 0, label2 = stream ? packageName + " \xB7 " + stream : packageName, allowed = endpoints.filter((endpoint) => endpoint === BOT_ENDPOINT && packageName === "ds-bot" && settingsView?.config.dsBotEnabled === !0 || isAgentShareStream(packageName, endpoint) && settingsView?.config.agentShareEnabled === !0 || grant?.endpoints.includes(endpoint) || remoteRpcAllowlist.includes(endpoint)), pending = endpoints.filter((endpoint) => !allowed.includes(endpoint)), inactive = grant?.endpoints.filter((endpoint) => !endpoints.includes(endpoint)) ?? [], enabled = grant !== void 0 || allowed.length > 0, visible = enabled ? allowed : endpoints, counts = /* @__PURE__ */ new Map();
         for (let key of visible) {
           let kind = stream ? "Stream" : key.startsWith("fetch ") ? "Fetch" : key.startsWith("web ") ? "WebServer" : "RPC";
           counts.set(kind, (counts.get(kind) ?? 0) + 1);
@@ -23727,11 +23949,11 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         let disabled = rpcDisabled || remoteRpcAllowlistDirty;
         return React.createElement(
           "div",
-          { className: "dshRemoteRpcRow", key: label },
+          { className: "dshRemoteRpcRow", key: label2 },
           React.createElement(
             "div",
             { className: "dshRemoteRpcMethods" },
-            React.createElement("strong", null, label),
+            React.createElement("strong", null, label2),
             visible.length > 0 ? React.createElement(
               "details",
               { className: "dshRemoteRpcAdvanced" },
@@ -23739,7 +23961,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
                 "summary",
                 null,
                 settingsChevron,
-                [...counts].map(([label2, count]) => `${label2} ${count}`).join(" \xB7 ")
+                [...counts].map(([label3, count]) => `${label3} ${count}`).join(" \xB7 ")
               ),
               ...visible.map((key) => React.createElement("div", { key }, React.createElement("code", null, key)))
             ) : null,
@@ -23767,7 +23989,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
             type: "checkbox",
             role: "switch",
             className: "dshRemoteSwitch",
-            "aria-label": label,
+            "aria-label": label2,
             checked: enabled,
             disabled,
             onChange: (event) => void updateRemoteRpc({ plugin, stream, enabled: event.target.checked })
@@ -24224,20 +24446,20 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
           className: "dshRemoteEntryStyleChoices",
           role: "radiogroup",
           "aria-label": t("sidebarEntry")
-        }, sidebarEntryChoices.map((choice) => React.createElement("button", {
-          key: choice.value,
+        }, sidebarEntryChoices.map((choice2) => React.createElement("button", {
+          key: choice2.value,
           type: "button",
           role: "radio",
-          "aria-checked": sidebarEntry === choice.value,
-          className: sidebarEntry === choice.value ? "isSelected" : void 0,
+          "aria-checked": sidebarEntry === choice2.value,
+          className: sidebarEntry === choice2.value ? "isSelected" : void 0,
           disabled: sidebarEntryBusy || !writable,
-          onClick: () => void setSidebarEntryStyle(choice.value)
-        }, t(choice.label))))
-      ), saveHive = async (enabled) => {
+          onClick: () => void setSidebarEntryStyle(choice2.value)
+        }, t(choice2.label))))
+      ), saveHive = async (key, enabled) => {
         if (!(busy || hiveBusy || !writable)) {
           setHiveBusy(!0), setError(void 0), setNotice(void 0);
           try {
-            applyView(await props.control("settings.development.set", { hiveEnabled: enabled }));
+            applyView(await props.control("settings.development.set", { [key]: enabled }));
           } catch (reason) {
             reportError(reason);
           } finally {
@@ -24263,9 +24485,32 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
             checked: hiveEnabled,
             disabled: busy || hiveBusy || !writable,
             "aria-label": t("hiveTitle"),
-            onChange: (event) => void saveHive(event.target.checked)
+            onChange: (event) => void saveHive("hiveEnabled", event.target.checked)
           })
         ),
+        hiveOpen && hiveEnabled ? React.createElement(
+          "div",
+          { className: "dshRemoteAgentList dshRemoteSwitchCard" },
+          React.createElement(
+            "div",
+            { className: "dshRemoteAuthorizationSetting" },
+            React.createElement(
+              "div",
+              null,
+              React.createElement("strong", null, t("goOwnerWatch")),
+              React.createElement("p", null, t("goOwnerWatchHint"))
+            ),
+            React.createElement("input", {
+              type: "checkbox",
+              role: "switch",
+              className: "dshRemoteSwitch",
+              checked: settingsView?.config.hive?.goOwnerWatch === !0,
+              disabled: busy || hiveBusy || !writable,
+              "aria-label": t("goOwnerWatch"),
+              onChange: (event) => void saveHive("goOwnerWatch", event.target.checked)
+            })
+          )
+        ) : null,
         hiveOpen ? hiveEnabled ? React.createElement(HiveRoomList, {
           key: savedServerUrl,
           control: props.control,
@@ -26525,10 +26770,10 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
   // packages/plugin/src/client/workspaces.ts
   var hostedServerUrl = "https://dsh.r2049.cn";
   function createRemoteWorkspaceAction(React, portal) {
-    let ServerNotice = createServerNotice(React), HostPairingPanel = createHostPairingPanel(React), RemoteProgressView = createRemoteProgressView(React), Switch = typeof createRemoteSwitch == "function" ? createRemoteSwitch(React) : ({ label, checked, disabled, onChange }) => React.createElement("input", {
+    let ServerNotice = createServerNotice(React), HostPairingPanel = createHostPairingPanel(React), RemoteProgressView = createRemoteProgressView(React), Switch = typeof createRemoteSwitch == "function" ? createRemoteSwitch(React) : ({ label: label2, checked, disabled, onChange }) => React.createElement("input", {
       type: "checkbox",
       role: "switch",
-      "aria-label": label,
+      "aria-label": label2,
       checked,
       disabled,
       onChange: (event) => onChange(event.target.checked)
@@ -26572,9 +26817,9 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         }
         return messageOf(reason, translate);
       }, [open2, setOpen] = React.useState(!1), [status, setStatus] = React.useState(void 0), [devices, setDevices] = React.useState([]), [discoveryUnavailable, setDiscoveryUnavailable] = React.useState(!1), [selectedHost, setSelectedHost] = React.useState(void 0), [connectingHost, setConnectingHost] = React.useState(void 0), [workspaces, setWorkspaces] = React.useState([]), [codexWorkspaces, setCodexWorkspaces] = React.useState([]), [cursorWorkspaces, setCursorWorkspaces] = React.useState([]), [antigravityWorkspaces, setAntigravityWorkspaces] = React.useState([]), [piWorkspaces, setPiWorkspaces] = React.useState([]), [opencodeWorkspaces, setOpencodeWorkspaces] = React.useState([]), [claudeWorkspaces, setClaudeWorkspaces] = React.useState([]), [hermesWorkspaces, setHermesWorkspaces] = React.useState([]), [kimiWorkspaces, setKimiWorkspaces] = React.useState([]), [copilotWorkspaces, setCopilotWorkspaces] = React.useState([]), [customAcpWorkspaces, setCustomAcpWorkspaces] = React.useState({}), [harnessWorkspaceId, setHarnessWorkspaceId] = React.useState(void 0), [workspaceBackend, setWorkspaceBackend] = React.useState("harness"), [codexWorkspaceId, setCodexWorkspaceId] = React.useState(void 0), [cursorWorkspaceId, setCursorWorkspaceId] = React.useState(void 0), [antigravityWorkspaceId, setAntigravityWorkspaceId] = React.useState(void 0), [piWorkspaceId, setPiWorkspaceId] = React.useState(void 0), [opencodeWorkspaceId, setOpencodeWorkspaceId] = React.useState(void 0), [claudeWorkspaceId, setClaudeWorkspaceId] = React.useState(void 0), [hermesWorkspaceId, setHermesWorkspaceId] = React.useState(void 0), [kimiWorkspaceId, setKimiWorkspaceId] = React.useState(void 0), [copilotWorkspaceId, setCopilotWorkspaceId] = React.useState(void 0), [customAcpWorkspaceIds, setCustomAcpWorkspaceIds] = React.useState({}), [directory, setDirectory] = React.useState(void 0), [path, setPath] = React.useState(""), [directoryRequest, setDirectoryRequest] = React.useState(void 0), browseRun = React.useRef(0), workspaceLists = React.useRef(null), [addingWorkspace, setAddingWorkspace] = React.useState(!1), [showAllWorkspaces, setShowAllWorkspaces] = React.useState(!1), [showAllCodexWorkspaces, setShowAllCodexWorkspaces] = React.useState(!1), connectedCountRef = React.useRef(null), [connectedPanelStyle, setConnectedPanelStyle] = React.useState(void 0), [devicesOpen, setDevicesOpen] = React.useState(!1), [upgradePhase, setUpgradePhase] = React.useState("idle"), [upgradeError, setUpgradeError] = React.useState(void 0), [showAllCursorWorkspaces, setShowAllCursorWorkspaces] = React.useState(!1), [showAllAntigravityWorkspaces, setShowAllAntigravityWorkspaces] = React.useState(!1), [showAllPiWorkspaces, setShowAllPiWorkspaces] = React.useState(!1), [showAllOpencodeWorkspaces, setShowAllOpencodeWorkspaces] = React.useState(!1), [showAllClaudeWorkspaces, setShowAllClaudeWorkspaces] = React.useState(!1), [showAllHermesWorkspaces, setShowAllHermesWorkspaces] = React.useState(!1), [showAllKimiWorkspaces, setShowAllKimiWorkspaces] = React.useState(!1), [showAllCopilotWorkspaces, setShowAllCopilotWorkspaces] = React.useState(!1), [showAllCustomAcpWorkspaces, setShowAllCustomAcpWorkspaces] = React.useState({}), workspaceListId = "dsh-remote-workspace-list", codexWorkspaceHeadingId = "dsh-remote-codex-workspace-heading", codexWorkspaceListId = "dsh-remote-codex-workspace-list", cursorWorkspaceHeadingId = "dsh-remote-cursor-workspace-heading", cursorWorkspaceListId = "dsh-remote-cursor-workspace-list", antigravityWorkspaceHeadingId = "dsh-remote-antigravity-workspace-heading", piWorkspaceHeadingId = "dsh-remote-pi-workspace-heading", opencodeWorkspaceHeadingId = "dsh-remote-opencode-workspace-heading", claudeWorkspaceHeadingId = "dsh-remote-claude-workspace-heading", hermesWorkspaceHeadingId = "dsh-remote-hermes-workspace-heading", kimiWorkspaceHeadingId = "dsh-remote-kimi-workspace-heading", copilotWorkspaceHeadingId = "dsh-remote-copilot-workspace-heading", antigravityWorkspaceListId = "dsh-remote-antigravity-workspace-list", piWorkspaceListId = "dsh-remote-pi-workspace-list", opencodeWorkspaceListId = "dsh-remote-opencode-workspace-list", claudeWorkspaceListId = "dsh-remote-claude-workspace-list", hermesWorkspaceListId = "dsh-remote-hermes-workspace-list", kimiWorkspaceListId = "dsh-remote-kimi-workspace-list", copilotWorkspaceListId = "dsh-remote-copilot-workspace-list", [busy, setBusy] = React.useState(!1), [refreshingHosts, setRefreshingHosts] = React.useState(!1), [needsAuthorization, setNeedsAuthorization] = React.useState(void 0), [email3, setEmail] = React.useState(""), [password, setPassword] = React.useState(""), [loginServerUrl, setLoginServerUrl] = React.useState(hostedServerUrl), [editingServer, setEditingServer] = React.useState(!1), [savingServer, setSavingServer] = React.useState(!1), serverDirty = loginServerUrl.trim() !== (status?.serverUrl ?? ""), [loginMethod, setLoginMethod] = React.useState("password"), loginMethodManuallySelected = React.useRef(!1), [oauthProviders, setOAuthProviders] = React.useState([]), [providersLoading, setProvidersLoading] = React.useState(!1), [providersFailed, setProvidersFailed] = React.useState(!1), [pairingServerUrl, setPairingServerUrl] = React.useState(void 0), pairingAvailable = pairingServerUrl !== void 0 && pairingServerUrl === status?.serverUrl, [providerReload, setProviderReload] = React.useState(0), providerRequestRun = React.useRef(0), [qrSession, setQrSession] = React.useState(void 0), [qrImage, setQrImage] = React.useState(void 0), [qrExpired, setQrExpired] = React.useState(!1), [qrFailed, setQrFailed] = React.useState(!1), [hostEmail, setHostEmail] = React.useState(""), [hostPassword, setHostPassword] = React.useState(""), [hostRegistrationCode, setHostRegistrationCode] = React.useState(""), [progress, setProgress] = React.useState(void 0), progressRun = React.useRef(0), qrFlowRun = React.useRef(0), pageRef = React.useRef(null), restorePageFocusRef = React.useRef(!0), [notice, setNotice] = React.useState(void 0), [error62, setError] = React.useState(void 0), [sidebarEntry, setSidebarEntry] = React.useState(() => props.sidebarEntry.read()), updateConnectedPanelLayout = () => {
-        let anchor2 = connectedCountRef.current, page2 = pageRef.current;
-        if (anchor2 === null || page2 === null) return;
-        let button = anchor2.getBoundingClientRect(), dialog = page2.getBoundingClientRect();
+        let anchor2 = connectedCountRef.current, page3 = pageRef.current;
+        if (anchor2 === null || page3 === null) return;
+        let button = anchor2.getBoundingClientRect(), dialog = page3.getBoundingClientRect();
         if (dialog.width === 0 || dialog.height === 0) return;
         let gap = 8, below = Math.floor(page.innerHeight - button.bottom - gap - 12), above = Math.floor(button.top - gap - 12), openUp = below < 150 && above > below, maxHeight = Math.max(96, Math.min(280, openUp ? above : below)), panelWidth = Math.min(340, page.innerWidth - 16), right = Math.max(8, Math.min(Math.round(page.innerWidth - button.right), Math.round(page.innerWidth - 8 - panelWidth)));
         setConnectedPanelStyle(openUp ? { top: "auto", bottom: Math.round(page.innerHeight - button.top + gap), right, maxHeight } : { top: Math.round(button.bottom + gap), bottom: "auto", right, maxHeight });
@@ -26611,17 +26856,17 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
             return;
           }
           if (event.key !== "Tab") return;
-          let page2 = pageRef.current;
-          if (page2 === null) return;
-          let focusable = Array.from(page2.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')).filter((element) => element.getClientRects().length > 0 && getComputedStyle(element).visibility !== "hidden");
+          let page3 = pageRef.current;
+          if (page3 === null) return;
+          let focusable = Array.from(page3.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')).filter((element) => element.getClientRects().length > 0 && getComputedStyle(element).visibility !== "hidden");
           if (focusable.length === 0) {
-            event.preventDefault(), page2.focus();
+            event.preventDefault(), page3.focus();
             return;
           }
           let first = focusable[0], last = focusable[focusable.length - 1];
           if (first === void 0 || last === void 0) return;
           let active = pageDocument.activeElement;
-          event.shiftKey ? (active === first || active === page2 || active === null || !page2.contains(active)) && (event.preventDefault(), last.focus()) : (active === last || active === null || !page2.contains(active)) && (event.preventDefault(), first.focus());
+          event.shiftKey ? (active === first || active === page3 || active === null || !page3.contains(active)) && (event.preventDefault(), last.focus()) : (active === last || active === null || !page3.contains(active)) && (event.preventDefault(), first.focus());
         };
         return page.addEventListener("keydown", onKeyDown), () => page.removeEventListener("keydown", onKeyDown);
       }, [open2, devicesOpen]), React.useEffect(() => {
@@ -26651,13 +26896,13 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         let run = ++qrFlowRun.current;
         setBusy(!0), setError(void 0), setQrExpired(!1), setQrFailed(!1);
         try {
-          let session = await props.control("client.account.qr.start", { provider }), image = await import_qrcode3.default.toDataURL(session.scanUrl, {
+          let session2 = await props.control("client.account.qr.start", { provider }), image = await import_qrcode3.default.toDataURL(session2.scanUrl, {
             width: 184,
             margin: 1,
             errorCorrectionLevel: "L"
           });
           if (run !== qrFlowRun.current) return;
-          setQrSession(session), setQrImage(image);
+          setQrSession(session2), setQrImage(image);
         } catch (reason) {
           run === qrFlowRun.current && (setQrFailed(!0), setError(messageOf(reason, t)));
         } finally {
@@ -27014,14 +27259,14 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
           }
         }
       }, reauth = status?.clientAuthRequired === !0, remoteLabel = reauth ? t("clientSignInAgain") : status?.mode === "remote" ? t("activeRemote", { name: status.target?.name ?? t("host") }) : t("remoteEntry"), remoteActionLabel = !reauth && status?.mode === "remote" ? `${remoteLabel} \xB7 ${t("exitRemote")}` : remoteLabel;
-      function showMoreWorkspaces(listId, label, onClick) {
+      function showMoreWorkspaces(listId, label2, onClick) {
         return React.createElement("button", {
           type: "button",
           className: "dshRemoteWorkspaceMore",
           disabled: busy,
           "aria-controls": listId,
           onClick
-        }, label);
+        }, label2);
       }
       let visibleFolders = directory?.entries.filter((entry2) => !entry2.hidden) ?? [], visibleWorkspaces = showAllWorkspaces ? workspaces : workspaces.slice(0, 3), visibleCodexWorkspaces = showAllCodexWorkspaces ? codexWorkspaces : codexWorkspaces.slice(0, 3), visibleCursorWorkspaces = showAllCursorWorkspaces ? cursorWorkspaces : cursorWorkspaces.slice(0, 3), visibleAntigravityWorkspaces = showAllAntigravityWorkspaces ? antigravityWorkspaces : antigravityWorkspaces.slice(0, 3), visiblePiWorkspaces = showAllPiWorkspaces ? piWorkspaces : piWorkspaces.slice(0, 3), visibleOpencodeWorkspaces = showAllOpencodeWorkspaces ? opencodeWorkspaces : opencodeWorkspaces.slice(0, 3), visibleClaudeWorkspaces = showAllClaudeWorkspaces ? claudeWorkspaces : claudeWorkspaces.slice(0, 3), visibleHermesWorkspaces = showAllHermesWorkspaces ? hermesWorkspaces : hermesWorkspaces.slice(0, 3), visibleKimiWorkspaces = showAllKimiWorkspaces ? kimiWorkspaces : kimiWorkspaces.slice(0, 3), visibleCopilotWorkspaces = showAllCopilotWorkspaces ? copilotWorkspaces : copilotWorkspaces.slice(0, 3), codexAvailable = status?.remoteFeatures?.codex === !0, cursorAvailable = status?.remoteFeatures?.cursor === !0, antigravityAvailable = status?.remoteFeatures?.antigravity === !0, piAvailable = status?.remoteFeatures?.pi === !0, opencodeAvailable = status?.remoteFeatures?.opencode === !0, claudeAvailable = status?.remoteFeatures?.claude === !0, hermesAvailable = status?.remoteFeatures?.hermes === !0, kimiAvailable = status?.remoteFeatures?.kimi === !0, copilotAvailable = status?.remoteFeatures?.copilot === !0, customAcpBackends = (status?.remoteFeatures?.workspaceTypes ?? []).filter((wt) => wt.available && !["harness", "codex", "cursor", "antigravity", "pi", "opencode", "claude", "hermes", "kimi", "copilot"].includes(wt.id)), rawUpdate = status?.update, updateInfo = rawUpdate !== void 0 && typeof rawUpdate.currentVersion == "string" && typeof rawUpdate.latestVersion == "string" ? rawUpdate : void 0, localUpdateAvailable = updateInfo !== void 0 && compareVersions(updateInfo.currentVersion, updateInfo.latestVersion) < 0, updateNotice = updateInfo !== void 0 && localUpdateAvailable ? t("updateAvailable", { latest: updateInfo.latestVersion, current: updateInfo.currentVersion }) : void 0, releasesUrl = "https://github.com/liguobao/ds-harness-remote/releases", canUpgradeInPlace = updateInfo?.upgrade === "ready", startLocalUpgrade = async () => {
         if (!(!canUpgradeInPlace || updateInfo === void 0)) {
@@ -28874,8 +29119,8 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     let protocol, hostname3, origin, search, rawHref = typeof location == "string" ? location : location.href;
     if (typeof rawHref == "string" && rawHref.length > 0)
       try {
-        let page2 = new URL(rawHref);
-        protocol = page2.protocol, hostname3 = page2.hostname, origin = page2.origin, search = page2.search;
+        let page3 = new URL(rawHref);
+        protocol = page3.protocol, hostname3 = page3.hostname, origin = page3.origin, search = page3.search;
       } catch {
         return;
       }
@@ -28964,15 +29209,15 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       })(), RemotePluginOptions = createRemotePluginOptions(React, portal);
       function RemotePluginSettingsAction(props) {
         if (pluginSubjectPackageName(props.subject) !== "ds-harness-remote") return null;
-        let label = props.t("openPluginSettings");
+        let label2 = props.t("openPluginSettings");
         return React.createElement("button", {
           type: "button",
           className: "dshRemoteDetailSettingsAction",
-          "aria-label": label,
+          "aria-label": label2,
           onClick: (event) => {
             (event.currentTarget?.closest("[data-plugin-detail],[data-plugin-row-detail]") ?? pageDocument).querySelector("[data-dsh-remote-settings]")?.scrollIntoView({ behavior: "smooth", block: "start" });
           }
-        }, label);
+        }, label2);
       }
       let RemoteWorkspaceAction = createRemoteWorkspaceAction(React, portal), RemoteProgressView = createRemoteProgressView(React), RemoteSessionHeaderAction = createRemoteSessionHeaderAction(React, portal), inject = [
         "connection",
@@ -29038,7 +29283,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
               setBusy(!1);
             }
           }
-        }, label = status?.mode === "remote" ? t("remoteTarget", { name: status.target?.name ?? t("host") }) : t("local");
+        }, label2 = status?.mode === "remote" ? t("remoteTarget", { name: status.target?.name ?? t("host") }) : t("local");
         return supported ? React.createElement(
           React.Fragment,
           null,
@@ -29048,7 +29293,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
             title: t("switchTarget"),
             "aria-label": t("switchTarget"),
             onClick: () => setOpen(!0)
-          }, React.createElement("span", { "aria-hidden": !0 }, "\u25CE"), props.wide ? React.createElement("span", null, label) : null),
+          }, React.createElement("span", { "aria-hidden": !0 }, "\u25CE"), props.wide ? React.createElement("span", null, label2) : null),
           open2 ? renderBodyPortal(portal, React.createElement(
             "div",
             { className: "dshRemoteBackdrop", role: "presentation", onMouseDown: (event) => {

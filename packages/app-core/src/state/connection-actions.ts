@@ -15,6 +15,7 @@ import { gatewayLane } from '../lib/server-url'
 import { loadHostGateway, readLanSuccess, saveLanSuccess, saveHostGateway, saveLastConnectedDeviceId } from '../services/storage'
 import { useAttentionStore } from './attention-store'
 import { usePluginPlatformStore } from './plugin-platform-store'
+import { useUsageQuotaStore } from './usage-quota-store'
 import { reconcileAcpStream } from './acp-reconcile'
 import { reconcileActiveCodexSession } from './codex-reconcile'
 import type { SessionAccess } from './session-runtime'
@@ -65,6 +66,7 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess, ef
         runtime.clearCompletedCodexTurns()
         void useAttentionStore.getState().detachConnection()
         usePluginPlatformStore.getState().detachConnection()
+        useUsageQuotaStore.getState().detachConnection()
       }
       // reconnect() marks recovery before delegating here. A direct connect starts
       // a new usage lifecycle even when choosing the same Host again.
@@ -93,6 +95,7 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess, ef
         hostSessionEvents: false,
         hostWorkspaceGit: false,
         hostWorkspaceGitTurns: false,
+        hostUsageQuota: false,
         acpMessageForkSupported: false,
         codexAvailable: false,
         cursorAvailable: false,
@@ -216,6 +219,7 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess, ef
               // Drop local stream handles so reconnect opens a fresh stream.
               void useAttentionStore.getState().detachConnection(generation)
               usePluginPlatformStore.getState().detachConnection(generation)
+              useUsageQuotaStore.getState().detachConnection(generation)
               void runtime.closeActiveCodexStream(false)
               runtime.flushPendingCursorFrames()
               void runtime.closeActiveCursorStream(false)
@@ -236,6 +240,7 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess, ef
                   hostSessionEvents: false,
                   hostWorkspaceGit: false,
                   hostWorkspaceGitTurns: false,
+                  hostUsageQuota: false,
                   acpMessageForkSupported: false,
                   codexAvailable: false,
                   cursorAvailable: false,
@@ -270,6 +275,7 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess, ef
           hostSessionEvents: runtime.connection.hasSessionEvents(),
           hostWorkspaceGit: runtime.connection.hasWorkspaceGit?.() ?? false,
           hostWorkspaceGitTurns: runtime.connection.hasWorkspaceGitTurns?.() ?? false,
+          hostUsageQuota: runtime.connection.hasUsageQuota?.() ?? false,
           acpMessageForkSupported: runtime.connection.hasAcpMessageFork?.() ?? false,
           codexAvailable: runtime.connection.hasCodex(),
           cursorAvailable: runtime.connection.hasCursor(),
@@ -303,6 +309,13 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess, ef
           generation,
           catalog: runtime.connection.getPluginCatalog?.() ?? { supported: false, legacyHost: true, plugins: [] },
           client: runtime.connection.getPluginPlatformClient?.(),
+        })
+        useUsageQuotaStore.getState().attachConnection({
+          scope,
+          hostId: device.deviceId,
+          generation,
+          supported: runtime.connection.hasUsageQuota?.() === true,
+          client: runtime.connection.getUsageQuotaClient?.(),
         })
         try {
           // Never renew a consumed hint without a confirmed fast-LAN hit.
@@ -361,6 +374,7 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess, ef
           connectionStage: undefined,
           hostWorkspaceGit: false,
           hostWorkspaceGitTurns: false,
+          hostUsageQuota: false,
           acpMessageForkSupported: false,
           codexAvailable: false,
           cursorAvailable: false,
@@ -490,6 +504,7 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess, ef
       runtime.clearArchivedSessionsState?.()
       void useAttentionStore.getState().detachConnection()
       usePluginPlatformStore.getState().detachConnection()
+      useUsageQuotaStore.getState().detachConnection()
       sessionFileStatCache.clear()
       await runtime.closeActiveCodexStream(false)
       if (generation !== runtime.connectionGeneration) return
@@ -511,6 +526,7 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess, ef
         hostSessionEvents: false,
         hostWorkspaceGit: false,
         hostWorkspaceGitTurns: false,
+        hostUsageQuota: false,
         acpMessageForkSupported: false,
         codexAvailable: false,
         cursorAvailable: false,
@@ -576,6 +592,7 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess, ef
           hostSessionEvents: false,
           hostWorkspaceGit: false,
           hostWorkspaceGitTurns: false,
+          hostUsageQuota: false,
           acpMessageForkSupported: false,
           codexAvailable: false,
           archivedSessionsLoading: false,
