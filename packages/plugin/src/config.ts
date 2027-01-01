@@ -37,7 +37,7 @@ export interface Config {
   agentShareEnabled?: boolean
   deviceName?: string
   terminal?: { enabled?: boolean }
-  hive?: { enabled?: boolean }
+  hive?: { enabled?: boolean; goOwnerWatch?: boolean }
   grind?: { enabled?: boolean }
   remoteTools?: { enabled?: boolean }
   /** Where the Desktop client shows the Remote entry: beside Settings or in the account row. */
@@ -139,7 +139,7 @@ export interface ResolvedConfig {
     jitter: number
   }
   terminal: { enabled: boolean }
-  hive?: { enabled: boolean }
+  hive?: { enabled: boolean; goOwnerWatch: boolean }
   grind?: { enabled: boolean }
   remoteTools?: { enabled: boolean }
   sidebar: { entry: SidebarEntryStyle }
@@ -179,7 +179,7 @@ export const entryConfigSchema: s<Config> = s.object({
   remoteRpcAllowlist: s.transform(s.any(), storedRemoteRpcAllowlist, true),
   deviceName: s.string(),
   terminal: s.object({ enabled: s.boolean() }),
-  hive: s.object({ enabled: s.boolean() }),
+  hive: s.object({ enabled: s.boolean(), goOwnerWatch: s.boolean() }),
   grind: s.object({ enabled: s.boolean() }),
   remoteTools: s.object({ enabled: s.boolean() }),
   sidebar: s.object({ entry: s.union(['standard', 'compact'] as const) }),
@@ -248,7 +248,7 @@ const configSchema = z.object({
   remoteRpcAllowlist: z.array(z.string().trim().min(1).max(128)).max(64).optional(),
   deviceName: z.string().trim().min(1).max(80).optional(),
   terminal: z.object({ enabled: z.boolean().optional() }).strict().optional(),
-  hive: z.object({ enabled: z.boolean().optional() }).strict().optional(),
+  hive: z.object({ enabled: z.boolean().optional(), goOwnerWatch: z.boolean().optional() }).strict().optional(),
   grind: z.object({ enabled: z.boolean().optional() }).strict().optional(),
   remoteTools: z.object({ enabled: z.boolean().optional() }).strict().optional(),
   sidebar: z.object({ entry: z.enum(['standard', 'compact']).optional() }).strict().optional(),
@@ -314,7 +314,10 @@ export function resolveConfig(input: ConfigInput = {}, env: NodeJS.ProcessEnv = 
     deviceName: parsed.deviceName ?? env.DSH_REMOTE_DEVICE_NAME ?? hostname(),
     hostControl: { enabled: parsed.hostControl?.enabled ?? true },
     terminal: { enabled: parsed.terminal?.enabled ?? (env.DSH_REMOTE_TERMINAL_ENABLED === undefined || env.DSH_REMOTE_TERMINAL_ENABLED === 'true') },
-    hive: { enabled: parsed.hive?.enabled ?? (env.DSH_REMOTE_HIVE === '1') },
+    hive: {
+      enabled: parsed.hive?.enabled ?? (env.DSH_REMOTE_HIVE === '1'),
+      goOwnerWatch: parsed.hive?.goOwnerWatch ?? false,
+    },
     grind: { enabled: parsed.grind?.enabled ?? false },
     remoteTools: { enabled: parsed.remoteTools?.enabled ?? true },
     sidebar: { entry: parsed.sidebar?.entry ?? DEFAULT_SIDEBAR_ENTRY },

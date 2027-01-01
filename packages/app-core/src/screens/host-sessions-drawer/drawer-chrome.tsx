@@ -1,9 +1,10 @@
 import type { RefObject } from 'react'
-import { Animated, Keyboard, Pressable, Text, TextInput, View } from 'react-native'
+import { Animated, Keyboard, type LayoutChangeEvent, Platform, Pressable, Text, TextInput, View } from 'react-native'
 import { useInputFocus } from '../../ui/themed-text-input'
 import {
   ArrowLeft,
   ChevronDown,
+  ChevronLeft,
   ChevronsUpDown,
   FolderPlus,
   Laptop,
@@ -40,6 +41,8 @@ export interface DrawerBrandHeaderProps {
   onDismissMembership: () => void
   onBackToAgent: () => void
   onOpenExtensions: () => void
+  onGrind?: () => void
+  onOpenUsageQuota?: () => void
   onOpenAppMenu: () => void
 }
 
@@ -63,15 +66,12 @@ export function DrawerBrandHeader({
   const extensionsLabel = pendingPluginCount > 0
     ? strings.extensions.openLauncherWithPending(pendingPluginCount)
     : strings.extensions.openLauncher
-
+  const onLayout = (event: LayoutChangeEvent) => {
+    const nextHeight = Math.round(event.nativeEvent.layout.height)
+    if (nextHeight > 0) onLayoutHeight(nextHeight)
+  }
   return (
-    <View
-      style={styles.brandHeader}
-      onLayout={event => {
-        const nextHeight = Math.round(event.nativeEvent.layout.height)
-        if (nextHeight > 0) onLayoutHeight(nextHeight)
-      }}
-    >
+    <View style={styles.brandHeader} onLayout={onLayout}>
       <View style={styles.brandTitleSlot}>
         {inPluginMode ? (
           <>
@@ -79,10 +79,10 @@ export function DrawerBrandHeader({
               dense
               round
               label={strings.extensions.backToAgent}
-              icon={ArrowLeft}
+              icon={Platform.OS === 'ios' ? ChevronLeft : ArrowLeft}
               onPress={() => { Keyboard.dismiss(); onBackToAgent() }}
             />
-            <Text style={styles.brandTitle} numberOfLines={1}>
+            <Text accessibilityRole="header" style={styles.brandTitle} numberOfLines={1}>
               {pluginTitle}
             </Text>
           </>

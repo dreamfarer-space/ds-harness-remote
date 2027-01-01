@@ -78,6 +78,10 @@
     {
       "name": "plugin-access",
       "path": "negotiation/plugin-access.json"
+    },
+    {
+      "name": "usage-quota",
+      "path": "negotiation/usage-quota.json"
     }
   ]
 }

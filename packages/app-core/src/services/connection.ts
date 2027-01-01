@@ -6,6 +6,7 @@ import {
   WORKSPACE_GIT_TURN_CAPABILITY,
   ATTENTION_INBOX_CAPABILITY,
   ATTENTION_SIGNAL_CAPABILITY,
+  USAGE_QUOTA_CAPABILITY,
   DSH_WEB_CAPABILITY,
   DSH_WEB_SERVICE_CAPABILITY,
   DSH_WEB_LAN_CAPABILITY,
@@ -33,10 +34,13 @@ import {
   WorkspaceDownloads,
   createAttentionRpcTransport,
   createRemoteAttentionClient,
+  createRemoteUsageQuotaClient,
+  createUsageQuotaRpcTransport,
   probeRemoteHostFeatures,
   remoteWorkspaceTypeAvailable,
   type RemoteAttentionClient,
   type RemoteHostFeatures,
+  type RemoteUsageQuotaClient,
 } from '@ds-harness-remote/client-core'
 import { AdaptiveTransport, type RtcIceServer } from '@ds-harness-remote/webrtc'
 import { websocketUrl } from '../lib/server-url'
@@ -125,8 +129,10 @@ export class AndroidRemoteConnection {
   private grindPluginSupported = false
   private pluginAccess?: RemotePluginAccessSummary
   private attentionInboxSupported = false
+  private usageQuotaSupported = false
   private pushWakeSupported = false
   private attentionClient?: RemoteAttentionClient
+  private usageQuotaClient?: RemoteUsageQuotaClient
   private botClient?: { core: RemoteClientCore; proxy: RemoteHarnessClient; client: BotRemoteClient }
   private grindClient?: { core: RemoteClientCore; proxy: RemoteHarnessClient; client: GrindRemoteClient }
   private core?: RemoteClientCore
@@ -327,8 +333,10 @@ export class AndroidRemoteConnection {
         this.workspaceGitTurnsSupported = false
         this.acpMessageForkSupported = false
         this.attentionInboxSupported = false
+        this.usageQuotaSupported = false
         this.pushWakeSupported = false
         this.attentionClient = undefined
+        this.usageQuotaClient = undefined
         this.codexAvailable = false
         this.cursor = undefined
         this.cursorCore = undefined
@@ -553,6 +561,8 @@ export class AndroidRemoteConnection {
     this.sameLinkIpv6PairProbe = features.sameLinkIpv6PairProbe === true
     this.attentionInboxSupported = features.capabilities.includes(ATTENTION_INBOX_CAPABILITY)
     this.attentionClient = createRemoteAttentionClient(createAttentionRpcTransport(core))
+    this.usageQuotaSupported = features.capabilities.includes(USAGE_QUOTA_CAPABILITY)
+    this.usageQuotaClient = createRemoteUsageQuotaClient(createUsageQuotaRpcTransport(core))
     this.dshWeb = features.capabilities.includes(DSH_WEB_CAPABILITY)
     this.dshWebService = features.capabilities.includes(DSH_WEB_SERVICE_CAPABILITY)
     this.codexAvailable = features.capabilities.includes('codex.appserver.transfer.v1')
@@ -794,6 +804,14 @@ export class AndroidRemoteConnection {
 
   hasWorkspaceGitTurns(): boolean {
     return this.workspaceGitTurnsSupported
+  }
+
+  hasUsageQuota(): boolean {
+    return this.usageQuotaSupported
+  }
+
+  getUsageQuotaClient(): RemoteUsageQuotaClient | undefined {
+    return this.usageQuotaClient
   }
 
   hasAcpMessageFork(): boolean {
@@ -1055,8 +1073,10 @@ export class AndroidRemoteConnection {
     this.workspaceGitTurnsSupported = false
     this.acpMessageForkSupported = false
     this.attentionInboxSupported = false
+    this.usageQuotaSupported = false
     this.pushWakeSupported = false
     this.attentionClient = undefined
+    this.usageQuotaClient = undefined
     this.cursor = undefined
     this.cursorCore = undefined
     this.acpBackends.clear()

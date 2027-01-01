@@ -224,7 +224,7 @@ interface PluginSettings {
   role?: 'host' | 'client' | 'both'
   serverUrl?: string
   terminal?: { enabled?: boolean }
-  hive?: { enabled?: boolean }
+  hive?: { enabled?: boolean; goOwnerWatch?: boolean }
   grind?: { enabled?: boolean }
   hostControl?: { enabled?: boolean }
   loopback?: { ports?: number[] }

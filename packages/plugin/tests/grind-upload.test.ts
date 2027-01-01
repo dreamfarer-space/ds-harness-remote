@@ -5,7 +5,7 @@ import {
   GrindUpload,
   MAX_GRIND_UPLOAD_CHUNK_BYTES,
   MAX_GRIND_UPLOAD_TOTAL_BYTES,
-} from '../src/grind-upload.js'
+} from '../src/grind-bridge-upload.js'
 import type { GrindHttpDispatcher } from '../src/grind-http.js'
 
 function jsonBytes(value: unknown): Uint8Array {

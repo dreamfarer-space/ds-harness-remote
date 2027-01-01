@@ -11,6 +11,7 @@ export type FixtureOperation =
   | 'parseDeviceTokenPair'
   | 'parseBrowserAuthorizationExchangeRequest'
   | 'parseBrowserAuthorizationExchangeResponse'
+  | 'parseGrindRequest'
   | 'parseRpcRequestPayload'
   | 'decodeBinaryWorkspaceFrame'
   | 'parseRpcErrorPayload'
@@ -21,6 +22,8 @@ export type FixtureOperation =
   | 'decodeRelayDataFrameWithLimits'
   | 'parseHarnessTransportDescription'
   | 'parseGrindRouteCallParams'
+  | 'parseUsageQuotaRequest'
+  | 'parseUsageQuotaSnapshot'
 
 export interface ProtocolFixtureCase {
   name: string
@@ -54,6 +57,7 @@ const operations = new Set<FixtureOperation>([
   'parseDeviceTokenPair',
   'parseBrowserAuthorizationExchangeRequest',
   'parseBrowserAuthorizationExchangeResponse',
+  'parseGrindRequest',
   'parseRpcRequestPayload',
   'decodeBinaryWorkspaceFrame',
   'parseRpcErrorPayload',
@@ -64,6 +68,8 @@ const operations = new Set<FixtureOperation>([
   'decodeRelayDataFrameWithLimits',
   'parseHarnessTransportDescription',
   'parseGrindRouteCallParams',
+  'parseUsageQuotaRequest',
+  'parseUsageQuotaSnapshot',
 ])
 
 export async function loadProtocolFixtures(): Promise<ProtocolFixtureSuite[]> {

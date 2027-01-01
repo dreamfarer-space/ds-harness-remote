@@ -11,7 +11,7 @@ import {
   GrindUpload,
   MAX_GRIND_UPLOAD_TOTAL_BYTES,
   isValidGrindMaterialFileName,
-} from './grind-upload.js'
+} from './grind-bridge-upload.js'
 import { RpcError } from './safe-error.js'
 
 export const GRIND_ROUTE_PREFIX = '/diagnostic-tutor' as const

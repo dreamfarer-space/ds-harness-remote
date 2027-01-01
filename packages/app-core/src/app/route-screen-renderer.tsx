@@ -9,6 +9,7 @@ import { DiagnosticsScreen } from '../screens/diagnostics-screen'
 import { RemoteHostsScreen } from '../screens/remote-hosts-screen'
 import { SettingsScreen } from '../screens/settings-screen'
 import { ServerSetupScreen } from '../screens/setup-screens'
+import { UsageQuotaScreen } from '../screens/usage-quota/usage-quota-screen'
 import { browsePreference, saveHostMode } from '../services/browse-memory'
 import { openMembershipPlan } from '../services/membership'
 import type { RemoteDevice } from '../types'
@@ -148,6 +149,7 @@ export function renderRouteScreen({
           onBack={nav.pop}
           onOpenHostSwitcher={() => setHostSwitcherOpen(true)}
           onOpenAttentionInbox={() => setAttentionInboxOpen(true)}
+          onOpenUsageQuota={() => nav.push({ name: 'usage-quota' })}
           onOpenSettings={() => nav.push({ name: 'settings' })}
           onOpenAbout={() => nav.push({ name: 'about' })}
           onOpenDeviceInfo={() => {
@@ -171,6 +173,8 @@ export function renderRouteScreen({
           onReset={() => nav.reset({ name: 'server' })}
         />
       )
+    case 'usage-quota':
+      return <UsageQuotaScreen active={active} onBack={nav.pop} />
     case 'appearance':
       return (
         <ChatAppearanceScreen
