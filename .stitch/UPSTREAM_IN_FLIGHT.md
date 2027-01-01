@@ -18,8 +18,8 @@
 | --- | --- |
 | `.github/workflows` | #1285 |
 | `.oxlintrc.json` | #1302 |
-| `apps/server/src` | #1237 |
-| `apps/server/web` | #1237 |
+| `apps/server/src` | #1314, #1307, #1237 |
+| `apps/server/web` | #1307, #1237 |
 | `packages/app-core` | #1302, #1174 |
 | `packages/app-core/src` | #1174 |
 | `packages/app-core/src/app` | #1174 |
@@ -30,8 +30,10 @@
 | `packages/app-core/src/state` | #1302, #1196, #1174, #1152 |
 | `packages/app-core/src/ui` | #1302 |
 | `packages/client-core/src` | #1302 |
-| `packages/plugin/src` | #1302, #1301, #1290, #1285, #1237, #1152 |
+| `packages/crypto/src` | #1308 |
+| `packages/plugin/src` | #1315, #1311, #1302, #1301, #1290, #1285, #1237, #1152 |
 | `packages/plugin/src/acp` | #1303, #1302, #1299, #1296 |
+| `packages/plugin/src/attention-tracker` | #1311 |
 | `packages/plugin/src/client` | #1302, #1285, #1237 |
 | `packages/protocol` | #1285 |
 | `packages/protocol/src` | #1285 |
@@ -43,7 +45,27 @@
 | `relayserver/package.json` | #1285 |
 | `relayserver/server.js` | #1285 |
 
-## Active Upstream Open PRs (11)
+## Active Upstream Open PRs (16)
+
+### #1315: perf(plugin): coalesce concurrent plugin route status probes (#1284)
+- Author: `@karlmoriaty` | Branch: `fix/plugin-route-status-coalesce`
+- Touched files: `packages/plugin/src/plugin-route-client.ts`, `packages/plugin/tests/plugin-route-client.test.ts`
+
+### #1314: fix(server): report MEMBERSHIP_REQUIRED for revoked target devices (#1100)
+- Author: `@karlmoriaty` | Branch: `fix/revoked-device-presence-membership`
+- Touched files: `apps/server/src/server.ts`, `apps/server/tests/server.test.ts`
+
+### #1311: fix(attention): aggregate subagent states, offline turn recovery, and passive observability
+- Author: `@luojiyin1987` | Branch: `fix/host-attention-subagent-observability-1193`
+- Touched files: `packages/plugin/src/attention-tracker.ts`, `packages/plugin/src/attention-tracker/ds-bot-feed-observer.ts`, `packages/plugin/src/attention-tracker/harness-observer.ts`, `packages/plugin/src/attention-tracker/helpers.ts`, `packages/plugin/tests/attention-tracker.test.ts`
+
+### #1308: perf(crypto): 减少 Node.js ChaChaPoly 的整帧复制和 IV 缓冲区分配
+- Author: `@dreamfarer-space` | Branch: `upstream/node-chachapoly-direct-output`
+- Touched files: `packages/crypto/src/node-chacha-poly.ts`, `packages/crypto/src/noise.ts`, `packages/crypto/tests/node-chacha-poly.test.ts`
+
+### #1307: fix(server): 统一设备改名的 UTF-8 字节限制并严格解析 Control WebSocket 帧
+- Author: `@dreamfarer-space` | Branch: `upstream/server-rename-control-validation`
+- Touched files: `apps/server/src/gateway.ts`, `apps/server/src/server.ts`, `apps/server/src/store.ts`, `apps/server/tests/refresh-recovery.test.ts`, `apps/server/tests/server.test.ts`, `apps/server/web/src/DevicesPage.tsx`
 
 ### #1303: 重构 packages/plugin/src/acp/gateway.ts 为声明式 RPC 路由与无状态领域模块
 - Author: `@dreamfarer-space` | Branch: `upstream/refactor-acp-gateway-rpc-router`
@@ -63,7 +85,7 @@
 
 ### #1296: refactor(plugin): 提取可组合的 ACP 历史读取器池与进程生命周期辅助模块
 - Author: `@dreamfarer-space` | Branch: `upstream/refactor-acp-history-pool-lifecycle`
-- Touched files: `packages/plugin/src/acp/adapters/antigravity-process.ts`, `packages/plugin/src/acp/adapters/claude-process.ts`, `packages/plugin/src/acp/adapters/cursor-process.ts`, `packages/plugin/src/acp/adapters/history-reader-pool.ts`, `packages/plugin/src/acp/adapters/isolated-process.ts`, `packages/plugin/src/acp/adapters/opencode-process.ts`, `packages/plugin/src/acp/adapters/process-lifecycle.ts`, `packages/plugin/src/acp/adapters/stdio-jsonrpc.ts`, `packages/plugin/tests/acp-history-reader-pool.test.ts`
+- Touched files: `packages/plugin/src/acp/adapters/antigravity-process.ts`, `packages/plugin/src/acp/adapters/claude-process.ts`, `packages/plugin/src/acp/adapters/cursor-process.ts`, `packages/plugin/src/acp/adapters/history-reader-pool.ts`, `packages/plugin/src/acp/adapters/isolated-process.ts`, `packages/plugin/src/acp/adapters/opencode-process.ts`, `packages/plugin/src/acp/adapters/process-lifecycle.ts`, `packages/plugin/src/acp/adapters/stdio-jsonrpc.ts`, `packages/plugin/tests/acp-copilot-process.test.ts`, `packages/plugin/tests/acp-history-reader-pool.test.ts`, `packages/plugin/tests/acp-opencode-process.test.ts`
 
 ### #1290: fix(plugin): log upgraded RTC close reasons and ICE diagnostics (#1276)
 - Author: `@karlmoriaty` | Branch: `fix/relay-rtc-close-diagnostics`
@@ -89,13 +111,16 @@
 - Author: `@ltmroberthk915` | Branch: `fix/go-relay-recovery`
 - Touched files: `docs/protocol.md`, `packages/app-core/src/services/message-actions.ts`, `packages/app-core/src/state/session-actions.ts`, `packages/app-core/tests/fast-browse.test.ts`, `packages/app-core/tests/message-actions.test.ts`, `packages/app-core/tests/session-recovery.test.ts`, `packages/plugin/src/connection-controller.ts`, `packages/plugin/src/relay-session-queue.ts`, `packages/plugin/src/server-connection.ts`, `packages/plugin/src/types.ts`, `packages/plugin/tests/relay-session-queue.test.ts`, `packages/plugin/tests/server-connection.test.ts`, `packages/webrtc/src/serial-send.ts`, `packages/webrtc/tests/serial-send.test.ts`
 
-## Hot-Zone Source Files (133)
+## Hot-Zone Source Files (143)
 
 - `.github/workflows/ci.yml` (#1285)
 - `.oxlintrc.json` (#1302)
+- `apps/server/src/gateway.ts` (#1307)
 - `apps/server/src/hosts-navigation.ts` (#1237)
-- `apps/server/src/server.ts` (#1237)
+- `apps/server/src/server.ts` (#1314, #1307, #1237)
+- `apps/server/src/store.ts` (#1307)
 - `apps/server/web/src/device-route.ts` (#1237)
+- `apps/server/web/src/DevicesPage.tsx` (#1307)
 - `apps/server/web/src/main.tsx` (#1237)
 - `packages/app-core/App.tsx` (#1174)
 - `packages/app-core/scripts/verify-intelligent-ui-renderer.mjs` (#1302)
@@ -165,6 +190,8 @@
 - `packages/app-core/src/ui/markdown.tsx` (#1302)
 - `packages/app-core/src/ui/mermaid/mermaid-renderer.tsx` (#1302)
 - `packages/client-core/src/harness-questions.ts` (#1302)
+- `packages/crypto/src/node-chacha-poly.ts` (#1308)
+- `packages/crypto/src/noise.ts` (#1308)
 - `packages/plugin/src/acp/adapters/antigravity-process.ts` (#1302, #1296)
 - `packages/plugin/src/acp/adapters/claude-process.ts` (#1296)
 - `packages/plugin/src/acp/adapters/cursor-process.ts` (#1296)
@@ -184,6 +211,10 @@
 - `packages/plugin/src/acp/gateway/types.ts` (#1303)
 - `packages/plugin/src/acp/gateway/workspace-handlers.ts` (#1303)
 - `packages/plugin/src/acp/pi-tool-result.ts` (#1299)
+- `packages/plugin/src/attention-tracker.ts` (#1311)
+- `packages/plugin/src/attention-tracker/ds-bot-feed-observer.ts` (#1311)
+- `packages/plugin/src/attention-tracker/harness-observer.ts` (#1311)
+- `packages/plugin/src/attention-tracker/helpers.ts` (#1311)
 - `packages/plugin/src/client-auth-enrollment.ts` (#1301)
 - `packages/plugin/src/client-capabilities.ts` (#1302)
 - `packages/plugin/src/client-connection-pool.ts` (#1301)
@@ -208,6 +239,7 @@
 - `packages/plugin/src/identity-store.ts` (#1285)
 - `packages/plugin/src/independent-relay.ts` (#1285)
 - `packages/plugin/src/native-rtc-helper.ts` (#1302)
+- `packages/plugin/src/plugin-route-client.ts` (#1315)
 - `packages/plugin/src/preferred-connection.ts` (#1302)
 - `packages/plugin/src/relay-session-queue.ts` (#1152)
 - `packages/plugin/src/relay-settings.ts` (#1285)
@@ -237,7 +269,6 @@
 - #1269: [Bug]: [显示] 自建 Server 空 STUN/TURN 时，Android 客户端的 LAN 直连在 Host 端显示为 "P2P" [area: connection, area: host, area: plugins, bug, compatibility]
 - #1267: [Bug]: Remote Codex session creation fails with "Agent operation could not be confirmed." when multiple project roots exist (choose-workspace swallowed) [area: host, area: plugins, bug, compatibility]
 - #1246: [Bug]: DSH 0.3.0-rc.4 下 Remote Web 打开工作区文件失败：workspaceFiles/readBytes 仍发送 range，Host 要求 options [area: host, bug, compatibility, platform: web, status: needs-info]
-- #1241: [Bug]: [Android][OPPO] 亮屏切后台约 5 秒被 Hans 冻结进程，LAN WebRTC 约 18 秒后断开（0.6.13，前台服务已运行，Relay 对照存活） [area: connection, area: host, bug, compatibility, platform: android, status: upstream]
 - #1231: [Bug]: 本地 Web 工作台点击「管理设备」显示 AUTH_INVALID，单主机空状态易误解 [area: host, area: server, area: ui, bug, platform: web]
 - #1228: 运维模式显示 ~/ 会话时，终端触发工作区路径拒绝 [area: host, area: ui, bug, compatibility, platform: web]
 - #1202: [Feature]: Windows Host 支持 WSL 里的 ACP 后端（如 WSL 中的 Hermes），供 DSH Go 使用 [area: host, area: plugins, compatibility, enhancement]
@@ -254,6 +285,7 @@
 - #1166: [Feature]: Host 单端配置自建 Relay，App 和 Web 通过现有加密连接协商切换 [area: connection, area: host, area: server, compatibility, enhancement, platform: android, platform: ios, platform: web, security]
 - #1138: [Feature/UX] Computer Use 本地审批被拦下时，请向远程客户端同步只读的「等待主机确认」状态 [area: host, area: ui, compatibility, enhancement, security]
 - #1133: [Feature]: 保存多个 Server 配置，并支持在自建 Server 与托管 Server 之间快速切换 [area: connection, area: ui, enhancement, platform: android, platform: ios]
+- #1100: [Bug] Self-hosted Server: Host remains MEMBERSHIP_REQUIRED after device removal and re-login [area: connection, area: host, area: server, bug, status: needs-info]
 - #1008: [Feature]: 移动端显示 DeepSeek 官方账户余额 [area: host, area: ui, enhancement, platform: android, platform: ios]
 - #186: [Proposal] 建立 ds-harness-remote 自有的 Remote Plugin 体系 [area: host, area: plugins, area: ui, enhancement, platform: android, platform: web]
 - #20: iOS 版本内测招募 / iOS Beta Testing [announcement, platform: ios]
