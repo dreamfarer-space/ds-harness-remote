@@ -17,26 +17,30 @@
 | Directory / Area | Open Upstream PRs |
 | --- | --- |
 | `.github/workflows` | #1285 |
+| `apps/harmony` | #1152 |
 | `apps/server/src` | #1314, #1307, #1237 |
 | `apps/server/web` | #1307, #1237 |
+| `package.json` | #1339 |
 | `packages/app-core` | #1174 |
 | `packages/app-core/src` | #1174 |
 | `packages/app-core/src/app` | #1174 |
 | `packages/app-core/src/lib` | #1174 |
 | `packages/app-core/src/locales` | #1196, #1174 |
-| `packages/app-core/src/screens` | #1333, #1332, #1196, #1174 |
-| `packages/app-core/src/services` | #1299, #1174, #1152 |
+| `packages/app-core/src/screens` | #1333, #1332, #1196, #1174, #1152 |
+| `packages/app-core/src/services` | #1342, #1299, #1174, #1152 |
 | `packages/app-core/src/state` | #1316, #1196, #1174, #1152 |
-| `packages/app-core/src/ui` | #1333 |
+| `packages/app-core/src/ui` | #1333, #1196 |
+| `packages/client-core/src` | #1335, #1152 |
 | `packages/crypto/src` | #1308 |
-| `packages/plugin/src` | #1324, #1322, #1321, #1319, #1318, #1315, #1301, #1290, #1285, #1237, #1152 |
+| `packages/plugin/src` | #1341, #1338, #1337, #1335, #1324, #1322, #1321, #1319, #1318, #1315, #1301, #1290, #1285, #1237, #1152 |
 | `packages/plugin/src/acp` | #1320, #1303, #1299, #1296 |
+| `packages/plugin/src/attention-tracker` | #1344 |
 | `packages/plugin/src/client` | #1285, #1237 |
-| `packages/plugin/src/hive` | #1326 |
+| `packages/plugin/src/hive` | #1326, #1152 |
 | `packages/plugin/src/rpc-router` | #1324 |
 | `packages/plugin/src/workspace-git` | #1318 |
-| `packages/protocol` | #1324, #1285 |
-| `packages/protocol/src` | #1324, #1285 |
+| `packages/protocol` | #1335, #1324, #1285 |
+| `packages/protocol/src` | #1335, #1324, #1285 |
 | `packages/webrtc/src` | #1152 |
 | `relayserver/.dockerignore` | #1285 |
 | `relayserver/Dockerfile` | #1285 |
@@ -44,8 +48,38 @@
 | `relayserver/package-lock.json` | #1285 |
 | `relayserver/package.json` | #1285 |
 | `relayserver/server.js` | #1285 |
+| `scripts/verify-cordis-patch.mjs` | #1339 |
+| `scripts/verify-dsh-plugin.mjs` | #1339 |
 
-## Active Upstream Open PRs (24)
+## Active Upstream Open PRs (31)
+
+### #1344: fix(plugin): keep emoji whole in attention titles and summaries
+- Author: `@pgqihere` | Branch: `fix/attention-text-surrogate`
+- Touched files: `packages/plugin/src/attention-tracker/helpers.ts`, `packages/plugin/tests/attention-tracker.test.ts`
+
+### #1342: perf(app-core): 同一连接复用已确认的历史读取设置
+- Author: `@ltmroberthk915` | Branch: `perf/history-config-per-connection`
+- Touched files: `docs/protocol.md`, `packages/app-core/src/services/connection.ts`, `packages/app-core/tests/connection.test.ts`
+
+### #1341: fix(plugin): keep emoji whole when a group round reply is shortened
+- Author: `@kstanghere` | Branch: `fix/bot-round-reply-surrogate`
+- Touched files: `packages/plugin/src/compact-bot-round.ts`, `packages/plugin/tests/compact-bot-round.test.ts`
+
+### #1339: test(plugin): 核对 npm 与 GitHub 安装补丁的 Host 标识和包名
+- Author: `@ltmroberthk915` | Branch: `fix/npm-patch-identity`
+- Touched files: `package.json`, `scripts/check-repository-contracts.test.mjs`, `scripts/verify-cordis-patch.mjs`, `scripts/verify-dsh-plugin.mjs`
+
+### #1338: fix(plugin): support explicit Host-granted Timeline edit forwarding over Remote (#1167)
+- Author: `@luojiyin1987` | Branch: `fix/timeline-edit-explicit-grant`
+- Touched files: `docs/design/plugin/functional-design.md`, `docs/protocol.md`, `packages/plugin/src/plugin-http-policy.ts`, `packages/plugin/src/plugin-http.ts`, `packages/plugin/src/remote-rpc-plugins.ts`, `packages/plugin/tests/plugin-http.test.ts`
+
+### #1337: fix(plugin): keep emoji whole when compact history cuts tool output
+- Author: `@pgqihere` | Branch: `fix/compact-preview-surrogate`
+- Touched files: `packages/plugin/src/compact-history.ts`, `packages/plugin/tests/compact-history.test.ts`
+
+### #1335: fix(plugin): 会话目录超限时支持按已登记工作区取回摘要并标记截断
+- Author: `@ltmroberthk915` | Branch: `fix/scoped-catalog-1323`
+- Touched files: `docs/design/plugin/functional-design.md`, `docs/protocol.md`, `packages/client-core/src/harness-alpha-client.ts`, `packages/client-core/src/remote-gateway.ts`, `packages/client-core/tests/client-core.test.ts`, `packages/plugin/src/harness-remote-bridge.ts`, `packages/plugin/src/service.ts`, `packages/plugin/src/session-list-cache.ts`, `packages/plugin/tests/harness-remote-bridge.test.ts`, `packages/plugin/tests/multi-client-runtime.test.ts`, `packages/plugin/tests/session-list-cache.test.ts`, `packages/protocol/fixtures/protocol/v1/negotiation/capabilities.json`, `packages/protocol/src/index.ts`, `packages/protocol/tests/error-codes.test.ts`
 
 ### #1333: refactor(app-core): 统一手机和平板设置一级目录，保留宽屏导航与选中反馈
 - Author: `@gcnyin` | Branch: `refactor/settings-index-adaptive`
@@ -133,7 +167,7 @@
 
 ### #1196: feat(app-core): 重构会话导航页布局与底部新建/搜索悬浮栏
 - Author: `@dreamfarer-space` | Branch: `feat/redesign-session-nav-drawer`
-- Touched files: `packages/app-core/src/locales/de-DE.ts`, `packages/app-core/src/locales/en-US.ts`, `packages/app-core/src/locales/es-ES.ts`, `packages/app-core/src/locales/fr-FR.ts`, `packages/app-core/src/locales/ja-JP.ts`, `packages/app-core/src/locales/pt-BR.ts`, `packages/app-core/src/locales/ru-RU.ts`, `packages/app-core/src/locales/uk-UA.ts`, `packages/app-core/src/locales/zh-CN.ts`, `packages/app-core/src/locales/zh-TW.ts`, `packages/app-core/src/screens/attention-inbox/attention-inbox-pill.tsx`, `packages/app-core/src/screens/chat-screen.tsx`, `packages/app-core/src/screens/chat/messages.tsx`, `packages/app-core/src/screens/chat/new-session-actions.ts`, `packages/app-core/src/screens/chat/new-session-chrome.tsx`, _(+18 more)_
+- Touched files: `packages/app-core/src/locales/de-DE.ts`, `packages/app-core/src/locales/en-US.ts`, `packages/app-core/src/locales/es-ES.ts`, `packages/app-core/src/locales/fr-FR.ts`, `packages/app-core/src/locales/i18n.ts`, `packages/app-core/src/locales/ja-JP.ts`, `packages/app-core/src/locales/pt-BR.ts`, `packages/app-core/src/locales/ru-RU.ts`, `packages/app-core/src/locales/uk-UA.ts`, `packages/app-core/src/locales/vi-VN.ts`, `packages/app-core/src/locales/zh-CN.ts`, `packages/app-core/src/locales/zh-TW.ts`, `packages/app-core/src/screens/attention-inbox/attention-inbox-pill.tsx`, `packages/app-core/src/screens/chat-screen.tsx`, `packages/app-core/src/screens/chat/composer.tsx`, _(+25 more)_
 
 ### #1174: feat(app-core): 支持多Server配置和切换
 - Author: `@canghai666x` | Branch: `feat/multi-server-profiles`
@@ -141,11 +175,15 @@
 
 ### #1152: perf(plugin): 中继重连时优先发送会话首屏与上翻历史
 - Author: `@ltmroberthk915` | Branch: `fix/go-relay-recovery`
-- Touched files: `docs/protocol.md`, `packages/app-core/src/services/message-actions.ts`, `packages/app-core/src/state/session-actions.ts`, `packages/app-core/tests/fast-browse.test.ts`, `packages/app-core/tests/handoff.test.ts`, `packages/app-core/tests/message-actions.test.ts`, `packages/app-core/tests/session-recovery.test.ts`, `packages/plugin/src/connection-controller.ts`, `packages/plugin/src/relay-session-queue.ts`, `packages/plugin/src/server-connection.ts`, `packages/plugin/src/types.ts`, `packages/plugin/tests/relay-session-queue.test.ts`, `packages/plugin/tests/server-connection.test.ts`, `packages/webrtc/src/serial-send.ts`, `packages/webrtc/tests/serial-send.test.ts`
+- Touched files: `apps/harmony/entry/src/main/ets/net/HarnessClient.ets`, `apps/harmony/entry/src/main/ets/pages/Index.ets`, `apps/harmony/entry/src/main/ets/services/AppRuntime.ets`, `apps/harmony/entry/src/main/ets/services/I18n.ets`, `apps/harmony/tests/connect-attempt.test.ts`, `docs/protocol.md`, `packages/app-core/src/screens/session-tools-error.ts`, `packages/app-core/src/services/message-actions.ts`, `packages/app-core/src/state/account-effects.ts`, `packages/app-core/src/state/session-actions.ts`, `packages/app-core/tests/fast-browse.test.ts`, `packages/app-core/tests/handoff.test.ts`, `packages/app-core/tests/message-actions.test.ts`, `packages/app-core/tests/session-recovery.test.ts`, `packages/app-core/tests/unified-diff.test.ts`, _(+15 more)_
 
-## Hot-Zone Source Files (133)
+## Hot-Zone Source Files (161)
 
 - `.github/workflows/ci.yml` (#1285)
+- `apps/harmony/entry/src/main/ets/net/HarnessClient.ets` (#1152)
+- `apps/harmony/entry/src/main/ets/pages/Index.ets` (#1152)
+- `apps/harmony/entry/src/main/ets/services/AppRuntime.ets` (#1152)
+- `apps/harmony/entry/src/main/ets/services/I18n.ets` (#1152)
 - `apps/server/src/gateway.ts` (#1307)
 - `apps/server/src/hosts-navigation.ts` (#1237)
 - `apps/server/src/server.ts` (#1314, #1307, #1237)
@@ -153,6 +191,7 @@
 - `apps/server/web/src/device-route.ts` (#1237)
 - `apps/server/web/src/DevicesPage.tsx` (#1307)
 - `apps/server/web/src/main.tsx` (#1237)
+- `package.json` (#1339)
 - `packages/app-core/App.tsx` (#1174)
 - `packages/app-core/src/app/root-overlays.tsx` (#1174)
 - `packages/app-core/src/app/route-screen-renderer.tsx` (#1174)
@@ -162,10 +201,12 @@
 - `packages/app-core/src/locales/en-US.ts` (#1196, #1174)
 - `packages/app-core/src/locales/es-ES.ts` (#1196, #1174)
 - `packages/app-core/src/locales/fr-FR.ts` (#1196, #1174)
+- `packages/app-core/src/locales/i18n.ts` (#1196)
 - `packages/app-core/src/locales/ja-JP.ts` (#1196, #1174)
 - `packages/app-core/src/locales/pt-BR.ts` (#1196, #1174)
 - `packages/app-core/src/locales/ru-RU.ts` (#1196, #1174)
 - `packages/app-core/src/locales/uk-UA.ts` (#1196, #1174)
+- `packages/app-core/src/locales/vi-VN.ts` (#1196)
 - `packages/app-core/src/locales/zh-CN.ts` (#1196, #1174)
 - `packages/app-core/src/locales/zh-TW.ts` (#1196, #1174)
 - `packages/app-core/src/screens/attention-inbox/attention-inbox-pill.tsx` (#1196)
@@ -175,6 +216,7 @@
 - `packages/app-core/src/screens/bot/profile-sections.tsx` (#1333)
 - `packages/app-core/src/screens/bot/reference-chat-modal.tsx` (#1332)
 - `packages/app-core/src/screens/chat-screen.tsx` (#1196, #1174)
+- `packages/app-core/src/screens/chat/composer.tsx` (#1196)
 - `packages/app-core/src/screens/chat/messages.tsx` (#1196)
 - `packages/app-core/src/screens/chat/new-session-actions.ts` (#1196)
 - `packages/app-core/src/screens/chat/new-session-chrome.tsx` (#1196)
@@ -185,29 +227,37 @@
 - `packages/app-core/src/screens/host-sessions-drawer/drawer-modals.tsx` (#1196, #1174)
 - `packages/app-core/src/screens/host-sessions-drawer/drawer-sections.ts` (#1196)
 - `packages/app-core/src/screens/host-sessions-drawer/host-sessions-drawer-body.tsx` (#1196, #1174)
+- `packages/app-core/src/screens/host-sessions-drawer/rename-session-modal.tsx` (#1196)
 - `packages/app-core/src/screens/host-sessions-drawer/session-list-row.tsx` (#1196)
 - `packages/app-core/src/screens/host-sessions-drawer/styles.ts` (#1196, #1174)
 - `packages/app-core/src/screens/host-sessions-drawer/types.ts` (#1196, #1174)
 - `packages/app-core/src/screens/host-sessions-drawer/use-drawer-drag-reorder.ts` (#1196)
+- `packages/app-core/src/screens/host-sessions-drawer/use-drawer-store.ts` (#1196)
 - `packages/app-core/src/screens/host-sessions-drawer/view-config-popover.tsx` (#1196)
 - `packages/app-core/src/screens/host-sessions-drawer/workspace-section-chrome.tsx` (#1196)
 - `packages/app-core/src/screens/host-switcher-sheet.tsx` (#1174)
 - `packages/app-core/src/screens/server-profiles-sheet.tsx` (#1174)
+- `packages/app-core/src/screens/session-tools-error.ts` (#1152)
 - `packages/app-core/src/screens/settings-screen.tsx` (#1333, #1174)
 - `packages/app-core/src/screens/settings/settings-index.tsx` (#1333)
 - `packages/app-core/src/screens/setup-screens.tsx` (#1174)
 - `packages/app-core/src/services/browse-memory.ts` (#1174)
 - `packages/app-core/src/services/browse-tracking.ts` (#1299)
+- `packages/app-core/src/services/connection.ts` (#1342)
 - `packages/app-core/src/services/message-actions.ts` (#1152)
 - `packages/app-core/src/services/server-session-manager.ts` (#1174)
 - `packages/app-core/src/services/storage.ts` (#1174)
 - `packages/app-core/src/state/account-actions.ts` (#1174)
+- `packages/app-core/src/state/account-effects.ts` (#1152)
 - `packages/app-core/src/state/schedule-actions.ts` (#1316)
 - `packages/app-core/src/state/session-actions.ts` (#1196, #1152)
 - `packages/app-core/src/state/store-state.ts` (#1196, #1174)
 - `packages/app-core/src/state/store.ts` (#1174)
 - `packages/app-core/src/types.ts` (#1174)
 - `packages/app-core/src/ui/components.tsx` (#1333)
+- `packages/app-core/src/ui/themed-text-input.tsx` (#1196)
+- `packages/client-core/src/harness-alpha-client.ts` (#1335, #1152)
+- `packages/client-core/src/remote-gateway.ts` (#1335)
 - `packages/crypto/src/node-chacha-poly.ts` (#1308)
 - `packages/crypto/src/noise.ts` (#1308)
 - `packages/plugin/src/acp/adapters/antigravity-process.ts` (#1296)
@@ -229,6 +279,7 @@
 - `packages/plugin/src/acp/gateway/workspace-handlers.ts` (#1303)
 - `packages/plugin/src/acp/pi-tool-result.ts` (#1299)
 - `packages/plugin/src/acp/virtual-live.ts` (#1320)
+- `packages/plugin/src/attention-tracker/helpers.ts` (#1344)
 - `packages/plugin/src/client-auth-enrollment.ts` (#1301)
 - `packages/plugin/src/client-connection-pool.ts` (#1301)
 - `packages/plugin/src/client-locale.ts` (#1285, #1237)
@@ -241,25 +292,34 @@
 - `packages/plugin/src/client/shell.ts` (#1285)
 - `packages/plugin/src/client/types.ts` (#1285)
 - `packages/plugin/src/client/workspaces.ts` (#1237)
+- `packages/plugin/src/compact-bot-round.ts` (#1341)
+- `packages/plugin/src/compact-history.ts` (#1337)
 - `packages/plugin/src/connection-controller.ts` (#1152)
 - `packages/plugin/src/control-runtime.ts` (#1285)
+- `packages/plugin/src/encoded-message.ts` (#1152)
 - `packages/plugin/src/harness-remote-bridge-helpers.ts` (#1319)
 - `packages/plugin/src/harness-remote-bridge-rpc.ts` (#1319)
 - `packages/plugin/src/harness-remote-bridge-workspace-guard.ts` (#1319)
-- `packages/plugin/src/harness-remote-bridge.ts` (#1324, #1322, #1319)
+- `packages/plugin/src/harness-remote-bridge.ts` (#1335, #1324, #1322, #1319, #1152)
 - `packages/plugin/src/hive/codex-observers.ts` (#1326)
+- `packages/plugin/src/hive/feed.ts` (#1152)
 - `packages/plugin/src/hive/host-dispatch.ts` (#1326)
+- `packages/plugin/src/hive/host-session.ts` (#1152)
+- `packages/plugin/src/hive/subscriptions.ts` (#1152)
 - `packages/plugin/src/ice-servers.ts` (#1290)
 - `packages/plugin/src/identity-store.ts` (#1285)
 - `packages/plugin/src/independent-relay.ts` (#1285)
+- `packages/plugin/src/plugin-http-policy.ts` (#1338)
+- `packages/plugin/src/plugin-http.ts` (#1338)
 - `packages/plugin/src/plugin-route-client.ts` (#1315)
 - `packages/plugin/src/relay-session-queue.ts` (#1152)
 - `packages/plugin/src/relay-settings.ts` (#1285)
+- `packages/plugin/src/remote-rpc-plugins.ts` (#1338)
 - `packages/plugin/src/rpc-router.ts` (#1290)
 - `packages/plugin/src/rpc-router/transport-describe.ts` (#1324)
 - `packages/plugin/src/server-connection.ts` (#1321, #1290, #1285, #1152)
-- `packages/plugin/src/service.ts` (#1285)
-- `packages/plugin/src/session-list-cache.ts` (#1324)
+- `packages/plugin/src/service.ts` (#1335, #1285)
+- `packages/plugin/src/session-list-cache.ts` (#1335, #1324)
 - `packages/plugin/src/terminal-carrier-compat.ts` (#1322)
 - `packages/plugin/src/terminal-policy.ts` (#1322)
 - `packages/plugin/src/types.ts` (#1152)
@@ -269,8 +329,8 @@
 - `packages/plugin/src/workspace-git/security.ts` (#1318)
 - `packages/plugin/src/workspace-git/untracked.ts` (#1318)
 - `packages/protocol/fixtures/protocol/v1/control/connect.json` (#1285)
-- `packages/protocol/fixtures/protocol/v1/negotiation/capabilities.json` (#1324)
-- `packages/protocol/src/index.ts` (#1324, #1285)
+- `packages/protocol/fixtures/protocol/v1/negotiation/capabilities.json` (#1335, #1324)
+- `packages/protocol/src/index.ts` (#1335, #1324, #1285)
 - `packages/webrtc/src/serial-send.ts` (#1152)
 - `relayserver/.dockerignore` (#1285)
 - `relayserver/Dockerfile` (#1285)
@@ -278,11 +338,17 @@
 - `relayserver/package-lock.json` (#1285)
 - `relayserver/package.json` (#1285)
 - `relayserver/server.js` (#1285)
+- `scripts/verify-cordis-patch.mjs` (#1339)
+- `scripts/verify-dsh-plugin.mjs` (#1339)
 
 ## Recent Open Upstream Issues (Top 30)
 
+- #1345: [Feature]: Android 对话内看不到切换模型的设置，希望增加模型切换入口 [area: ui, enhancement, platform: android, platform: ios]
+- #1343: [Bug]: attention titles and summaries can end in half an emoji [area: host, area: plugins, bug]
+- #1340: [Bug]: group round replies in compact history can end in half an emoji [area: host, area: plugins, bug]
+- #1336: [Bug]: compact history splits an emoji that straddles the 512-character limit [area: host, area: plugins, bug]
+- #1334: [Feature]: 模型共享功能，能不能也加一个自由服务器功能，多开几个会话经常提示超过共享流 [area: connection, area: host, area: plugins, bug, enhancement, performance]
 - #1330: [Bug] v0.7.0 STUN 仍只收集到 1 个 srflx（单 stunServer）叠加 6.4s 直连预算，蜂窝 5G 下 P2P 全部回落 Relay [area: connection, area: host, bug, platform: android, status: needs-info]
-- #1329: [Feature]: 优化移动端 Grind 离线资源打包，减少 Android APK 体积 [area: ui, enhancement, performance, platform: android, platform: ios]
 - #1328: iPhone DSH Remote App：DS Bot 单聊点「添加图片」「上传文件」无反应，Host 收不到请求 [area: ui, bug, platform: ios]
 - #1327: [Feature]: 关于右侧这一个能否简化一点 我想要 DSH go的那个侧栏 [area: ui, enhancement, platform: android]
 - #1325: [Feature]: Relay 大会话目录可否协商压缩快照并复用现有 transfer 读取？ [area: connection, area: plugins, enhancement, performance]
@@ -302,11 +368,7 @@
 - #1202: [Feature]: Windows Host 支持 WSL 里的 ACP 后端（如 WSL 中的 Hermes），供 DSH Go 使用 [area: host, area: plugins, compatibility, enhancement]
 - #1195: [P1] 实验 Relay 自适应流量控制与动态发送窗口 [area: connection, area: host, area: server, compatibility, enhancement, performance]
 - #1194: [P1] 长会话流式更新仅重算当前轮，建立性能基线并验证结果一致性 [area: ui, enhancement, performance, platform: android, platform: ios]
-- #1193: [P0] 重连后恢复多 Agent 运行快照与 Attention Inbox [area: host, area: plugins, area: ui, enhancement, platform: android, platform: ios]
-- #1192: [P0] 移动端回到前台后验证端到端连接活性并恢复失效链路 [area: connection, enhancement, platform: android, platform: ios]
-- #1191: [P0] 统一会话消息合并规则（Ledger），补齐迟到历史与流式覆盖回归 [area: plugins, area: ui, enhancement, platform: android, platform: ios]
-- #1190: [P1][性能] 长会话流式增量计算、移动端基线与 Relay 自适应窗口实验 [area: connection, area: host, area: server, area: ui, compatibility, enhancement, performance, platform: android, platform: ios]
-- #1189: [P0][可靠性] 防止迟到历史覆盖实时消息，恢复前台连接和多 Agent 运行状态 [area: connection, area: host, area: plugins, area: ui, enhancement, platform: android, platform: ios]
+- #1167: [Bug]: 通过 Remote 访问时 Timeline 讨论无法发送，点「发送给智能体」提示「未能确认是否保存」 [area: host, area: plugins, bug, compatibility, platform: web]
 - #1100: [Bug] Self-hosted Server: Host remains MEMBERSHIP_REQUIRED after device removal and re-login [area: connection, area: host, area: server, bug, status: needs-info]
 - #1008: [Feature]: 移动端显示 DeepSeek 官方账户余额 [area: host, area: ui, enhancement, platform: android, platform: ios]
 - #186: [Proposal] 建立 ds-harness-remote 自有的 Remote Plugin 体系 [area: host, area: plugins, area: ui, enhancement, platform: android, platform: web]
